@@ -1,0 +1,520 @@
+import { Match } from '../../shared/match.ts';
+import type { ShotCmd, ShotResult } from '../../shared/match.ts';
+import { PROTOCOL } from '../../shared/protocol.ts';
+import type { ClientMsg, PlayerInfo, Pose, RoomError, ServerMsg } from '../../shared/protocol.ts';
+import type { Call, GameState } from '../../shared/rules.ts';
+import { chooseAiDecision, chooseAiShot, createDrillState } from './ai.ts';
+import type { AiDifficulty, GameMode, PracticeDrill } from './types.ts';
+
+export interface RoomSnapshot {
+  code: string;
+  seat: number;
+  bestOf: number;
+  players: PlayerInfo[];
+  state: GameState | null;
+}
+
+export interface SessionCallbacks {
+  onRoom(room: RoomSnapshot): void;
+  onPlayers(players: PlayerInfo[]): void;
+  onFrame(state: GameState): void;
+  onShot(seat: number, cmd: ShotCmd, result: ShotResult): void;
+  onUpdate(state: GameState, calls: Call[]): void;
+  onPose(pose: Pose): void;
+  onReject(state: GameState | null): void;
+  onError(code: RoomError | 'disconnected'): void;
+  onConnection?(status: 'connected' | 'connecting' | 'offline', rttMs: number): void;
+}
+
+export interface GameSession {
+  readonly mode: GameMode;
+  readonly seat: number;
+  readonly bestOf: number;
+  readonly players: PlayerInfo[];
+  readonly state: GameState | null;
+  shoot(cmd: ShotCmd): void;
+  decide(what: 'putBack' | 'replace'): void;
+  concede(): void;
+  next(): void;
+  sendPose(pose: Pose): void;
+  onShotPlaybackDone?(): void;
+  undo?(): boolean;
+  rerack?(drill: PracticeDrill): void;
+  dispose(): void;
+}
+
+function cloneState(s: GameState): GameState {
+  return {
+    ...s,
+    xz: s.xz.slice(),
+    on: s.on.slice(),
+    scores: [s.scores[0], s.scores[1]],
+    frames: [s.frames[0], s.frames[1]],
+    snapshot: s.snapshot
+      ? { ...s.snapshot, xz: s.snapshot.xz.slice(), on: s.snapshot.on.slice() }
+      : null,
+  };
+}
+
+const AI_NAMES: Record<AiDifficulty, string> = {
+  club: 'Club Rival',
+  county: 'County Pro',
+  pro: 'Crucible Master',
+};
+
+export class LocalSession implements GameSession {
+  readonly mode: 'practice' | 'ai';
+  readonly seat = 0;
+  readonly bestOf: number;
+  players: PlayerInfo[];
+  state: GameState;
+
+  private readonly cb: SessionCallbacks;
+  private readonly match: Match;
+  private readonly difficulty: AiDifficulty;
+  private readonly undoStack: GameState[] = [];
+  private aiTimer: ReturnType<typeof setTimeout> | null = null;
+  private aiPoseTimer: ReturnType<typeof setInterval> | null = null;
+  private disposed = false;
+
+  constructor(
+    mode: 'practice' | 'ai',
+    playerName: string,
+    bestOf: number,
+    difficulty: AiDifficulty,
+    drill: PracticeDrill,
+    cb: SessionCallbacks,
+  ) {
+    this.mode = mode;
+    this.bestOf = bestOf;
+    this.difficulty = difficulty;
+    this.cb = cb;
+    const seed = Math.floor(Math.random() * 0xffffffff);
+    this.match = new Match(bestOf, seed);
+    if (mode === 'practice') {
+      this.match.state = createDrillState(drill, seed);
+    } else {
+      // Ensure the human player breaks first in frame 1 for immediate playability.
+      this.match.state.turn = 0;
+    }
+    this.state = cloneState(this.match.state);
+    this.players =
+      mode === 'practice'
+        ? [
+            { name: playerName || 'Player', online: true, ready: false },
+            { name: 'Practice', online: true, ready: false },
+          ]
+        : [
+            { name: playerName || 'Player', online: true, ready: false },
+            { name: AI_NAMES[difficulty], online: true, ready: false },
+          ];
+    this.cb.onRoom({
+      code: mode === 'practice' ? 'PRACTICE' : 'VS-AI',
+      seat: 0,
+      bestOf,
+      players: this.players,
+      state: this.state,
+    });
+  }
+
+  shoot(cmd: ShotCmd): void {
+    if (this.disposed) return;
+    if (this.mode === 'ai' && this.match.state.turn !== 0) {
+      this.cb.onReject(cloneState(this.match.state));
+      return;
+    }
+    const pre = cloneState(this.match.state);
+    const res = this.match.shoot(this.match.state.turn, cmd);
+    if (!res) {
+      this.cb.onReject(cloneState(this.match.state));
+      return;
+    }
+    if (this.mode === 'practice') {
+      this.undoStack.push(pre);
+      if (this.undoStack.length > 40) this.undoStack.shift();
+      if (res.state.phase !== 'over') {
+        res.state.turn = 0;
+        res.state.canPutBack = false;
+        res.state.missed = false;
+        this.match.state = cloneState(res.state);
+      }
+    }
+    this.state = cloneState(res.state);
+    this.cb.onShot(0, cmd, { ...res, state: this.state });
+  }
+
+  decide(what: 'putBack' | 'replace'): void {
+    if (this.disposed || this.mode !== 'ai') return;
+    const ruling = this.match.decide(0, what);
+    if (!ruling) {
+      this.cb.onReject(cloneState(this.match.state));
+      return;
+    }
+    this.state = cloneState(ruling.state);
+    this.cb.onUpdate(this.state, ruling.calls);
+    if (this.state.turn === 1 && this.state.phase !== 'over') {
+      this.scheduleAiTurn();
+    }
+  }
+
+  concede(): void {
+    if (this.disposed) return;
+    this.clearAiTimers();
+    const ruling = this.match.concede(0);
+    if (!ruling) return;
+    this.state = cloneState(ruling.state);
+    this.cb.onUpdate(this.state, ruling.calls);
+  }
+
+  next(): void {
+    if (this.disposed) return;
+    this.clearAiTimers();
+    const nextState = this.match.next();
+    if (!nextState) return;
+    if (this.mode === 'practice') {
+      nextState.turn = 0;
+      this.undoStack.length = 0;
+    }
+    this.state = cloneState(nextState);
+    this.cb.onFrame(this.state);
+    if (this.mode === 'ai' && this.state.turn === 1) {
+      this.scheduleAiTurn();
+    }
+  }
+
+  sendPose(_pose: Pose): void {
+    // Local session does not transmit poses over the network.
+  }
+
+  onShotPlaybackDone(): void {
+    if (this.disposed || this.mode !== 'ai') return;
+    if (this.state.phase !== 'over' && this.state.turn === 1) {
+      this.scheduleAiTurn();
+    }
+  }
+
+  undo(): boolean {
+    if (this.mode !== 'practice' || this.undoStack.length === 0) return false;
+    const prev = this.undoStack.pop();
+    if (!prev) return false;
+    this.match.state = cloneState(prev);
+    this.state = cloneState(prev);
+    this.cb.onFrame(this.state);
+    return true;
+  }
+
+  rerack(drill: PracticeDrill): void {
+    if (this.mode !== 'practice') return;
+    this.undoStack.length = 0;
+    const seed = Math.floor(Math.random() * 0xffffffff);
+    const fresh = createDrillState(drill, seed);
+    this.match.state = cloneState(fresh);
+    this.state = cloneState(fresh);
+    this.cb.onFrame(this.state);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.clearAiTimers();
+  }
+
+  private clearAiTimers(): void {
+    if (this.aiTimer !== null) {
+      clearTimeout(this.aiTimer);
+      this.aiTimer = null;
+    }
+    if (this.aiPoseTimer !== null) {
+      clearInterval(this.aiPoseTimer);
+      this.aiPoseTimer = null;
+    }
+  }
+
+  private scheduleAiTurn(): void {
+    this.clearAiTimers();
+    this.aiTimer = setTimeout(() => {
+      if (this.disposed || this.match.state.phase === 'over' || this.match.state.turn !== 1) return;
+
+      if (this.match.state.canPutBack) {
+        const decision = chooseAiDecision(this.match.state, this.difficulty);
+        if (decision === 'putBack' || decision === 'replace') {
+          const ruling = this.match.decide(1, decision);
+          if (ruling) {
+            this.state = cloneState(ruling.state);
+            this.cb.onUpdate(this.state, ruling.calls);
+            return;
+          }
+        }
+      }
+
+      const cmd = chooseAiShot(this.match.state, this.difficulty);
+      const cx = this.match.state.inHand && cmd.cue ? cmd.cue[0] : this.match.state.xz[0];
+      const cz = this.match.state.inHand && cmd.cue ? cmd.cue[1] : this.match.state.xz[1];
+      const el = Math.atan2(cmd.shot.es, cmd.shot.ec);
+
+      let step = 0;
+      const totalSteps = 12;
+      this.aiPoseTimer = setInterval(() => {
+        if (this.disposed) {
+          this.clearAiTimers();
+          return;
+        }
+        step++;
+        const frac = step / totalSteps;
+        const pull = frac < 0.7 ? 0.02 + 0.025 * Math.sin(frac * Math.PI * 3) : 0.02 + ((frac - 0.7) / 0.3) * Math.min(0.28, cmd.shot.speed * 0.06);
+        this.cb.onPose({
+          m: 1,
+          ex: cx - cmd.shot.dx * 1.15,
+          ey: 0.34,
+          ez: cz - cmd.shot.dz * 1.15,
+          cx,
+          cz,
+          dx: cmd.shot.dx,
+          dz: cmd.shot.dz,
+          el,
+          oa: cmd.shot.oa,
+          ob: cmd.shot.ob,
+          pull,
+        });
+        if (step >= totalSteps) {
+          this.clearAiTimers();
+          const res = this.match.shoot(1, cmd);
+          if (res) {
+            this.state = cloneState(res.state);
+            this.cb.onShot(1, cmd, { ...res, state: this.state });
+          }
+        }
+      }, 65);
+    }, 480);
+  }
+}
+
+const SESSION_KEY = 'snooker_online_seat';
+
+interface StoredSeat {
+  code: string;
+  token: string;
+  name: string;
+}
+
+export function loadSavedOnlineSeat(): StoredSeat | null {
+  try {
+    const raw = sessionStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null) return null;
+    const rec = parsed as Record<string, unknown>;
+    if (typeof rec.code === 'string' && typeof rec.token === 'string' && typeof rec.name === 'string') {
+      return { code: rec.code, token: rec.token, name: rec.name };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearSavedOnlineSeat(): void {
+  try {
+    sessionStorage.removeItem(SESSION_KEY);
+  } catch {
+    // Ignore storage unavailability.
+  }
+}
+
+export type OnlineConnectAction =
+  | { kind: 'create'; name: string; bestOf: number }
+  | { kind: 'join'; name: string; code: string }
+  | { kind: 'rejoin'; code: string; token: string };
+
+export class OnlineSession implements GameSession {
+  readonly mode = 'online' as const;
+  seat = 0;
+  bestOf = 3;
+  players: PlayerInfo[] = [];
+  state: GameState | null = null;
+  code = '';
+
+  private readonly cb: SessionCallbacks;
+  private ws: WebSocket | null = null;
+  private token = '';
+  private playerName = '';
+  private lastPoseAt = 0;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempt = 0;
+  private disposed = false;
+  private replaced = false;
+  private rttMs = 0;
+  private initialAction: OnlineConnectAction;
+
+  constructor(action: OnlineConnectAction, cb: SessionCallbacks) {
+    this.cb = cb;
+    this.initialAction = action;
+    if (action.kind !== 'rejoin') this.playerName = action.name;
+    this.connect(action);
+  }
+
+  shoot(cmd: ShotCmd): void {
+    this.send({ t: 'shoot', cmd });
+  }
+
+  decide(what: 'putBack' | 'replace'): void {
+    this.send({ t: 'decide', what });
+  }
+
+  concede(): void {
+    this.send({ t: 'concede' });
+  }
+
+  next(): void {
+    this.send({ t: 'next' });
+  }
+
+  sendPose(pose: Pose): void {
+    const now = performance.now();
+    if (now - this.lastPoseAt < 65) return;
+    this.lastPoseAt = now;
+    this.send({ t: 'pose', p: pose });
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.clearTimers();
+    this.ws?.close(1000, 'leave');
+    this.ws = null;
+  }
+
+  private clearTimers(): void {
+    if (this.pingTimer !== null) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private connect(action: OnlineConnectAction): void {
+    if (this.disposed) return;
+    this.cb.onConnection?.('connecting', this.rttMs);
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${location.host}/ws`);
+    this.ws = ws;
+
+    ws.addEventListener('open', () => {
+      if (this.disposed) return;
+      this.reconnectAttempt = 0;
+      this.cb.onConnection?.('connected', this.rttMs);
+      if (action.kind === 'create') {
+        this.send({ t: 'create', v: PROTOCOL, name: action.name, bestOf: action.bestOf });
+      } else if (action.kind === 'join') {
+        this.send({ t: 'join', v: PROTOCOL, name: action.name, code: action.code });
+      } else {
+        this.send({ t: 'rejoin', v: PROTOCOL, code: action.code, token: action.token });
+      }
+      this.pingTimer = setInterval(() => {
+        this.send({ t: 'ping', ts: Date.now() });
+      }, 10_000);
+    });
+
+    ws.addEventListener('message', (ev) => {
+      if (this.disposed || typeof ev.data !== 'string') return;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
+      if (typeof parsed !== 'object' || parsed === null) return;
+      const msg = parsed as ServerMsg;
+      this.handleMessage(msg);
+    });
+
+    ws.addEventListener('close', (ev) => {
+      this.clearTimers();
+      if (this.disposed) return;
+      if (ev.code === 4000) {
+        this.replaced = true;
+        clearSavedOnlineSeat();
+        this.cb.onConnection?.('offline', 0);
+        this.cb.onError('disconnected');
+        return;
+      }
+      this.cb.onConnection?.('offline', this.rttMs);
+      if (this.code && this.token && !this.replaced) {
+        const delay = Math.min(8000, 600 * 2 ** this.reconnectAttempt);
+        this.reconnectAttempt++;
+        this.reconnectTimer = setTimeout(() => {
+          this.connect({ kind: 'rejoin', code: this.code, token: this.token });
+        }, delay);
+      } else if (this.initialAction.kind !== 'rejoin') {
+        this.cb.onError('disconnected');
+      }
+    });
+  }
+
+  private handleMessage(msg: ServerMsg): void {
+    switch (msg.t) {
+      case 'room':
+        this.code = msg.code;
+        this.seat = msg.seat;
+        this.token = msg.token;
+        this.bestOf = msg.bestOf;
+        this.players = msg.players;
+        this.state = msg.state;
+        try {
+          sessionStorage.setItem(
+            SESSION_KEY,
+            JSON.stringify({ code: msg.code, token: msg.token, name: this.playerName }),
+          );
+        } catch {
+          // Ignore storage quota issues.
+        }
+        this.cb.onRoom({
+          code: msg.code,
+          seat: msg.seat,
+          bestOf: msg.bestOf,
+          players: msg.players,
+          state: msg.state,
+        });
+        return;
+      case 'players':
+        this.players = msg.players;
+        this.cb.onPlayers(msg.players);
+        return;
+      case 'frame':
+        this.state = msg.state;
+        this.cb.onFrame(msg.state);
+        return;
+      case 'shot':
+        this.state = msg.result.state;
+        this.cb.onShot(msg.seat, msg.cmd, msg.result);
+        return;
+      case 'update':
+        this.state = msg.state;
+        this.cb.onUpdate(msg.state, msg.calls);
+        return;
+      case 'reject':
+        this.state = msg.state;
+        this.cb.onReject(msg.state);
+        return;
+      case 'pose':
+        this.cb.onPose(msg.p);
+        return;
+      case 'error':
+        if (msg.code === 'noRoom') clearSavedOnlineSeat();
+        this.cb.onError(msg.code);
+        return;
+      case 'pong':
+        this.rttMs = Math.max(0, Date.now() - msg.ts);
+        this.cb.onConnection?.('connected', this.rttMs);
+        return;
+    }
+  }
+
+  private send(msg: ClientMsg): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(msg));
+    }
+  }
+}
