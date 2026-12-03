@@ -105,9 +105,13 @@ async function run(): Promise<void> {
     await p1.keyboard.press('Tab');
     await waitFrames(p1, 6);
 
-    await p1.mouse.move(640, 320);
+    const trackBox = await p1.$eval('[data-role="power-track"]', (el) => {
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, top: r.top + 8, bottom: r.top + r.height * 0.62 };
+    });
+    await p1.mouse.move(trackBox.x, trackBox.top);
     await p1.mouse.down();
-    await p1.mouse.move(640, 460, { steps: 8 });
+    await p1.mouse.move(trackBox.x, trackBox.bottom, { steps: 8 });
     await p1.mouse.up();
     await p1.waitForFunction(() => {
       const d = window.__snooker?.diag();
@@ -118,7 +122,7 @@ async function run(): Promise<void> {
     assert.equal(dAfterPractice.shotNo, 1);
     assert.equal(dAfterPractice.hashMismatches, 0, 'deterministic physics hash must match');
     await p1.screenshot({ path: join(OUT_DIR, 'verify-after-shot.png') });
-    console.log('2. practice mouse pull-back shot verified:', JSON.stringify(dAfterPractice));
+    console.log('2. practice power-bar pull shot verified:', JSON.stringify(dAfterPractice));
 
     await p1.click('button[data-act="undo"]');
     await p1.waitForFunction(() => window.__snooker?.diag().shotNo === 0, { timeout: 10000 });

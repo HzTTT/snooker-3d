@@ -197,6 +197,14 @@ test('pockets take a ball that is a little off line and refuse one that is well 
   }
 });
 
+test('corner pocket accepts angled jaw-grazing shots cleanly at playing speed', () => {
+  for (const speed of [1.5, 3.0]) {
+    for (const offset of [-0.01, 0, 0.015, 0.025]) {
+      assert.equal(rollAtPocket(0, speed, offset, 25).state[1], ST_POTTED, `speed ${speed} offset ${offset}`);
+    }
+  }
+});
+
 test('a ball rolled along a cushion goes into the corner pocket', () => {
   for (const speed of [0.6, 1.5, 3]) {
     const w = layout([[1, 0.8, HW - R * NOSE_COS - 1e-6]]);

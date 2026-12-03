@@ -727,51 +727,94 @@ input {
 
 .power-gauge {
   position: fixed;
-  left: 20px;
+  left: 18px;
   top: 50%;
   transform: translateY(-50%);
-  width: 52px;
-  padding: 10px 8px;
-  border-radius: 12px;
+  width: 74px;
+  padding: 12px 10px;
+  border-radius: 14px;
   background: var(--bg-glass);
   border: 1px solid var(--border-brass);
-  backdrop-filter: blur(12px);
+  backdrop-filter: blur(14px);
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  opacity: 0.78;
-  transition: opacity 0.18s ease, border-color 0.18s ease;
+  cursor: grab;
+  touch-action: none;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.power-gauge:hover {
+  border-color: var(--border-brass-bright);
 }
 
 .power-gauge.active {
-  opacity: 1;
+  cursor: grabbing;
   border-color: var(--brass-bright);
-  box-shadow: 0 0 24px rgba(201, 166, 91, 0.25);
+  box-shadow: 0 0 28px rgba(201, 166, 91, 0.34);
+}
+
+.power-gauge.cancel {
+  border-color: rgba(217, 76, 76, 0.72);
+}
+
+.power-label {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--brass-bright);
+  white-space: nowrap;
+}
+
+.power-gauge.cancel .power-label {
+  color: #f38c8c;
 }
 
 .power-track {
   position: relative;
-  width: 14px;
-  height: 210px;
+  width: 22px;
+  height: 230px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.42);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.power-tick {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.18);
+  pointer-events: none;
 }
 
 .power-fill {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 0;
+  top: 0;
   height: 0%;
-  background: linear-gradient(180deg, #e75148 0%, #e6b85c 45%, #3dc479 100%);
+  background: linear-gradient(180deg, #3dc479 0%, #e6b85c 55%, #e75148 100%);
   border-radius: 999px;
+  pointer-events: none;
+}
+
+.power-knob {
+  position: absolute;
+  left: 50%;
+  top: 0%;
+  width: 30px;
+  height: 18px;
+  transform: translate(-50%, -50%);
+  border-radius: 6px;
+  background: linear-gradient(180deg, #ebd292 0%, #b58d3f 100%);
+  border: 1px solid #fff3c9;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
 }
 
 .power-val {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--ivory);
   font-variant-numeric: tabular-nums;

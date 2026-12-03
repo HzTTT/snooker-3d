@@ -20,6 +20,10 @@ export class CameraRig {
   walkYaw = -0.25;
   walkPitch = -0.28;
   downDist = 1.18;
+  downLift = 0.06;
+  peekYaw = 0;
+  peekLift = 0;
+  peeking = false;
 
   private readonly pos = new THREE.Vector3(-2.9, 0.92, 0.95);
   private readonly look = new THREE.Vector3(0.2, 0, 0);
@@ -83,7 +87,28 @@ export class CameraRig {
   }
 
   adjustDownZoom(delta: number): void {
-    this.downDist = THREE.MathUtils.clamp(this.downDist + delta, 0.72, 1.62);
+    this.downDist = THREE.MathUtils.clamp(this.downDist + delta, 0.72, 1.68);
+  }
+
+  adjustDownLift(delta: number): void {
+    this.downLift = THREE.MathUtils.clamp(this.downLift + delta, -0.06, 0.54);
+  }
+
+  orbitPeek(dYaw: number, dLift: number): void {
+    this.peeking = true;
+    this.peekYaw = THREE.MathUtils.clamp(this.peekYaw + dYaw, -1.35, 1.35);
+    this.peekLift = THREE.MathUtils.clamp(this.peekLift + dLift, -0.05, 0.75);
+  }
+
+  endPeek(): void {
+    this.peeking = false;
+  }
+
+  resetDownView(): void {
+    this.downLift = 0.06;
+    this.peekYaw = 0;
+    this.peekLift = 0;
+    this.peeking = false;
   }
 
   getEyePosition(): [number, number, number] {
@@ -119,16 +144,24 @@ export class CameraRig {
         break;
       }
       case 'down': {
-        const dx = Math.cos(aim.yaw);
-        const dz = Math.sin(aim.yaw);
-        const dist = this.downDist;
-        const eyeY = 0.215 + Math.sin(aim.el) * 0.56 + (dist - 1.15) * 0.09;
+        if (!this.peeking) {
+          const back = 1 - Math.exp(-10 * safeDt);
+          this.peekYaw *= 1 - back;
+          this.peekLift *= 1 - back;
+        }
+        const viewYaw = aim.yaw + this.peekYaw;
+        const dx = Math.cos(viewYaw);
+        const dz = Math.sin(viewYaw);
+        const aimDx = Math.cos(aim.yaw);
+        const aimDz = Math.sin(aim.yaw);
+        const dist = this.downDist + this.downLift * 0.45 + this.peekLift * 0.35;
+        const eyeY = 0.23 + this.downLift + this.peekLift + Math.sin(aim.el) * 0.52 + (this.downDist - 1.15) * 0.08;
         this.desiredPos.set(
           THREE.MathUtils.clamp(cueX - dx * dist, -ROOM_HX + ROOM_MARGIN, ROOM_HX - ROOM_MARGIN),
-          THREE.MathUtils.clamp(eyeY, 0.16, 1.02),
+          THREE.MathUtils.clamp(eyeY, 0.16, 1.05),
           THREE.MathUtils.clamp(cueZ - dz * dist, -ROOM_HZ + ROOM_MARGIN, ROOM_HZ - ROOM_MARGIN),
         );
-        this.desiredLook.set(cueX + dx * 0.92, BALL_R + 0.012, cueZ + dz * 0.92);
+        this.desiredLook.set(cueX + aimDx * 0.96, BALL_R + 0.012, cueZ + aimDz * 0.96);
         lerpRate = 18;
         break;
       }

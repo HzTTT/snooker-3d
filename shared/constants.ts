@@ -108,6 +108,9 @@ export const PHYS = {
   /** Cushion: energetic restitution and rubber friction (Mathavan et al. 2010). */
   eCushion: 0.98,
   muCushion: 0.14,
+  /** Pocket jaw arcs and throat walls absorb more energy than steel-backed straight rails. */
+  eJaw: 0.45,
+  muJaw: 0.07,
   /** Ball landing on the bed. */
   eBed: 0.5,
   muBed: 0.2,

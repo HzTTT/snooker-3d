@@ -1,13 +1,15 @@
 import { BALL_R, CUE, PHYS, isColour } from '../../shared/constants.ts';
-import { EV_BALL, EV_CUSHION, EV_MISCUE, EV_OFF, EV_POT, ST_MOVE, World } from '../../shared/physics.ts';
+import { EV_BALL, EV_CUSHION, EV_MISCUE, EV_OFF, EV_POCKET, EV_POT, ST_MOVE, World } from '../../shared/physics.ts';
 import type { Shot } from '../../shared/physics.ts';
 import { ballsOn } from '../../shared/rules.ts';
 import type { GameState } from '../../shared/rules.ts';
 import type { GuideData } from '../render/aimLine.ts';
 
 const MAX_POINTS = 256;
+const MAX_OBJ_POINTS = 128;
 const SAMPLE_GAP_SQ = 0.012 * 0.012;
 const MAX_SIM_STEPS = 1200;
+const MAX_OBJ_DIST = 1.95;
 
 export function isLegalTarget(state: GameState, nominated: number, ball: number): boolean {
   if (ball <= CUE || !state.on[ball]) return false;
@@ -26,12 +28,13 @@ export function isLegalTarget(state: GameState, nominated: number, ball: number)
 export class AimPredictor {
   private readonly world = new World();
   private readonly path = new Float32Array(MAX_POINTS * 2);
+  private readonly objPath = new Float32Array(MAX_OBJ_POINTS * 2);
 
   predict(xz: ArrayLike<number>, on: ArrayLike<boolean>, shot: Shot): GuideData | null {
     if (!on[CUE]) return null;
     const probeShot: Shot = {
       ...shot,
-      speed: Math.max(shot.speed, 1.35),
+      speed: Math.max(shot.speed, 1.55),
     };
     const w = this.world;
     w.setLayout(xz, on);
@@ -40,6 +43,7 @@ export class AimPredictor {
 
     const miscue = w.events.some((e) => e.kind === EV_MISCUE);
     let n = 0;
+    let objN = 0;
     let lastX = w.pos[0];
     let lastZ = w.pos[2];
     this.path[0] = lastX;
@@ -73,7 +77,7 @@ export class AimPredictor {
         if (ev.kind === EV_POT || ev.kind === EV_OFF) {
           if (ev.a === CUE) stopped = true;
         }
-        if (ev.kind === EV_CUSHION && ev.a === CUE) {
+        if ((ev.kind === EV_CUSHION || ev.kind === EV_POCKET) && ev.a === CUE) {
           cushions++;
           if (n < MAX_POINTS) {
             this.path[n * 2] = w.pos[0];
@@ -114,12 +118,63 @@ export class AimPredictor {
         const olen = Math.hypot(ovx, ovz);
         if (olen > 1e-4) objDir = [ovx / olen, ovz / olen];
 
-        // Advance a short window so follow/screw spin curves into the visible cue direction stub.
-        for (let k = 0; k < 28 && w.state[CUE] === ST_MOVE; k++) w.step();
-        const cvx = w.vel[0];
-        const cvz = w.vel[2];
-        const clen = Math.hypot(cvx, cvz);
-        if (clen > 0.04) cueDir = [cvx / clen, cvz / clen];
+        this.objPath[0] = ox;
+        this.objPath[1] = oz;
+        objN = 1;
+        let lastOx = ox;
+        let lastOz = oz;
+        let objTraveled = 0;
+
+        for (let k = 0; k < 600 && w.moving; k++) {
+          const postEv = w.events.length;
+          w.step();
+
+          if (k === 27 && w.state[CUE] === ST_MOVE) {
+            const cvx = w.vel[0];
+            const cvz = w.vel[2];
+            const clen = Math.hypot(cvx, cvz);
+            if (clen > 0.04) cueDir = [cvx / clen, cvz / clen];
+          }
+
+          const curOx = w.pos[hitBall * 3];
+          const curOz = w.pos[hitBall * 3 + 2];
+          const seg = Math.hypot(curOx - lastOx, curOz - lastOz);
+          if (seg >= 0.015 && objN < MAX_OBJ_POINTS - 1) {
+            this.objPath[objN * 2] = curOx;
+            this.objPath[objN * 2 + 1] = curOz;
+            objTraveled += seg;
+            lastOx = curOx;
+            lastOz = curOz;
+            objN++;
+          }
+
+          let objEnded = objTraveled >= MAX_OBJ_DIST || w.state[hitBall] !== ST_MOVE;
+          for (let ei = postEv; ei < w.events.length; ei++) {
+            const ev = w.events[ei];
+            if (
+              (ev.kind === EV_CUSHION || ev.kind === EV_POCKET || ev.kind === EV_POT || ev.kind === EV_OFF) &&
+              ev.a === hitBall
+            ) {
+              objEnded = true;
+            } else if (ev.kind === EV_BALL && (ev.a === hitBall || ev.b === hitBall) && k > 2) {
+              objEnded = true;
+            }
+          }
+          if (objEnded) {
+            if (objN < MAX_OBJ_POINTS) {
+              this.objPath[objN * 2] = curOx;
+              this.objPath[objN * 2 + 1] = curOz;
+              objN++;
+            }
+            if (k >= 27) break;
+          }
+        }
+        if (!cueDir) {
+          const cvx = w.vel[0];
+          const cvz = w.vel[2];
+          const clen = Math.hypot(cvx, cvz);
+          if (clen > 0.04) cueDir = [cvx / clen, cvz / clen];
+        }
         break;
       }
 
@@ -150,6 +205,8 @@ export class AimPredictor {
       objAt,
       objDir,
       cueDir,
+      objPath: this.objPath,
+      objN,
       firstHit,
       miscue: miscue || Math.hypot(shot.oa, shot.ob) > PHYS.maxOffset * 0.92,
     };

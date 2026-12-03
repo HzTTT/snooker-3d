@@ -71,6 +71,9 @@ export interface GuideData {
   cueDir: readonly [number, number] | null;
   /** Centre of the object ball at contact. */
   objAt: readonly [number, number] | null;
+  /** Simulated object ball trajectory up to cushion or pocket. */
+  objPath?: ArrayLike<number>;
+  objN?: number;
   /** First object ball hit along the predicted path, or -1. */
   firstHit?: number;
   /** True if tip offset exceeds chalk grip (miscue warning). */
@@ -79,21 +82,31 @@ export interface GuideData {
 
 export class AimGuide {
   readonly group = new THREE.Group();
-  private readonly path = new Ribbon(0.0042, 0.52);
-  private readonly objLine = new Ribbon(0.0042, 0.44);
-  private readonly cueLine = new Ribbon(0.003, 0.28);
+  private readonly path = new Ribbon(0.0052, 0.62);
+  private readonly objLine = new Ribbon(0.0052, 0.58);
+  private readonly cueLine = new Ribbon(0.0036, 0.34);
   private readonly ghost: THREE.Mesh;
+  private readonly ghostSphere: THREE.Mesh;
 
   constructor() {
     this.ghost = new THREE.Mesh(
-      new THREE.RingGeometry(BALL_R - 0.0022, BALL_R, 64).rotateX(-Math.PI / 2),
+      new THREE.RingGeometry(BALL_R - 0.0028, BALL_R + 0.0004, 64).rotateX(-Math.PI / 2),
       new THREE.MeshBasicMaterial({
-        color: 0xffffff, transparent: true, opacity: 0.65, depthWrite: false, polygonOffset: true,
+        color: 0xffffff, transparent: true, opacity: 0.78, depthWrite: false, polygonOffset: true,
         polygonOffsetFactor: -4, polygonOffsetUnits: -4,
       }),
     );
     this.ghost.renderOrder = 2;
-    this.group.add(this.path.mesh, this.objLine.mesh, this.cueLine.mesh, this.ghost);
+
+    this.ghostSphere = new THREE.Mesh(
+      new THREE.SphereGeometry(BALL_R, 28, 18),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff, transparent: true, opacity: 0.24, depthWrite: false,
+      }),
+    );
+    this.ghostSphere.renderOrder = 3;
+
+    this.group.add(this.path.mesh, this.objLine.mesh, this.cueLine.mesh, this.ghost, this.ghostSphere);
     this.group.visible = false;
   }
 
@@ -103,17 +116,29 @@ export class AimGuide {
     if (!data || level === 0) return;
     const tint = tone === 'miscue' ? 0xf27070 : tone === 'warn' ? 0xf2bf66 : 0xfaf6ec;
     this.path.setColor(tint);
-    this.objLine.setColor(tone === 'ok' ? 0xe8c97a : tint);
+    this.objLine.setColor(tone === 'ok' ? 0xf0d280 : tint);
     this.cueLine.setColor(0xd8e6f5);
     (this.ghost.material as THREE.MeshBasicMaterial).color.setHex(tint);
+    (this.ghostSphere.material as THREE.MeshBasicMaterial).color.setHex(tint);
     this.path.set(data.path, data.n);
-    this.ghost.visible = data.ghost !== null;
-    if (data.ghost) this.ghost.position.set(data.ghost[0], LIFT, data.ghost[1]);
-    const stub = (line: Ribbon, from: readonly [number, number] | null, dir: readonly [number, number] | null, len: number): void => {
-      if (level < 2 || !from || !dir) line.set([], 0);
-      else line.set([from[0], from[1], from[0] + dir[0] * len, from[1] + dir[1] * len], 2);
-    };
-    stub(this.objLine, data.objAt, data.objDir, 0.52);
-    stub(this.cueLine, data.ghost, data.cueDir, 0.34);
+    const hasGhost = data.ghost !== null;
+    this.ghost.visible = hasGhost;
+    this.ghostSphere.visible = hasGhost;
+    if (data.ghost) {
+      this.ghost.position.set(data.ghost[0], LIFT, data.ghost[1]);
+      this.ghostSphere.position.set(data.ghost[0], BALL_R, data.ghost[1]);
+    }
+    if (level >= 2 && data.objPath && (data.objN ?? 0) > 1) {
+      this.objLine.set(data.objPath, data.objN ?? 0);
+    } else if (level >= 2 && data.objAt && data.objDir) {
+      this.objLine.set([data.objAt[0], data.objAt[1], data.objAt[0] + data.objDir[0] * 0.9, data.objAt[1] + data.objDir[1] * 0.9], 2);
+    } else {
+      this.objLine.set([], 0);
+    }
+    if (level >= 2 && data.ghost && data.cueDir) {
+      this.cueLine.set([data.ghost[0], data.ghost[1], data.ghost[0] + data.cueDir[0] * 0.42, data.ghost[1] + data.cueDir[1] * 0.42], 2);
+    } else {
+      this.cueLine.set([], 0);
+    }
   }
 }

@@ -35,6 +35,10 @@ export interface HudActions {
   onSetSpin(oa: number, ob: number): void;
   onAdjustElevation(deltaRad: number): void;
   onResetSpin(): void;
+  onNudgeAim(deltaRad: number): void;
+  onPowerPull(frac: number): void;
+  onPowerRelease(frac: number): void;
+  onPowerCancel(): void;
   onReplayLast(): void;
   onUndoPractice(): void;
   onRerackPractice(drill: PracticeDrill): void;
@@ -95,6 +99,9 @@ export class Hud {
   private calloutTimer: ReturnType<typeof setTimeout> | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private spinDragging = false;
+  private powerDragging = false;
+  private powerStartY = 0;
+  private powerFrac = 0;
   private lastRoomKey = '';
   private lastSavedRoomCode: string | null = null;
   private readonly htmlCache = new Map<HTMLElement, string>();
@@ -123,9 +130,16 @@ export class Hud {
           <div class="sub-strip" data-role="substrip"></div>
         </div>
         <div class="hud-topright interactive" data-role="topright"></div>
-        <div class="power-gauge" data-role="power">
-          <div class="power-track"><div class="power-fill" data-role="power-fill"></div></div>
-          <div class="power-val" data-role="power-val">0.0</div>
+        <div class="power-gauge interactive" data-role="power">
+          <div class="power-label" data-role="power-label">下拉出杆</div>
+          <div class="power-track" data-role="power-track">
+            <div class="power-tick" style="top:25%"></div>
+            <div class="power-tick" style="top:50%"></div>
+            <div class="power-tick" style="top:75%"></div>
+            <div class="power-fill" data-role="power-fill"></div>
+            <div class="power-knob" data-role="power-knob"></div>
+          </div>
+          <div class="power-val" data-role="power-val">0.0m/s</div>
         </div>
         <div class="hud-bottom">
           <div class="nom-bar interactive hidden" data-role="nombar"></div>
@@ -169,6 +183,7 @@ export class Hud {
     this.toastEl = this.q('[data-role="toast"]');
 
     this.bindSpinPad();
+    this.bindPowerBar();
     this.bindGlobalClicks();
   }
 
@@ -420,12 +435,16 @@ export class Hud {
     `);
 
     const powerWrap = this.q('[data-role="power"]');
-    const showPower = st.phase.kind === 'aim' && st.phase.stance === 'down';
+    const showPower = st.phase.kind === 'aim' && (st.phase.stance === 'down' || st.phase.stance === 'overhead');
     powerWrap.classList.toggle('hidden', !showPower);
     powerWrap.classList.toggle('active', st.drawing);
-    const pct = Math.min(100, Math.max(0, (st.power / PHYS.maxCueSpeed) * 100));
+    const pct = st.drawing ? Math.min(100, Math.max(0, (st.power / PHYS.maxCueSpeed) * 100)) : 0;
+    const cancelZone = st.drawing && this.powerDragging && this.powerFrac <= 0.06;
+    powerWrap.classList.toggle('cancel', cancelZone);
+    this.q('[data-role="power-label"]').textContent = cancelZone ? '松开取消' : st.drawing ? '松开出杆' : '下拉出杆';
     this.q('[data-role="power-fill"]').style.height = `${pct.toFixed(1)}%`;
-    this.q('[data-role="power-val"]').textContent = `${st.power.toFixed(1)}m/s`;
+    this.q('[data-role="power-knob"]').style.top = `${pct.toFixed(1)}%`;
+    this.q('[data-role="power-val"]').textContent = st.drawing ? `${st.power.toFixed(1)}m/s` : '拉杆';
 
     const spinWrap = this.q('[data-role="spin"]');
     spinWrap.classList.toggle('hidden', st.phase.kind !== 'aim');
@@ -468,12 +487,18 @@ export class Hud {
     } else if (st.phase.kind === 'aim') {
       if (st.phase.stance === 'down') {
         this.setHtml(hint, st.drawing
-          ? `<span>向后拉杆调节力度 · 向前推送或松开出杆 · <span class="kbd">右键</span> / <span class="kbd">Esc</span> 取消</span>`
-          : `<span>拖拽瞄准 (<span class="kbd">Shift</span> 精调) · 按住 <span class="kbd">左键</span> 或 <span class="kbd">Space</span> 拉杆出杆 · <span class="kbd">Q/E</span> 抬杆</span>`);
+          ? `<span>向下拉动调力度 · 松开即出杆 · 推回顶部或 <span class="kbd">右键</span> / <span class="kbd">Esc</span> 取消</span>`
+          : `<button class="mini-btn" data-act="nudge-left">◂ 微调</button>
+             <span>左键拖瞄准/抬视角 (<span class="kbd">Shift</span> 精调) · 右键环看 · 左侧拉杆或按住 <span class="kbd">Space</span> 出杆</span>
+             <button class="mini-btn" data-act="nudge-right">微调 ▸</button>`);
       } else if (st.phase.stance === 'walk') {
-        this.setHtml(hint, `<span><span class="kbd">WASD</span> 走动 · 拖拽环视 · <span class="kbd">Space</span> / <span class="kbd">2</span> 伏身瞄准</span>`);
+        this.setHtml(hint, `<span><span class="kbd">WASD</span> 走动 · 拖拽环视 · 点击母球或按 <span class="kbd">Space</span> / <span class="kbd">2</span> 伏身瞄准</span>`);
       } else {
-        this.setHtml(hint, `<span>俯视战术视角 · <span class="kbd">Tab</span> / <span class="kbd">2</span> 回到伏身击球</span>`);
+        this.setHtml(hint, `
+          <button class="mini-btn" data-act="nudge-left">◂ 微调</button>
+          <span>俯视直接点击/拖动球台瞄准 · 左侧拉杆或 <span class="kbd">Space</span> 出杆 · <span class="kbd">Tab</span> 回伏身</span>
+          <button class="mini-btn" data-act="nudge-right">微调 ▸</button>
+        `);
       }
     } else if (st.phase.kind === 'stroke') {
       this.setHtml(hint, st.phase.replay
@@ -589,8 +614,10 @@ export class Hud {
           <input type="range" min="4" max="20" value="${Math.round(s.sensitivity * 10)}" data-range="sens" />
         </div>
         <div class="controls-grid">
-          <span><span class="kbd">拖拽 / A D</span></span><span>微调瞄准方向 (按住 Shift 极细微调)</span>
-          <span><span class="kbd">左键 / Space</span></span><span>拉杆蓄力，松开或前推击球</span>
+          <span><span class="kbd">左键拖拽 / A D</span></span><span>水平瞄准，上下调视角高度 (按住 Shift 极细微调)</span>
+          <span><span class="kbd">右键拖拽</span></span><span>围绕母球侧身观察袋角，松开回正</span>
+          <span><span class="kbd">左侧拉杆 / Space</span></span><span>下拉蓄力松开出杆，推回顶部或 Esc 取消</span>
+          <span><span class="kbd">俯视点击球台</span></span><span>俯视模式下直接指向目标瞄准并出杆</span>
           <span><span class="kbd">I J K L</span></span><span>调节加塞/高低杆 (X 归中)</span>
           <span><span class="kbd">Q / E</span></span><span>抬高 / 降低球杆仰角</span>
           <span><span class="kbd">1 / 2 / Tab</span></span><span>环视 / 伏身瞄准 / 俯视全局</span>
@@ -639,6 +666,68 @@ export class Hud {
     pad.addEventListener('dblclick', (ev) => {
       ev.stopPropagation();
       this.actions.onResetSpin();
+    });
+  }
+
+  private bindPowerBar(): void {
+    const bar = this.q('[data-role="power"]');
+    const track = this.q('[data-role="power-track"]');
+    const calcFrac = (clientY: number): number => {
+      const rect = track.getBoundingClientRect();
+      const travel = Math.max(120, rect.height * 0.85);
+      return Math.min(1, Math.max(0, (clientY - this.powerStartY) / travel));
+    };
+
+    bar.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      if (this.powerDragging) {
+        this.powerDragging = false;
+        this.powerFrac = 0;
+        this.actions.onPowerCancel();
+      }
+    });
+
+    bar.addEventListener('pointerdown', (ev) => {
+      if (ev.button === 2) {
+        if (this.powerDragging) {
+          this.powerDragging = false;
+          this.powerFrac = 0;
+          this.actions.onPowerCancel();
+        }
+        return;
+      }
+      if (ev.button !== 0) return;
+      ev.stopPropagation();
+      this.powerDragging = true;
+      this.powerStartY = ev.clientY;
+      this.powerFrac = 0;
+      bar.setPointerCapture(ev.pointerId);
+      this.actions.onPowerPull(0);
+    });
+
+    bar.addEventListener('pointermove', (ev) => {
+      if (!this.powerDragging) return;
+      ev.stopPropagation();
+      this.powerFrac = calcFrac(ev.clientY);
+      this.actions.onPowerPull(this.powerFrac);
+    });
+
+    bar.addEventListener('pointerup', (ev) => {
+      if (!this.powerDragging) return;
+      ev.stopPropagation();
+      if (bar.hasPointerCapture(ev.pointerId)) bar.releasePointerCapture(ev.pointerId);
+      const finalFrac = this.powerFrac;
+      this.powerDragging = false;
+      this.powerFrac = 0;
+      if (finalFrac > 0.06) this.actions.onPowerRelease(finalFrac);
+      else this.actions.onPowerCancel();
+    });
+
+    bar.addEventListener('pointercancel', () => {
+      if (!this.powerDragging) return;
+      this.powerDragging = false;
+      this.powerFrac = 0;
+      this.actions.onPowerCancel();
     });
   }
 
@@ -757,6 +846,12 @@ export class Hud {
           break;
         case 'el-down':
           this.actions.onAdjustElevation((-4 * Math.PI) / 180);
+          break;
+        case 'nudge-left':
+          this.actions.onNudgeAim((-0.12 * Math.PI) / 180);
+          break;
+        case 'nudge-right':
+          this.actions.onNudgeAim((0.12 * Math.PI) / 180);
           break;
         case 'replay':
           this.actions.onReplayLast();

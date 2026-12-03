@@ -131,14 +131,11 @@ export class SnookerApp {
   private keys = new Set<string>();
   private spaceCharging = false;
   private spaceDir = 1;
-  private pointerMode: 'none' | 'decide' | 'aim' | 'draw' | 'walk' = 'none';
+  private pointerMode: 'none' | 'aim' | 'peek' | 'overheadAim' | 'walk' = 'none';
   private pointerStartX = 0;
   private pointerStartY = 0;
   private pointerLastX = 0;
   private pointerLastY = 0;
-  private pointerDownCuePull = 0.02;
-  private pointerPeakPull = 0.02;
-  private pointerPeakPower = 0.2;
 
   private frames = 0;
   private lastRaf = 0;
@@ -179,6 +176,10 @@ export class SnookerApp {
         onSetSpin: (oa, ob) => this.setSpin(oa, ob),
         onAdjustElevation: (delta) => this.adjustElevation(delta),
         onResetSpin: () => this.setSpin(0, 0),
+        onNudgeAim: (delta) => this.nudgeAim(delta),
+        onPowerPull: (frac) => this.handlePowerPull(frac),
+        onPowerRelease: (frac) => this.handlePowerRelease(frac),
+        onPowerCancel: () => this.cancelStroke(),
         onReplayLast: () => this.replayLastShot(),
         onUndoPractice: () => this.undoPractice(),
         onRerackPractice: (drill) => {
@@ -453,6 +454,7 @@ export class SnookerApp {
     this.recomputeMinElevation();
     this.aim.el = Math.max(0.04, this.aim.minEl + 0.008);
     this.phase = { kind: 'aim', stance: 'down', drawing: false, pull: 0.02 };
+    this.cameraRig.resetDownView();
     this.cameraRig.standBehind(cx, cz, this.aim.yaw);
     this.cameraRig.mode = 'down';
     this.guideDirty = true;
@@ -579,6 +581,34 @@ export class SnookerApp {
     this.aim.el = THREE.MathUtils.clamp(this.aim.el + deltaRad, Math.max(0.02, this.aim.minEl + 0.006), MAX_ELEVATION);
     this.guideDirty = true;
     this.syncHud();
+  }
+
+  private nudgeAim(deltaRad: number): void {
+    if (this.phase.kind !== 'aim') return;
+    this.aim.yaw += deltaRad;
+    this.recomputeMinElevation();
+    this.guideDirty = true;
+  }
+
+  private speedFromFrac(frac: number): number {
+    const f = THREE.MathUtils.clamp(frac, 0, 1);
+    return 0.14 + Math.pow(f, 1.35) * (PHYS.maxCueSpeed - 0.14);
+  }
+
+  private handlePowerPull(frac: number): void {
+    if (this.phase.kind !== 'aim') return;
+    this.sound.unlock();
+    const f = THREE.MathUtils.clamp(frac, 0, 1);
+    this.aim.power = this.speedFromFrac(f);
+    this.phase = { ...this.phase, drawing: true, pull: 0.02 + f * 0.36 };
+    this.guideDirty = true;
+    this.syncHud();
+  }
+
+  private handlePowerRelease(frac: number): void {
+    if (this.phase.kind !== 'aim') return;
+    const speed = this.speedFromFrac(frac);
+    this.executeShot(speed);
   }
 
   private handleFoulChoice(choice: 'play' | 'putBack' | 'replace'): void {
@@ -883,12 +913,12 @@ export class SnookerApp {
       if (code === 'Space') {
         ev.preventDefault();
         if (this.phase.kind === 'aim') {
-          if (this.phase.stance !== 'down') {
+          if (this.phase.stance === 'walk') {
             this.setStance('down');
           } else if (!this.spaceCharging && !ev.repeat) {
             this.spaceCharging = true;
             this.spaceDir = 1;
-            this.aim.power = 0.35;
+            this.aim.power = 0.25;
             this.phase = { ...this.phase, drawing: true, pull: 0.03 };
             this.syncHud();
           }
@@ -931,12 +961,16 @@ export class SnookerApp {
 
       if (this.phase.kind === 'aim' && this.phase.stance === 'down') {
         if (ev.button === 2) {
-          this.pointerMode = 'aim';
+          this.pointerMode = 'peek';
         } else if (ev.button === 0) {
-          this.pointerMode = 'decide';
-          this.pointerDownCuePull = 0.02;
-          this.pointerPeakPull = 0.02;
-          this.pointerPeakPower = 0.2;
+          this.pointerMode = 'aim';
+        }
+      } else if (this.phase.kind === 'aim' && this.phase.stance === 'overhead') {
+        if (ev.button === 0) {
+          this.pointerMode = 'overheadAim';
+          this.aimAtCursor(ev.clientX, ev.clientY);
+        } else {
+          this.pointerMode = 'none';
         }
       } else {
         this.pointerMode = 'walk';
@@ -967,43 +1001,18 @@ export class SnookerApp {
       this.pointerLastX = ev.clientX;
       this.pointerLastY = ev.clientY;
 
-      if (this.pointerMode === 'decide') {
-        const totalX = ev.clientX - this.pointerStartX;
-        const totalY = ev.clientY - this.pointerStartY;
-        if (Math.hypot(totalX, totalY) < 10) return;
-        if (totalY > 10 && Math.abs(totalY) > Math.abs(totalX) * 1.35) {
-          this.pointerMode = 'draw';
-          if (this.phase.kind === 'aim') {
-            this.phase = { ...this.phase, drawing: true, pull: 0.02 };
-            this.syncHud();
-          }
-        } else {
-          this.pointerMode = 'aim';
-        }
-      }
-
       if (this.pointerMode === 'aim' && this.phase.kind === 'aim') {
-        const fine = ev.shiftKey ? 0.16 : 1;
-        this.aim.yaw += dx * 0.0024 * this.settings.sensitivity * fine;
+        const fine = ev.shiftKey ? 0.14 : 1;
+        this.aim.yaw += dx * 0.0018 * this.settings.sensitivity * fine;
+        if (!ev.shiftKey) {
+          this.cameraRig.adjustDownLift(-dy * 0.0014);
+        }
         this.recomputeMinElevation();
         this.guideDirty = true;
-      } else if (this.pointerMode === 'draw' && this.phase.kind === 'aim') {
-        const pullPx = Math.max(0, ev.clientY - this.pointerStartY);
-        const frac = THREE.MathUtils.clamp(pullPx / 230, 0, 1);
-        const nextPull = 0.02 + frac * 0.34;
-        const nextPower = 0.15 + Math.pow(frac, 1.25) * (PHYS.maxCueSpeed - 0.15);
-        if (this.pointerPeakPull > 0.065 && dy < -18) {
-          this.executeShot(this.pointerPeakPower);
-          return;
-        }
-        if (nextPull > this.pointerPeakPull) {
-          this.pointerPeakPull = nextPull;
-          this.pointerPeakPower = nextPower;
-        }
-        this.pointerDownCuePull = nextPull;
-        this.aim.power = nextPower;
-        this.phase = { ...this.phase, drawing: true, pull: this.pointerDownCuePull };
-        this.syncHud();
+      } else if (this.pointerMode === 'peek' && this.phase.kind === 'aim') {
+        this.cameraRig.orbitPeek(dx * 0.0045 * this.settings.sensitivity, -dy * 0.0022);
+      } else if (this.pointerMode === 'overheadAim' && this.phase.kind === 'aim') {
+        this.aimAtCursor(ev.clientX, ev.clientY);
       } else if (this.pointerMode === 'walk') {
         this.cameraRig.rotateWalk(dx * 0.004 * this.settings.sensitivity, -dy * 0.003 * this.settings.sensitivity);
       }
@@ -1015,12 +1024,8 @@ export class SnookerApp {
       }
       const moved = Math.hypot(ev.clientX - this.pointerStartX, ev.clientY - this.pointerStartY);
 
-      if (this.pointerMode === 'draw' && this.phase.kind === 'aim') {
-        if (this.pointerDownCuePull > 0.045) {
-          this.executeShot(this.aim.power);
-        } else {
-          this.cancelStroke();
-        }
+      if (this.pointerMode === 'peek') {
+        this.cameraRig.endPeek();
       } else if (moved < 7 && ev.button === 0 && this.phase.kind === 'aim') {
         const hitBall = this.raycastBall(ev.clientX, ev.clientY);
         if (hitBall === CUE && this.phase.stance === 'walk') {
@@ -1049,6 +1054,24 @@ export class SnookerApp {
       },
       { passive: true },
     );
+  }
+
+  private aimAtCursor(clientX: number, clientY: number): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this.raycaster.setFromCamera(ndc, this.stage.camera);
+    const hit = this.raycaster.ray.intersectPlane(this.bedPlane, this.tmpVec);
+    if (!hit) return;
+    const [cx, cz] = this.activeCueXZ();
+    const dx = hit.x - cx;
+    const dz = hit.z - cz;
+    if (Math.hypot(dx, dz) < 0.015) return;
+    this.aim.yaw = Math.atan2(dz, dx);
+    this.recomputeMinElevation();
+    this.guideDirty = true;
   }
 
   private cancelStroke(): void {
@@ -1172,7 +1195,8 @@ export class SnookerApp {
           this.spaceDir = 1;
         }
         const frac = this.aim.power / PHYS.maxCueSpeed;
-        this.phase = { ...this.phase, drawing: true, pull: 0.02 + frac * 0.34 };
+        this.phase = { ...this.phase, drawing: true, pull: 0.02 + frac * 0.36 };
+        this.guideDirty = true;
         this.syncHud();
       }
     }

@@ -112,6 +112,7 @@ export class World {
   private pendNx = 0;
   private pendNz = 0;
   private pendPen = 0;
+  private pendJaw = false;
 
   constructor() {
     for (let i = 0; i < NUM_BALLS; i++) {
@@ -473,6 +474,7 @@ export class World {
           this.pendNx = g.nx;
           this.pendNz = g.nz;
           this.pendPen = sd < RHO ? RHO - sd : 0;
+          this.pendJaw = !g.nose;
         }
       }
 
@@ -503,6 +505,7 @@ export class World {
           this.pendNx = qx / ql;
           this.pendNz = qz / ql;
           this.pendPen = ql < rr ? rr - ql : 0;
+          this.pendJaw = true;
         }
       }
     }
@@ -524,12 +527,12 @@ export class World {
     } else if (this.pendKind === PEND_CUSHION) {
       const i = this.pendA;
       const k = i * 3;
-      const speed = this.cushionImpact(i, this.pendNx, this.pendNz);
+      const speed = this.cushionImpact(i, this.pendNx, this.pendNz, this.pendJaw);
       pos[k] += this.pendNx * this.pendPen;
       pos[k + 2] += this.pendNz * this.pendPen;
       disp[k] = vel[k];
       disp[k + 2] = vel[k + 2];
-      if (speed > 0.02) this.emit(EV_CUSHION, i, -1, speed);
+      if (speed > 0.02) this.emit(this.pendJaw ? EV_POCKET : EV_CUSHION, i, -1, speed);
     }
   }
 
@@ -635,7 +638,7 @@ export class World {
    * bed at r_C = (0, -R, 0); both contacts carry Coulomb friction and the bed supplies whatever normal
    * impulse keeps the ball on the cloth. Returns the incoming normal speed.
    */
-  private cushionImpact(i: number, nx: number, nz: number): number {
+  private cushionImpact(i: number, nx: number, nz: number, jaw: boolean): number {
     const { vel, ang } = this;
     const k = i * 3;
     const tx = -nz, tz = nx;
@@ -649,7 +652,9 @@ export class World {
     const vIn = -vn;
     const dP = (M * vIn) / (c * CUSHION_STEPS);
     const stick = (2 * M) / 7;
-    const target = PHYS.eCushion * PHYS.eCushion;
+    const eRest = jaw ? PHYS.eJaw : PHYS.eCushion;
+    const muWall = jaw ? PHYS.muJaw : PHYS.muCushion;
+    const target = eRest * eRest;
     let wc = 0, wr = 0;
     let compressing = true;
 
@@ -664,7 +669,7 @@ export class World {
       const magI = Math.sqrt(uIt * uIt + uI2 * uI2);
       if (magI > 1e-12) {
         const need = stick * magI;
-        const lim = PHYS.muCushion * dP;
+        const lim = muWall * dP;
         const fI = (lim < need ? lim : need) / magI;
         fIt = -fI * uIt;
         fI2 = -fI * uI2;

@@ -13,9 +13,9 @@ import { CUSHION_W, HL, HW, TABLE_OUT } from './constants.ts';
 const SQ = Math.SQRT1_2;
 
 /** Corner pockets: throat width, jaw radius, slate hole radius, distance of the fall beyond the corner point. */
-export const CORNER = { throat: 0.089, jawR: 0.1, holeR: 0.06, fall: 0.018 } as const;
+export const CORNER = { throat: 0.094, jawR: 0.082, holeR: 0.064, fall: 0.011 } as const;
 /** Middle pockets. */
-export const MIDDLE = { throat: 0.105, jawR: 0.045, holeR: 0.062, fall: 0.012 } as const;
+export const MIDDLE = { throat: 0.11, jawR: 0.042, holeR: 0.066, fall: 0.008 } as const;
 
 /** Distance from the corner point at which the straight nose starts to curve into a corner pocket. */
 export const CORNER_A = CORNER.throat * SQ + (Math.SQRT2 - 1) * CORNER.jawR;
