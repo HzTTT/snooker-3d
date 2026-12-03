@@ -55,6 +55,9 @@ class Ribbon {
     this.position.needsUpdate = true;
     this.mesh.geometry.setDrawRange(0, count > 1 ? (count - 1) * 6 : 0);
   }
+  setColor(hex: number): void {
+    (this.mesh.material as THREE.MeshBasicMaterial).color.setHex(hex);
+  }
 }
 
 export interface GuideData {
@@ -68,20 +71,24 @@ export interface GuideData {
   cueDir: readonly [number, number] | null;
   /** Centre of the object ball at contact. */
   objAt: readonly [number, number] | null;
+  /** First object ball hit along the predicted path, or -1. */
+  firstHit?: number;
+  /** True if tip offset exceeds chalk grip (miscue warning). */
+  miscue?: boolean;
 }
 
 export class AimGuide {
   readonly group = new THREE.Group();
-  private readonly path = new Ribbon(0.004, 0.42);
-  private readonly objLine = new Ribbon(0.004, 0.36);
-  private readonly cueLine = new Ribbon(0.003, 0.22);
+  private readonly path = new Ribbon(0.0042, 0.52);
+  private readonly objLine = new Ribbon(0.0042, 0.44);
+  private readonly cueLine = new Ribbon(0.003, 0.28);
   private readonly ghost: THREE.Mesh;
 
   constructor() {
     this.ghost = new THREE.Mesh(
       new THREE.RingGeometry(BALL_R - 0.0022, BALL_R, 64).rotateX(-Math.PI / 2),
       new THREE.MeshBasicMaterial({
-        color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false, polygonOffset: true,
+        color: 0xffffff, transparent: true, opacity: 0.65, depthWrite: false, polygonOffset: true,
         polygonOffsetFactor: -4, polygonOffsetUnits: -4,
       }),
     );
@@ -91,9 +98,14 @@ export class AimGuide {
   }
 
   /** level 0 hides the guide, 1 shows the path and the ghost ball, 2 adds the leaving directions. */
-  update(data: GuideData | null, level: number): void {
+  update(data: GuideData | null, level: number, tone: 'ok' | 'warn' | 'miscue' = 'ok'): void {
     this.group.visible = data !== null && level > 0;
     if (!data || level === 0) return;
+    const tint = tone === 'miscue' ? 0xf27070 : tone === 'warn' ? 0xf2bf66 : 0xfaf6ec;
+    this.path.setColor(tint);
+    this.objLine.setColor(tone === 'ok' ? 0xe8c97a : tint);
+    this.cueLine.setColor(0xd8e6f5);
+    (this.ghost.material as THREE.MeshBasicMaterial).color.setHex(tint);
     this.path.set(data.path, data.n);
     this.ghost.visible = data.ghost !== null;
     if (data.ghost) this.ghost.position.set(data.ghost[0], LIFT, data.ghost[1]);
@@ -101,7 +113,7 @@ export class AimGuide {
       if (level < 2 || !from || !dir) line.set([], 0);
       else line.set([from[0], from[1], from[0] + dir[0] * len, from[1] + dir[1] * len], 2);
     };
-    stub(this.objLine, data.objAt, data.objDir, 0.45);
-    stub(this.cueLine, data.ghost, data.cueDir, 0.3);
+    stub(this.objLine, data.objAt, data.objDir, 0.52);
+    stub(this.cueLine, data.ghost, data.cueDir, 0.34);
   }
 }

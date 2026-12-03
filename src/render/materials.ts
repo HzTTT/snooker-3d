@@ -299,8 +299,8 @@ export function createMaterials(): Materials {
     })),
     plaster: lit(new THREE.MeshStandardMaterial({ color: 0x15100d, roughness: 0.95, envMapIntensity: 0.2 })),
     darkMetal: lit(new THREE.MeshStandardMaterial({ color: 0x0c1410, metalness: 0.6, roughness: 0.45, envMapIntensity: 0.5 })),
-    glow: new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.94, 0.82).multiplyScalar(5.5) }),
-    shade: new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.62, 0.3).multiplyScalar(2.6) }),
+    glow: new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.96, 0.88).multiplyScalar(1.38) }),
+    shade: new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.66, 0.34).multiplyScalar(1.65) }),
     upholstery: lit(new THREE.MeshStandardMaterial({
       color: 0x3d0f12, roughness: 0.5, normalMap: seatN, normalScale: new THREE.Vector2(0.5, 0.5), envMapIntensity: 0.5,
     })),

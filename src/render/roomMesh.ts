@@ -15,7 +15,7 @@ export const CEILING_Y = ROOM_H - BED_HEIGHT;
 /** Height of the table lamps above the bed. */
 const LAMP_H = 1.15;
 /** Luminous intensity of a table lamp in candela; the outer pairs are a little stronger. */
-const LAMP_CD = 3.3;
+const LAMP_CD = 3.65;
 const LAMP_SPOTS: readonly (readonly [number, number, number])[] = [
   [-1.45, -0.55, 1.25], [-1.45, 0.55, 1.25], [0, -0.55, 1], [0, 0.55, 1], [1.45, -0.55, 1.25], [1.45, 0.55, 1.25],
 ];
@@ -53,8 +53,8 @@ export class Scoreboard {
     const face = new THREE.Mesh(
       new THREE.PlaneGeometry(1.36, 0.85),
       new THREE.MeshStandardMaterial({
-        map: this.texture, emissiveMap: this.texture, emissive: 0xffffff, emissiveIntensity: 0.55, roughness: 0.7,
-        envMapIntensity: 0.2,
+        map: this.texture, emissiveMap: this.texture, emissive: 0xffffff, emissiveIntensity: 0.88, roughness: 0.65,
+        envMapIntensity: 0.15,
       }),
     );
     face.position.z = 0.026;
@@ -122,6 +122,7 @@ export class Scoreboard {
 
 export interface Room {
   group: THREE.Group;
+  canopy: THREE.Group;
   lamps: THREE.SpotLight[];
   scoreboard: Scoreboard;
 }
@@ -191,7 +192,9 @@ export function buildRoom(mat: Materials): Room {
   worldUV(wood);
   mesh(wood, mat.panel);
 
-  // Canopy: a shallow box open underneath, three diffusers inside, hung from the ceiling.
+  const canopy = new THREE.Group();
+  canopy.name = 'canopy';
+  group.add(canopy);
   const hx = 1.98, hz = 0.84, rim = 1.07, top = 1.38;
   const shell = [
     box(2 * hx, 0.03, 2 * hz, 0, top, 0),
@@ -208,14 +211,14 @@ export function buildRoom(mat: Materials): Room {
       worldUV(shell[shell.length - 1]);
     }
   }
-  mesh(mergeGeometries(shell), mat.darkMetal, false);
+  canopy.add(new THREE.Mesh(mergeGeometries(shell), mat.darkMetal));
   const trim = [
     box(2 * hx + 0.04, 0.014, 0.036, 0, rim, -hz), box(2 * hx + 0.04, 0.014, 0.036, 0, rim, hz),
     box(0.036, 0.014, 2 * hz + 0.04, -hx, rim, 0), box(0.036, 0.014, 2 * hz + 0.04, hx, rim, 0),
   ];
-  mesh(mergeGeometries(trim), mat.brass, false);
+  canopy.add(new THREE.Mesh(mergeGeometries(trim), mat.brass));
   const glow = [-1.31, 0, 1.31].map((x) => new THREE.PlaneGeometry(1.24, 2 * hz - 0.1).rotateX(Math.PI / 2).translate(x, 1.21, 0));
-  mesh(mergeGeometries(glow), mat.glow, false);
+  canopy.add(new THREE.Mesh(mergeGeometries(glow), mat.glow));
 
   const lamps: THREE.SpotLight[] = [];
   for (const [x, z, gain] of LAMP_SPOTS) {
@@ -232,8 +235,7 @@ export function buildRoom(mat: Materials): Room {
     lamps.push(lamp);
   }
 
-  // Wall lights and a little fill, so that the room does not fall away into black.
-  group.add(new THREE.HemisphereLight(0x4a3c33, 0x120c0a, 4));
+  group.add(new THREE.HemisphereLight(0x3a3029, 0x0a0706, 1.15));
   const shades: THREE.BufferGeometry[] = [];
   const arms: THREE.BufferGeometry[] = [];
   for (const x of [-2.7, 2.7]) {
@@ -285,5 +287,5 @@ export function buildRoom(mat: Materials): Room {
     group.add(art);
   });
   mesh(mergeGeometries(frames), mat.brass, false);
-  return { group, lamps, scoreboard };
+  return { group, canopy, lamps, scoreboard };
 }

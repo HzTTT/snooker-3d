@@ -42,7 +42,7 @@ export class Engine {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1;
+    this.renderer.toneMappingExposure = 1.08;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
   }
 
@@ -55,7 +55,7 @@ export class Engine {
     const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: q.samples });
     const composer = new EffectComposer(this.renderer, target);
     composer.addPass(new RenderPass(scene, camera));
-    if (q.bloom) composer.addPass(new UnrealBloomPass(new THREE.Vector2(256, 256), 0.22, 0.55, 1.6));
+    if (q.bloom) composer.addPass(new UnrealBloomPass(new THREE.Vector2(512, 512), 0.11, 0.28, 1.35));
     composer.addPass(new OutputPass());
     this.composer = composer;
     this.resize();
