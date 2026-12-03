@@ -94,7 +94,6 @@ export class LocalSession implements GameSession {
     if (mode === 'practice') {
       this.match.state = createDrillState(drill, seed);
     } else {
-      // Ensure the human player breaks first in frame 1 for immediate playability.
       this.match.state.turn = 0;
     }
     this.state = cloneState(this.match.state);
@@ -183,7 +182,7 @@ export class LocalSession implements GameSession {
   }
 
   sendPose(_pose: Pose): void {
-    // Local session does not transmit poses over the network.
+    return;
   }
 
   onShotPlaybackDone(): void {
@@ -316,7 +315,7 @@ export function clearSavedOnlineSeat(): void {
   try {
     sessionStorage.removeItem(SESSION_KEY);
   } catch {
-    // Ignore storage unavailability.
+    return;
   }
 }
 
@@ -468,7 +467,7 @@ export class OnlineSession implements GameSession {
             JSON.stringify({ code: msg.code, token: msg.token, name: this.playerName }),
           );
         } catch {
-          // Ignore storage quota issues.
+          void 0;
         }
         this.cb.onRoom({
           code: msg.code,

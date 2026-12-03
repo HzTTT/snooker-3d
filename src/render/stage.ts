@@ -40,8 +40,8 @@ export class Stage {
     this.room = buildRoom(materials);
     this.cue = new CueView(materials);
     this.rivalCue = new CueView(materials);
-    this.rivalTag = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthWrite: false, opacity: 0.9 }));
-    this.rivalTag.scale.set(0.5, 0.125, 1);
+    this.rivalTag = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthWrite: false, opacity: 0.85 }));
+    this.rivalTag.scale.set(0.34, 0.085, 1);
     this.rivalTag.visible = false;
     this.scene.background = new THREE.Color(0x040404);
     this.scene.add(

@@ -4,6 +4,7 @@ import type { PlayerInfo } from '../../shared/protocol.ts';
 import { pointsRemaining } from '../../shared/rules.ts';
 import type { GameState } from '../../shared/rules.ts';
 import type { QualityName } from '../render/engine.ts';
+import type { CameraMode } from '../game/camera.ts';
 import type {
   AiDifficulty, Callout, GameMode, GuideLevel, PlayPhase, PracticeDrill, ScreenState, Settings, Stance,
 } from '../game/types.ts';
@@ -53,6 +54,7 @@ export interface HudState {
   players: PlayerInfo[];
   game: GameState | null;
   phase: PlayPhase;
+  cameraMode: CameraMode;
   aimEl: number;
   aimOa: number;
   aimOb: number;
@@ -107,7 +109,7 @@ export class Hud {
       const saved = localStorage.getItem('snooker_player_name');
       if (saved) this.playerName = saved;
     } catch {
-      // Ignore storage access errors.
+      this.playerName = 'Player 1';
     }
 
     this.root.innerHTML = `
@@ -397,18 +399,18 @@ export class Hud {
       ${netTag}
     `);
 
-    const stance = st.phase.kind === 'aim' ? st.phase.stance : st.phase.kind === 'wait' ? st.phase.stance : 'overhead';
-    const practiceBtns =
-      st.mode === 'practice'
-        ? `<button class="chip" data-act="undo" ${st.canUndo ? '' : 'disabled'}>撤销 [Z]</button>
-           <button class="chip" data-act="rerack">重摆</button>`
-        : '';
+    const extraBtns = [
+      st.canReplay ? `<button class="chip" data-act="replay">回放 [R]</button>` : '',
+      st.mode === 'practice' ? `<button class="chip" data-act="undo" ${st.canUndo ? '' : 'disabled'}>撤销 [Z]</button>` : '',
+      st.mode === 'practice' ? `<button class="chip" data-act="rerack">重摆</button>` : '',
+    ].filter(Boolean);
     this.setHtml(this.q('[data-role="toolbar"]'), `
-      <button class="chip ${stance === 'walk' ? 'active' : ''}" data-stance="walk">环视 [1]</button>
-      <button class="chip ${stance === 'down' ? 'active' : ''}" data-stance="down">瞄准 [2]</button>
-      <button class="chip ${stance === 'overhead' ? 'active' : ''}" data-stance="overhead">俯视 [Tab]</button>
-      ${st.canReplay ? `<button class="chip" data-act="replay">回放 [R]</button>` : ''}
-      ${practiceBtns}
+      <div class="hud-row">
+        <button class="chip ${st.cameraMode === 'walk' ? 'active' : ''}" data-stance="walk">环视 [1]</button>
+        <button class="chip ${st.cameraMode === 'down' ? 'active' : ''}" data-stance="down">瞄准 [2]</button>
+        <button class="chip ${st.cameraMode === 'overhead' ? 'active' : ''}" data-stance="overhead">俯视 [Tab]</button>
+      </div>
+      ${extraBtns.length > 0 ? `<div class="hud-row">${extraBtns.join('')}</div>` : ''}
     `);
 
     const guideName = st.settings.guideLevel === 2 ? '辅助: 专业' : st.settings.guideLevel === 1 ? '辅助: 经典' : '辅助: 无';
@@ -417,7 +419,6 @@ export class Hud {
       <button class="chip" data-act="pause">设置 [Esc]</button>
     `);
 
-    // Power gauge
     const powerWrap = this.q('[data-role="power"]');
     const showPower = st.phase.kind === 'aim' && st.phase.stance === 'down';
     powerWrap.classList.toggle('hidden', !showPower);
@@ -426,7 +427,6 @@ export class Hud {
     this.q('[data-role="power-fill"]').style.height = `${pct.toFixed(1)}%`;
     this.q('[data-role="power-val"]').textContent = `${st.power.toFixed(1)}m/s`;
 
-    // Spin widget
     const spinWrap = this.q('[data-role="spin"]');
     spinWrap.classList.toggle('hidden', st.phase.kind !== 'aim');
     const dot = this.q('[data-role="spin-dot"]');
@@ -437,7 +437,6 @@ export class Hud {
     dot.classList.toggle('warn', st.aimMiscue);
     this.q('[data-role="elev-val"]').textContent = `仰角 ${Math.round((st.aimEl * 180) / Math.PI)}°`;
 
-    // Nomination bar (when on colour during reds phase, or on free ball)
     const nomBar = this.q('[data-role="nombar"]');
     const needColourNom = st.phase.kind === 'aim' && g.phase === 'reds' && g.onColour;
     const needFreeNom = st.phase.kind === 'aim' && g.freeBall;
@@ -460,7 +459,6 @@ export class Hud {
       nomBar.classList.add('hidden');
     }
 
-    // Bottom context hint bar
     const hint = this.q('[data-role="hintbar"]');
     if (st.phase.kind === 'place') {
       this.setHtml(hint, `
@@ -653,7 +651,7 @@ export class Hud {
         try {
           localStorage.setItem('snooker_player_name', this.playerName);
         } catch {
-          // Ignore storage error.
+          return;
         }
       } else if (target.dataset.input === 'code') {
         this.joinCode = target.value.toUpperCase();

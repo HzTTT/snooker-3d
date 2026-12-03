@@ -25,6 +25,8 @@ export class CameraRig {
   private readonly look = new THREE.Vector3(0.2, 0, 0);
   private readonly desiredPos = new THREE.Vector3();
   private readonly desiredLook = new THREE.Vector3();
+  private readonly up = new THREE.Vector3(0, 1, 0);
+  private readonly desiredUp = new THREE.Vector3(0, 1, 0);
   private readonly shotOrigin = new THREE.Vector3();
   private readonly shotDir = new THREE.Vector3(1, 0, 0);
   private menuAngle = 2.65;
@@ -91,16 +93,17 @@ export class CameraRig {
   update(dt: number, cueX: number, cueZ: number, aim: AimState, world: World): void {
     const safeDt = Math.min(dt, 0.05);
     let lerpRate = 10;
+    this.desiredUp.set(0, 1, 0);
 
     switch (this.mode) {
       case 'menu': {
         this.menuAngle += safeDt * 0.12;
         this.desiredPos.set(
-          Math.cos(this.menuAngle) * 2.95,
-          0.88 + Math.sin(this.menuAngle * 0.7) * 0.08,
+          Math.cos(this.menuAngle) * 3.05,
+          0.74 + Math.sin(this.menuAngle * 0.7) * 0.06,
           Math.sin(this.menuAngle) * 2.15,
         );
-        this.desiredLook.set(0.18, 0.02, 0);
+        this.desiredLook.set(0.18, 0.04, 0);
         lerpRate = 3.5;
         break;
       }
@@ -130,9 +133,10 @@ export class CameraRig {
         break;
       }
       case 'overhead': {
-        this.desiredPos.set(0, 3.08, 0.002);
+        this.desiredPos.set(0, 2.95, 0.001);
         this.desiredLook.set(0, 0, 0);
-        lerpRate = 9;
+        this.desiredUp.set(0, 0, -1);
+        lerpRate = 14;
         break;
       }
       case 'place': {
@@ -143,7 +147,6 @@ export class CameraRig {
       }
       case 'follow': {
         this.shotElapsed += safeDt;
-        // Track the centroid of moving balls once the shot leaves the cue tip.
         let sumX = 0;
         let sumZ = 0;
         let wSum = 0;
@@ -179,10 +182,11 @@ export class CameraRig {
     const alpha = 1 - Math.exp(-lerpRate * safeDt);
     this.pos.lerp(this.desiredPos, alpha);
     this.look.lerp(this.desiredLook, alpha);
+    this.up.lerp(this.desiredUp, alpha).normalize();
 
-    // Hide the suspended light canopy automatically whenever the camera rises near or above it.
     this.stage.setCanopyVisible(this.pos.y < 1.02 && this.mode !== 'overhead');
 
+    this.stage.camera.up.copy(this.up);
     this.stage.camera.position.copy(this.pos);
     this.stage.camera.lookAt(this.look);
   }
@@ -192,7 +196,6 @@ export class CameraRig {
     this.walkPos.z = THREE.MathUtils.clamp(this.walkPos.z, -ROOM_HZ + ROOM_MARGIN, ROOM_HZ - ROOM_MARGIN);
     this.walkPos.y = STAND_Y;
 
-    // Push player smoothly outside the table perimeter so the camera never enters the table.
     if (Math.abs(this.walkPos.x) < TABLE_KEEP_X && Math.abs(this.walkPos.z) < TABLE_KEEP_Z) {
       const dx = TABLE_KEEP_X - Math.abs(this.walkPos.x);
       const dz = TABLE_KEEP_Z - Math.abs(this.walkPos.z);

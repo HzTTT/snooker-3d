@@ -7,7 +7,7 @@ import { MAX_ELEVATION, minElevation } from '../../shared/cue.ts';
 import { MAX_SHOT_SECONDS, MIN_CUE_SPEED, startShot } from '../../shared/match.ts';
 import type { ShotCmd, ShotResult } from '../../shared/match.ts';
 import type { PlayerInfo, Pose, RoomError } from '../../shared/protocol.ts';
-import { EV_MISCUE, EV_POT, EV_STRIKE, ST_MOVE, World } from '../../shared/physics.ts';
+import { EV_MISCUE, EV_POT, ST_MOVE, World } from '../../shared/physics.ts';
 import { ballsOn, defaultCuePlacement, newFrame, pointsRemaining, validCuePlacement } from '../../shared/rules.ts';
 import type { Call, FoulReason, GameState } from '../../shared/rules.ts';
 import { SoundEngine } from '../audio/sound.ts';
@@ -70,7 +70,7 @@ function saveSettings(s: Settings): void {
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
   } catch {
-    // Ignore storage error.
+    return;
   }
 }
 
@@ -251,6 +251,22 @@ export class SnookerApp {
     this.cameraRig.mode = 'menu';
   }
 
+  private resetTransientState(): void {
+    this.phase = { kind: 'wait', stance: 'walk', aiThinking: false };
+    this.strokePreState = null;
+    this.strokeElapsed = 0;
+    this.strokeFollowAnim = 0;
+    this.simAccum = 0;
+    this.rivalPose = null;
+    this.rivalPoseFresh = 0;
+    this.placedCue = null;
+    this.spaceCharging = false;
+    this.pointerMode = 'none';
+    this.stage.rivalTag.visible = false;
+    this.stage.rivalCue.hide();
+    this.sound.updateRoll(0);
+  }
+
   private startLocal(
     mode: 'practice' | 'ai',
     playerName: string,
@@ -261,6 +277,7 @@ export class SnookerApp {
     this.sound.unlock();
     this.sound.playUiTick();
     this.disposeSession();
+    this.resetTransientState();
     this.mode = mode;
     this.lastShot = null;
     this.paused = false;
@@ -271,6 +288,7 @@ export class SnookerApp {
     this.sound.unlock();
     this.sound.playUiTick();
     this.disposeSession();
+    this.resetTransientState();
     this.mode = 'online';
     this.lastShot = null;
     this.paused = false;
@@ -281,12 +299,11 @@ export class SnookerApp {
     this.sound.playUiTick();
     if (this.mode === 'online') clearSavedOnlineSeat();
     this.disposeSession();
+    this.resetTransientState();
     this.screen = 'menu';
     this.game = null;
     this.paused = false;
     this.lastShot = null;
-    this.rivalPose = null;
-    this.stage.rivalTag.visible = false;
     this.setupShowcaseRack();
     this.syncHud();
   }
@@ -679,9 +696,6 @@ export class SnookerApp {
       const pan = this.tmpVec.dot(this.camRight) / dist;
       this.sound.playEvent(ev, pan);
       if (ev.kind === EV_POT) this.stage.effects.flashPocket(ev.b);
-      if (ev.kind === EV_STRIKE || ev.kind === EV_MISCUE) {
-        // Already triggered chalk on strike start.
-      }
     }
     this.strokeEventCursor = this.world.events.length;
   }
@@ -772,6 +786,7 @@ export class SnookerApp {
       players: this.players,
       game: this.game,
       phase: this.phase,
+      cameraMode: this.cameraRig.mode,
       aimEl: this.aim.el,
       aimOa: this.aim.oa,
       aimOb: this.aim.ob,
@@ -1066,17 +1081,18 @@ export class SnookerApp {
   }
 
   private tick = (now: number): void => {
-    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastRaf) / 1000));
+    const rawDt = Math.min(0.4, Math.max(0.001, (now - this.lastRaf) / 1000));
+    const dt = Math.min(0.05, rawDt);
     this.lastRaf = now;
 
     this.stepControls(dt);
-    this.stepSimulation(dt);
+    this.stepSimulation(rawDt);
     this.stepVisuals(dt);
 
     const [cx, cz] = this.activeCueXZ();
     this.cameraRig.update(dt, cx, cz, this.aim, this.world);
     this.stage.effects.update(dt);
-    this.stage.balls.sync(this.world, dt);
+    this.stage.balls.sync(this.world, rawDt);
 
     this.engine.render();
     this.frames++;
@@ -1158,7 +1174,7 @@ export class SnookerApp {
     }
 
     this.simAccum += dt;
-    const maxStepsPerFrame = 50;
+    const maxStepsPerFrame = 420;
     let ran = 0;
     while (this.simAccum >= PHYS.dt && this.world.moving && ran < maxStepsPerFrame) {
       this.world.step();
@@ -1213,7 +1229,6 @@ export class SnookerApp {
         pull: this.phase.pull,
       });
 
-      // Highlight colour/free ball targets when nominating.
       const layout = this.buildLayoutWithCue();
       if (layout) {
         const needNom = (this.game.phase === 'reds' && this.game.onColour) || this.game.freeBall;
@@ -1227,6 +1242,7 @@ export class SnookerApp {
 
         if (this.guideDirty) {
           this.guideDirty = false;
+          const prevMiscue = this.lastGuideMiscue;
           if (this.settings.guideLevel > 0) {
             const data = this.predictor.predict(layout.xz, layout.on, {
               dx,
@@ -1249,6 +1265,7 @@ export class SnookerApp {
             this.lastGuideMiscue = Math.hypot(this.aim.oa, this.aim.ob) > PHYS.maxOffset * 0.92;
             this.stage.guide.update(null, 0);
           }
+          if (this.lastGuideMiscue !== prevMiscue) this.syncHud();
         }
       }
 
@@ -1274,7 +1291,6 @@ export class SnookerApp {
       this.stage.guide.update(null, 0);
     }
 
-    // Render rival cue & nameplate while waiting for opponent.
     if (this.rivalPose && this.rivalPoseFresh > 0 && this.phase.kind === 'wait') {
       this.rivalPoseFresh = Math.max(0, this.rivalPoseFresh - dt);
       const p = this.rivalPose;
@@ -1293,7 +1309,7 @@ export class SnookerApp {
         this.stage.rivalCue.hide();
       }
       this.stage.rivalTag.visible = true;
-      this.stage.rivalTag.position.set(p.ex, p.ey + 0.25, p.ez);
+      this.stage.rivalTag.position.set(p.ex, p.ey + 0.36, p.ez);
     } else {
       this.stage.rivalCue.hide();
       this.stage.rivalTag.visible = false;

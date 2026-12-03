@@ -182,7 +182,6 @@ export class SoundEngine {
     const amp = clamp(0.14 + speed * 0.18, 0.14, 0.92);
     const out = this.createPannedBus(pan);
 
-    // Chalked tip leather impact transient.
     if (this.noiseBuf) {
       const n = ctx.createBufferSource();
       n.buffer = this.noiseBuf;
@@ -199,7 +198,6 @@ export class SoundEngine {
       n.start(now, Math.random(), 0.025);
     }
 
-    // Ash shaft woody resonance.
     const body = ctx.createOscillator();
     const bg = ctx.createGain();
     body.type = 'triangle';
@@ -243,7 +241,6 @@ export class SoundEngine {
     const out = this.createPannedBus(pan);
     const jitter = 0.985 + Math.random() * 0.03;
 
-    // Phenolic Aramith modal ring.
     const modes: readonly (readonly [number, number, number])[] = [
       [2680 * jitter, 0.52, 0.022],
       [5120 * jitter, 0.34, 0.015],
@@ -336,7 +333,6 @@ export class SoundEngine {
     const now = ctx.currentTime;
     const out = this.createPannedBus(pan);
 
-    // Classic leather pocket drop + rail settle double knock.
     const hits: readonly (readonly [number, number, number])[] = [
       [0.01, 185, 0.38],
       [0.11, 250, 0.28],

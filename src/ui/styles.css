@@ -42,7 +42,6 @@ input {
   display: none !important;
 }
 
-/* Subtle cinematic edge vignette */
 .vignette {
   position: fixed;
   inset: 0;
@@ -50,7 +49,6 @@ input {
   background: radial-gradient(ellipse at center, transparent 58%, rgba(0, 0, 0, 0.52) 100%);
 }
 
-/* --- Title Menu --- */
 .menu-screen {
   position: fixed;
   inset: 0;
@@ -299,7 +297,6 @@ input {
   color: var(--muted);
 }
 
-/* --- Online Waiting Lobby --- */
 .lobby-screen {
   position: fixed;
   inset: 0;
@@ -360,7 +357,6 @@ input {
   box-shadow: 0 0 8px rgba(73, 212, 131, 0.6);
 }
 
-/* --- Broadcast HUD --- */
 .hud-top {
   position: fixed;
   top: 14px;
@@ -483,16 +479,20 @@ input {
   font-weight: 700;
 }
 
-/* Top-left stance & quick toolbar */
 .hud-toolbar {
   position: fixed;
   top: 14px;
   left: 16px;
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.hud-row {
+  display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
-  max-width: 340px;
 }
 
 .chip {
@@ -519,7 +519,6 @@ input {
   background: rgba(201, 166, 91, 0.18);
 }
 
-/* Top-right menu & net status */
 .hud-topright {
   position: fixed;
   top: 14px;
@@ -529,7 +528,6 @@ input {
   gap: 8px;
 }
 
-/* Bottom-center context & nomination bar */
 .hud-bottom {
   position: fixed;
   bottom: 18px;
@@ -610,7 +608,6 @@ input {
   margin: 0 2px;
 }
 
-/* Bottom-right Spin & Elevation Pad */
 .spin-widget {
   position: fixed;
   right: 18px;
@@ -728,7 +725,6 @@ input {
   border-color: var(--brass);
 }
 
-/* Left Power Gauge */
 .power-gauge {
   position: fixed;
   left: 20px;
@@ -782,7 +778,6 @@ input {
   white-space: nowrap;
 }
 
-/* Referee Callout Banner */
 .callout {
   position: fixed;
   top: 102px;
@@ -829,7 +824,6 @@ input {
   margin-top: 2px;
 }
 
-/* Modals (Foul Decision, Frame Over, Pause/Settings) */
 .modal-backdrop {
   position: fixed;
   inset: 0;

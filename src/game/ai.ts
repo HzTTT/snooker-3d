@@ -279,7 +279,6 @@ function chooseSafetyOrEscape(
   let bestCmd: ShotCmd | null = null;
   let bestScore = -Infinity;
 
-  // Direct touches to legal balls, preferring cue ball resting near baulk end.
   for (const b of targets.slice(0, 8)) {
     const bx = state.xz[b * 2];
     const bz = state.xz[b * 2 + 1];
@@ -303,7 +302,6 @@ function chooseSafetyOrEscape(
   }
   if (bestCmd) return bestCmd;
 
-  // Cushion escape attempts via mirrored rail reflections.
   const wallZ = HW - BALL_R;
   const wallX = HL - BALL_R;
   for (const b of targets.slice(0, 4)) {
@@ -327,7 +325,6 @@ function chooseSafetyOrEscape(
     }
   }
 
-  // Last-resort guaranteed legal command toward nearest target ball.
   const fallbackTarget = targets[0] ?? 1;
   const fx = state.on[fallbackTarget] ? state.xz[fallbackTarget * 2] - cx : 1;
   const fz = state.on[fallbackTarget] ? state.xz[fallbackTarget * 2 + 1] - cz : 0;
@@ -426,7 +423,6 @@ export function createDrillState(drill: 'standard' | 'lineup' | 'colours', seed:
     return s;
   }
 
-  // Classic Crucible line-up drill: 15 reds down the centre line, clear of all colour spots.
   const xs = [-0.86, -0.74, -0.62, -0.5, -0.38, -0.26, -0.14, 0.14, 0.26, 0.38, 0.5, 0.62, 0.74, 1.05, 1.18];
   for (let i = RED_FIRST; i <= RED_LAST; i++) {
     s.xz[i * 2] = xs[i - RED_FIRST];
