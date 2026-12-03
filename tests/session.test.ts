@@ -48,5 +48,7 @@ test('LocalSession practice mode allows shooting, keeps turn on seat 0, and supp
 
   session.rerack('colours');
   assert.equal((latest as GameState).phase, 'colours');
+  session.next();
+  assert.equal((latest as GameState).phase, 'colours', 'next() preserves active practice drill');
   session.dispose();
 });

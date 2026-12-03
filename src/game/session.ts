@@ -72,6 +72,7 @@ export class LocalSession implements GameSession {
   private readonly cb: SessionCallbacks;
   private readonly match: Match;
   private readonly difficulty: AiDifficulty;
+  private drill: PracticeDrill;
   private readonly undoStack: GameState[] = [];
   private aiTimer: ReturnType<typeof setTimeout> | null = null;
   private aiPoseTimer: ReturnType<typeof setInterval> | null = null;
@@ -88,6 +89,7 @@ export class LocalSession implements GameSession {
     this.mode = mode;
     this.bestOf = bestOf;
     this.difficulty = difficulty;
+    this.drill = drill;
     this.cb = cb;
     const seed = Math.floor(Math.random() * 0xffffffff);
     this.match = new Match(bestOf, seed);
@@ -168,12 +170,12 @@ export class LocalSession implements GameSession {
   next(): void {
     if (this.disposed) return;
     this.clearAiTimers();
+    if (this.mode === 'practice') {
+      this.rerack(this.drill);
+      return;
+    }
     const nextState = this.match.next();
     if (!nextState) return;
-    if (this.mode === 'practice') {
-      nextState.turn = 0;
-      this.undoStack.length = 0;
-    }
     this.state = cloneState(nextState);
     this.cb.onFrame(this.state);
     if (this.mode === 'ai' && this.state.turn === 1) {
@@ -204,6 +206,7 @@ export class LocalSession implements GameSession {
 
   rerack(drill: PracticeDrill): void {
     if (this.mode !== 'practice') return;
+    this.drill = drill;
     this.undoStack.length = 0;
     const seed = Math.floor(Math.random() * 0xffffffff);
     const fresh = createDrillState(drill, seed);
@@ -322,7 +325,7 @@ export function clearSavedOnlineSeat(): void {
 export type OnlineConnectAction =
   | { kind: 'create'; name: string; bestOf: number }
   | { kind: 'join'; name: string; code: string }
-  | { kind: 'rejoin'; code: string; token: string };
+  | { kind: 'rejoin'; code: string; token: string; name?: string };
 
 export class OnlineSession implements GameSession {
   readonly mode = 'online' as const;
@@ -343,12 +346,10 @@ export class OnlineSession implements GameSession {
   private disposed = false;
   private replaced = false;
   private rttMs = 0;
-  private initialAction: OnlineConnectAction;
 
   constructor(action: OnlineConnectAction, cb: SessionCallbacks) {
     this.cb = cb;
-    this.initialAction = action;
-    if (action.kind !== 'rejoin') this.playerName = action.name;
+    this.playerName = action.name ?? '';
     this.connect(action);
   }
 
@@ -444,9 +445,9 @@ export class OnlineSession implements GameSession {
         const delay = Math.min(8000, 600 * 2 ** this.reconnectAttempt);
         this.reconnectAttempt++;
         this.reconnectTimer = setTimeout(() => {
-          this.connect({ kind: 'rejoin', code: this.code, token: this.token });
+          this.connect({ kind: 'rejoin', code: this.code, token: this.token, name: this.playerName });
         }, delay);
-      } else if (this.initialAction.kind !== 'rejoin') {
+      } else {
         this.cb.onError('disconnected');
       }
     });

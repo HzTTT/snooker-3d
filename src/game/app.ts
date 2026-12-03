@@ -137,6 +137,8 @@ export class SnookerApp {
   private pointerLastX = 0;
   private pointerLastY = 0;
   private pointerDownCuePull = 0.02;
+  private pointerPeakPull = 0.02;
+  private pointerPeakPower = 0.2;
 
   private frames = 0;
   private lastRaf = 0;
@@ -168,7 +170,7 @@ export class SnookerApp {
         onJoinOnline: (name, code) => this.startOnline({ kind: 'join', name, code }),
         onRejoinOnline: () => {
           const saved = loadSavedOnlineSeat();
-          if (saved) this.startOnline({ kind: 'rejoin', code: saved.code, token: saved.token });
+          if (saved) this.startOnline({ kind: 'rejoin', code: saved.code, token: saved.token, name: saved.name });
         },
         onLeaveToMenu: () => this.returnToMenu(),
         onSetStance: (stance) => this.setStance(stance),
@@ -179,10 +181,15 @@ export class SnookerApp {
         onResetSpin: () => this.setSpin(0, 0),
         onReplayLast: () => this.replayLastShot(),
         onUndoPractice: () => this.undoPractice(),
-        onRerackPractice: (drill) => this.session?.rerack?.(drill),
+        onRerackPractice: (drill) => {
+          if (this.phase.kind === 'stroke') return;
+          this.lastShot = null;
+          this.session?.rerack?.(drill);
+        },
         onDecide: (choice) => this.handleFoulChoice(choice),
         onConcede: () => {
           this.paused = false;
+          this.syncHud();
           this.session?.concede();
         },
         onNextFrame: () => this.session?.next(),
@@ -284,7 +291,12 @@ export class SnookerApp {
     this.session = new LocalSession(mode, playerName, bestOf, difficulty, drill, this.sessionCallbacks());
   }
 
-  private startOnline(action: { kind: 'create'; name: string; bestOf: number } | { kind: 'join'; name: string; code: string } | { kind: 'rejoin'; code: string; token: string }): void {
+  private startOnline(
+    action:
+      | { kind: 'create'; name: string; bestOf: number }
+      | { kind: 'join'; name: string; code: string }
+      | { kind: 'rejoin'; code: string; token: string; name?: string },
+  ): void {
     this.sound.unlock();
     this.sound.playUiTick();
     this.disposeSession();
@@ -346,6 +358,9 @@ export class SnookerApp {
         this.hud.showCallout({ title: `FRAME ${state.frameNo}`, subtitle: '新局开球', tone: 'gold' }, 1800);
       },
       onShot: (seat: number, cmd: ShotCmd, result: ShotResult) => {
+        if (this.phase.kind === 'stroke' && !this.phase.replay) {
+          this.game = this.phase.result.state;
+        }
         const pre = this.game ? cloneStateShallow(this.game) : result.state;
         this.lastShot = { preState: pre, seat, cmd, result };
         this.beginStrokePlayback(pre, seat, cmd, result, false);
@@ -484,8 +499,10 @@ export class SnookerApp {
     if (!layout || !layout.on[CUE]) return;
     const dx = Math.cos(this.aim.yaw);
     const dz = Math.sin(this.aim.yaw);
+    const prevEl = this.aim.el;
     this.aim.minEl = minElevation(layout.xz, layout.on, dx, dz, this.aim.oa, this.aim.ob);
     this.aim.el = THREE.MathUtils.clamp(Math.max(this.aim.el, this.aim.minEl + 0.006), 0.02, MAX_ELEVATION);
+    if (Math.abs(this.aim.el - prevEl) > 0.008) this.syncHud();
   }
 
   private setStance(stance: Stance): void {
@@ -665,6 +682,7 @@ export class SnookerApp {
   private undoPractice(): void {
     if (this.mode !== 'practice' || this.phase.kind === 'stroke') return;
     if (this.session?.undo?.()) {
+      this.lastShot = null;
       this.sound.playUiTick();
       this.hud.showToast('已撤销上一杆');
     }
@@ -917,6 +935,8 @@ export class SnookerApp {
         } else if (ev.button === 0) {
           this.pointerMode = 'decide';
           this.pointerDownCuePull = 0.02;
+          this.pointerPeakPull = 0.02;
+          this.pointerPeakPower = 0.2;
         }
       } else {
         this.pointerMode = 'walk';
@@ -970,8 +990,18 @@ export class SnookerApp {
       } else if (this.pointerMode === 'draw' && this.phase.kind === 'aim') {
         const pullPx = Math.max(0, ev.clientY - this.pointerStartY);
         const frac = THREE.MathUtils.clamp(pullPx / 230, 0, 1);
-        this.pointerDownCuePull = 0.02 + frac * 0.34;
-        this.aim.power = 0.15 + Math.pow(frac, 1.25) * (PHYS.maxCueSpeed - 0.15);
+        const nextPull = 0.02 + frac * 0.34;
+        const nextPower = 0.15 + Math.pow(frac, 1.25) * (PHYS.maxCueSpeed - 0.15);
+        if (this.pointerPeakPull > 0.065 && dy < -18) {
+          this.executeShot(this.pointerPeakPower);
+          return;
+        }
+        if (nextPull > this.pointerPeakPull) {
+          this.pointerPeakPull = nextPull;
+          this.pointerPeakPower = nextPower;
+        }
+        this.pointerDownCuePull = nextPull;
+        this.aim.power = nextPower;
         this.phase = { ...this.phase, drawing: true, pull: this.pointerDownCuePull };
         this.syncHud();
       } else if (this.pointerMode === 'walk') {

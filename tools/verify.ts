@@ -105,18 +105,20 @@ async function run(): Promise<void> {
     await p1.keyboard.press('Tab');
     await waitFrames(p1, 6);
 
-    const fired = await p1.evaluate(() => window.__snooker?.fire(2.9) ?? false);
-    assert.equal(fired, true, 'practice break shot fires');
+    await p1.mouse.move(640, 320);
+    await p1.mouse.down();
+    await p1.mouse.move(640, 460, { steps: 8 });
+    await p1.mouse.up();
     await p1.waitForFunction(() => {
       const d = window.__snooker?.diag();
       return d && d.phase !== 'stroke' && (d.shotNo ?? 0) >= 1;
-    }, { timeout: 45000 });
+    }, { polling: 100, timeout: 45000 });
     await waitFrames(p1, 6);
     const dAfterPractice = await getDiag(p1);
     assert.equal(dAfterPractice.shotNo, 1);
     assert.equal(dAfterPractice.hashMismatches, 0, 'deterministic physics hash must match');
     await p1.screenshot({ path: join(OUT_DIR, 'verify-after-shot.png') });
-    console.log('2. practice shot verified:', JSON.stringify(dAfterPractice));
+    console.log('2. practice mouse pull-back shot verified:', JSON.stringify(dAfterPractice));
 
     await p1.click('button[data-act="undo"]');
     await p1.waitForFunction(() => window.__snooker?.diag().shotNo === 0, { timeout: 10000 });

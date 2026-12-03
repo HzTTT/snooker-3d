@@ -14,13 +14,12 @@ interface DifficultyProfile {
   aimJitter: number;
   speedJitter: number;
   maxCandidates: number;
-  safetyBias: number;
 }
 
 const PROFILES: Record<AiDifficulty, DifficultyProfile> = {
-  club: { aimJitter: 0.015, speedJitter: 0.14, maxCandidates: 8, safetyBias: 0.35 },
-  county: { aimJitter: 0.007, speedJitter: 0.075, maxCandidates: 12, safetyBias: 0.55 },
-  pro: { aimJitter: 0.0022, speedJitter: 0.03, maxCandidates: 18, safetyBias: 0.75 },
+  club: { aimJitter: 0.015, speedJitter: 0.14, maxCandidates: 8 },
+  county: { aimJitter: 0.007, speedJitter: 0.075, maxCandidates: 12 },
+  pro: { aimJitter: 0.0022, speedJitter: 0.03, maxCandidates: 18 },
 };
 
 const D2 = 4 * BALL_R * BALL_R;
