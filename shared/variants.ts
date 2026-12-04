@@ -49,6 +49,7 @@ export interface TableSpec {
   readonly clothTheme: ClothTheme;
   readonly maxCueSpeed: number;
   readonly potDepth: number;
+  readonly muRoll?: number;
 }
 
 export interface BallVisual {
@@ -105,6 +106,7 @@ interface TableInit {
   readonly clothTheme: ClothTheme;
   readonly maxCueSpeed: number;
   readonly potDepth: number;
+  readonly muRoll?: number;
 }
 
 function makeTableSpec(init: TableInit): TableSpec {

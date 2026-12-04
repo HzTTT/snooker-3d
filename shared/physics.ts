@@ -1,4 +1,6 @@
 import { CUE, GRAVITY, NUM_BALLS, PHYS, ROOM_HX, ROOM_HZ } from './constants.ts';
+import { resolveTableSpec } from './equipment.ts';
+import type { CuePhysicsProfile, TableTierId } from './equipment.ts';
 import { SURF_BED, SURF_FLOOR, SURF_RAIL, getTableGeometry } from './table.ts';
 import type { TableGeo } from './table.ts';
 import { TABLE_SPECS, getVariant } from './variants.ts';
@@ -109,9 +111,9 @@ export class World {
     }
   }
 
-  static forVariant(variant: GameVariant): World {
+  static forVariant(variant: GameVariant, tableTier?: TableTierId): World {
     const v = getVariant(variant);
-    return new World(v.table, v.numBalls);
+    return new World(resolveTableSpec(variant, tableTier ?? 'club'), v.numBalls);
   }
 
   get time(): number {
@@ -173,7 +175,7 @@ export class World {
     return h >>> 0;
   }
 
-  strike(shot: Shot): boolean {
+  strike(shot: Shot, physics?: Partial<CuePhysicsProfile>): boolean {
     if (this.state[CUE] !== ST_REST) return false;
     const hl = Math.sqrt(shot.dx * shot.dx + shot.dz * shot.dz);
     const el = Math.sqrt(shot.ec * shot.ec + shot.es * shot.es);
@@ -190,7 +192,13 @@ export class World {
       ob *= PHYS.maxOffset / om;
     }
     const oc = Math.sqrt(1 - oa * oa - ob * ob);
-    const v0 = Math.min(Math.max(shot.speed, 0), this.spec.maxCueSpeed);
+    const cueMass = physics?.cueMass ?? PHYS.cueMass;
+    const cueEndMass = physics?.cueEndMass ?? PHYS.cueEndMass;
+    const eTip = physics?.eTip ?? PHYS.eTip;
+    const muTip = physics?.muTip ?? PHYS.muTip;
+    const maxSpeedScale = physics?.maxCueSpeedScale ?? 1;
+    const maxSpeed = maxSpeedScale === 1 ? this.spec.maxCueSpeed : this.spec.maxCueSpeed * maxSpeedScale;
+    const v0 = Math.min(Math.max(shot.speed, 0), maxSpeed);
 
     const r = this.ballR;
     const m = this.ballM;
@@ -204,8 +212,8 @@ export class World {
     const rz = r * (oa * sz + ob * uz - oc * dz);
 
     const kb = 1 / m + (r * r) / bi;
-    const ke = 1 / PHYS.cueEndMass;
-    const kd = 1 / PHYS.cueMass - ke;
+    const ke = 1 / cueEndMass;
+    const kd = 1 / cueMass - ke;
     const a = kb + ke - (rx * rx) / bi + kd * dx * dx;
     const d = kb + ke - (ry * ry) / bi + kd * dy * dy;
     const f = kb + ke - (rz * rz) / bi + kd * dz * dz;
@@ -213,7 +221,7 @@ export class World {
     const c = -(rx * rz) / bi + kd * dx * dz;
     const e = -(ry * rz) / bi + kd * dy * dz;
     const det = a * (d * f - e * e) - b * (b * f - c * e) + c * (b * e - c * d);
-    const g = ((1 + PHYS.eTip) * v0) / det;
+    const g = ((1 + eTip) * v0) / det;
     let jx = g * ((d * f - e * e) * dx + (c * e - b * f) * dy + (b * e - c * d) * dz);
     let jy = g * ((c * e - b * f) * dx + (a * f - c * c) * dy + (b * c - a * e) * dz);
     let jz = g * ((b * e - c * d) * dx + (b * c - a * e) * dy + (a * d - b * b) * dz);
@@ -224,10 +232,10 @@ export class World {
     const jt = Math.sqrt(tx * tx + ty * ty + tz * tz);
     const k = CUE * 3;
     let miscue = false;
-    if (jt > PHYS.muTip * jn) {
+    if (jt > muTip * jn) {
       miscue = true;
       const jn2 = 0.45 * jn;
-      const s = jt > 0 ? (PHYS.muTip * 0.5 * jn2) / jt : 0;
+      const s = jt > 0 ? (muTip * 0.5 * jn2) / jt : 0;
       jx = jn2 * nx + s * tx;
       jy = jn2 * ny + s * ty;
       jz = jn2 * nz + s * tz;
@@ -350,7 +358,8 @@ export class World {
     if (rem > 0) {
       const sp = Math.sqrt(vx * vx + vz * vz);
       if (sp > 0) {
-        const dec = PHYS.muRoll * GRAVITY;
+        const muRoll = this.spec.muRoll ?? PHYS.muRoll;
+        const dec = muRoll * GRAVITY;
         const tStop = sp / dec;
         if (tStop <= rem) {
           px += 0.5 * vx * tStop;
