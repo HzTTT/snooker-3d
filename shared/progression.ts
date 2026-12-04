@@ -2519,6 +2519,21 @@ export function validateProgressEventForProfile(
       }
     }
 
+    case 'etiquette': {
+      if (event.mode === 'tour') {
+        const active = profile.economy.activeTour ?? null;
+        if (!active || getTourEvent(active.eventId).variant !== event.variant) {
+          return {
+            ok: false,
+            status: 403,
+            error: 'tour_not_entered',
+            message: '尚未报名当前巡回赛，无法记录礼仪事件',
+          };
+        }
+      }
+      return { ok: true };
+    }
+
     default:
       return { ok: true };
   }

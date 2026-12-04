@@ -11,6 +11,8 @@ import type {
   SanctionLevel,
 } from '../shared/etiquette.ts';
 
+export const FLUKE_PLAYBACK_BUFFER_MS = 1200;
+
 export interface FlukeTransition {
   readonly id: string;
   readonly seat: number;
@@ -64,12 +66,13 @@ export class RoomFlukeTracker {
     fluke: FlukeAssessment | null,
     frameOver: boolean,
     now: number,
+    bufferMs = 0,
   ): { priorSnub: FlukeTransition | null; opened: PendingFlukeAck | null } {
     const priorSnub = this.forceSnubPending(now);
     if (!fluke) {
       return { priorSnub, opened: null };
     }
-    const playbackMs = Math.max(0, Math.round(durationSec * 1000 * watchFraction));
+    const playbackMs = Math.max(0, Math.round(durationSec * 1000 * watchFraction)) + Math.max(0, Math.round(bufferMs));
     const openedAt = now + playbackMs;
     const opened: PendingFlukeAck = {
       id: `m${matchSeq}:f${frameNo}:s${shotNo}`,

@@ -104,7 +104,7 @@ export type ServerMsg =
       pendingFluke?: PendingFlukeAck | null;
       serverNow?: number;
     }
-  | { t: 'update'; state: GameState; calls: Call[] }
+  | { t: 'update'; state: GameState; calls: Call[]; pendingFluke?: PendingFlukeAck | null }
   | { t: 'reject'; state: GameState | null }
   | { t: 'pose'; seat: number; p: Pose }
   | { t: 'presence'; seat: number; p: SeatPresence }

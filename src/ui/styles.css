@@ -4352,7 +4352,49 @@ input {
   background: var(--surface-2);
   border: 1px solid rgba(212, 175, 55, 0.55);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
-  z-index: calc(var(--z-hud) + 2);
+  z-index: calc(var(--z-toast) + 2);
+}
+
+#ui[data-input="touch"] .fluke-prompt-btn kbd {
+  display: none;
+}
+
+#ui[data-layout="phone-portrait"] .fluke-prompt {
+  top: calc(max(var(--sp-2), var(--sat)) + var(--hud-topbar-clear) + 18px);
+  bottom: auto;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(300px, calc(100vw - 24px));
+  min-width: 0;
+  padding: 6px 10px;
+}
+
+#ui[data-layout="phone-landscape"] .fluke-prompt {
+  top: calc(max(var(--sp-2), var(--sat)) + var(--hud-topbar-clear) + 4px);
+  bottom: auto;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(300px, calc(100vw - 32px));
+  min-width: 0;
+  padding: 6px 10px;
+}
+
+#ui[data-layout="phone-portrait"] .drawer-header {
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+#ui[data-layout="phone-portrait"] .drawer-header-right {
+  width: 100%;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+#ui[data-layout="phone-portrait"] .drawer-user-badge {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  max-width: calc(100% - 48px);
+  border-radius: var(--r-md);
 }
 
 .fluke-prompt-main {
@@ -4374,7 +4416,7 @@ input {
   padding: 0 4px;
   border-radius: 3px;
   background: rgba(0, 0, 0, 0.3);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .fluke-prompt-track {
@@ -4397,9 +4439,11 @@ input {
   align-items: center;
   padding: 1px 6px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.02em;
+  white-space: nowrap;
+  flex-shrink: 0;
   border: 1px solid rgba(255, 255, 255, 0.18);
   background: rgba(255, 255, 255, 0.08);
   color: var(--ivory);
@@ -4442,8 +4486,10 @@ input {
   margin-left: 4px;
   padding: 1px 6px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
   background: rgba(212, 175, 55, 0.22);
   border: 1px solid rgba(212, 175, 55, 0.55);
   color: #f9e48a;

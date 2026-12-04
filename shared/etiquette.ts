@@ -447,7 +447,7 @@ export function classifyFlukeShot(input: FlukeClassifyInput): FlukeAssessment | 
   if (!aim) return null;
   const [ax, az] = aim;
 
-  const effectiveFirstHit = outcome.touchingOn >= 0 ? outcome.touchingOn : outcome.firstHit;
+  const effectiveFirstHit = outcome.firstHit > CUE ? outcome.firstHit : outcome.touchingOn;
   const ballR = tableGeo.spec.ballR;
   const contact =
     raw.cueCushionsBeforeFirstHit === 0

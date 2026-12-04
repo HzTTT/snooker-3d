@@ -204,14 +204,9 @@ export class ProfileStore {
     recordId: string,
     outcome: EtiquetteResolutionKind,
     reason: FlukeReason,
-  ): { sanctionLevel: SanctionLevel; srDelta: number; rewardMultiplier: number } {
+  ): { sanctionLevel: SanctionLevel; srDelta: number; rewardMultiplier: number } | undefined {
     if (!this.isTrackableOnlinePlayer(rawUsername)) {
-      const fallback = applyEtiquetteOutcome(createDefaultSportsmanship(), outcome);
-      return {
-        sanctionLevel: fallback.sanctionLevel,
-        srDelta: fallback.srDelta,
-        rewardMultiplier: fallback.rewardMultiplier,
-      };
+      return undefined;
     }
     const normalized = normalizeUsername(rawUsername);
     const existing = normalized ? this.profiles.get(normalized.key) : undefined;

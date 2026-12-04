@@ -222,11 +222,62 @@ function createProgressionHooks(store: ProfileStore): LobbyHooks {
   };
 }
 
+interface HttpEtiquetteWindow {
+  lastAt: number;
+  allTimestamps: number[];
+  ackTimestamps: number[];
+}
+
+const HTTP_ETIQUETTE_MIN_INTERVAL_MS = 1000;
+const HTTP_ETIQUETTE_WINDOW_MS = 60_000;
+const HTTP_ETIQUETTE_MAX_TOTAL = 6;
+const HTTP_ETIQUETTE_MAX_ACKS = 4;
+
+function checkHttpEtiquetteRateLimit(
+  limiter: Map<string, HttpEtiquetteWindow>,
+  userKey: string,
+  outcome: 'acknowledged' | 'snubbed',
+  currentNow: number,
+): boolean {
+  const cutoff = currentNow - HTTP_ETIQUETTE_WINDOW_MS;
+  const entry = limiter.get(userKey);
+  if (!entry) return true;
+  entry.allTimestamps = entry.allTimestamps.filter((ts) => ts > cutoff);
+  entry.ackTimestamps = entry.ackTimestamps.filter((ts) => ts > cutoff);
+  if (currentNow - entry.lastAt < HTTP_ETIQUETTE_MIN_INTERVAL_MS) return false;
+  if (entry.allTimestamps.length >= HTTP_ETIQUETTE_MAX_TOTAL) return false;
+  if (outcome === 'acknowledged' && entry.ackTimestamps.length >= HTTP_ETIQUETTE_MAX_ACKS) return false;
+  return true;
+}
+
+function recordHttpEtiquetteUsage(
+  limiter: Map<string, HttpEtiquetteWindow>,
+  userKey: string,
+  outcome: 'acknowledged' | 'snubbed',
+  currentNow: number,
+): void {
+  const cutoff = currentNow - HTTP_ETIQUETTE_WINDOW_MS;
+  const existing = limiter.get(userKey);
+  const allTimestamps = (existing?.allTimestamps ?? []).filter((ts) => ts > cutoff);
+  const ackTimestamps = (existing?.ackTimestamps ?? []).filter((ts) => ts > cutoff);
+  allTimestamps.push(currentNow);
+  if (outcome === 'acknowledged') {
+    ackTimestamps.push(currentNow);
+  }
+  limiter.set(userKey, {
+    lastAt: currentNow,
+    allTimestamps,
+    ackTimestamps,
+  });
+}
+
 async function serveApi(
   req: IncomingMessage,
   res: ServerResponse,
   url: URL,
   store: ProfileStore,
+  now: () => number,
+  httpEtiquetteLimiter: Map<string, HttpEtiquetteWindow>,
 ): Promise<void> {
   const parts = url.pathname.slice(1).split('/');
   const method = req.method ?? '';
@@ -326,11 +377,13 @@ async function serveApi(
       return;
     }
     const username = decodeSegment(parts[2]);
-    if (username === null || !normalizeUsername(username)) {
+    const normalized = username !== null ? normalizeUsername(username) : null;
+    if (username === null || !normalized) {
       sendJson(res, 400, { error: 'invalid_username' });
       return;
     }
-    if (!store.getUser(username)) {
+    const existingView = store.getUser(username);
+    if (!existingView) {
       sendJson(res, 404, { error: 'not_found' });
       return;
     }
@@ -344,6 +397,26 @@ async function serveApi(
       sendJson(res, 400, { error: 'invalid_progress_event' });
       return;
     }
+    if (event.kind === 'etiquette') {
+      if (event.mode === 'online') {
+        sendJson(res, 403, {
+          error: 'online_etiquette_server_authoritative',
+          message: '联机礼仪结果由服务端权威结算，禁止客户端直接上报',
+        });
+        return;
+      }
+      const currentNow = now();
+      if (
+        !existingView.profile.recentRecordIds.includes(event.recordId) &&
+        !checkHttpEtiquetteRateLimit(httpEtiquetteLimiter, normalized.key, event.outcome, currentNow)
+      ) {
+        sendJson(res, 429, {
+          error: 'etiquette_rate_limited',
+          message: '礼仪事件上报过于频繁，请稍后再试',
+        });
+        return;
+      }
+    }
     const recorded = store.recordProgress(username, event);
     if (!recorded.ok) {
       sendJson(res, recorded.status, {
@@ -351,6 +424,9 @@ async function serveApi(
         ...(recorded.message ? { message: recorded.message } : {}),
       });
       return;
+    }
+    if (event.kind === 'etiquette' && !recorded.result.duplicate) {
+      recordHttpEtiquetteUsage(httpEtiquetteLimiter, normalized.key, event.outcome, now());
     }
     sendJson(res, 200, recorded.result);
     return;
@@ -364,6 +440,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   const now = options.now ?? Date.now;
   const store = new ProfileStore(options.dataDir ?? DEFAULT_DATA_DIR, now);
   const lobby = new Lobby(now, createProgressionHooks(store));
+  const httpEtiquetteLimiter = new Map<string, HttpEtiquetteWindow>();
   const files = new Map<string, Entry>();
 
   async function load(filePath: string): Promise<Entry | null> {
@@ -396,7 +473,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
 
     if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
-      await serveApi(req, res, url, store);
+      await serveApi(req, res, url, store, now, httpEtiquetteLimiter);
       return;
     }
 

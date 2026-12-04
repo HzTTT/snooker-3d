@@ -1073,7 +1073,7 @@ export class Hud {
     this.bindSpinPad();
     this.bindPowerBar();
     this.bindGlobalClicks();
-    this.flukeBanner = mountFlukeBanner(this.hudEl, () => this.actions.onTriggerEmote('apologize'));
+    this.flukeBanner = mountFlukeBanner(this.root, () => this.actions.onTriggerEmote('apologize'));
   }
 
   syncFlukePrompt(view: FlukePromptView | null): void {
@@ -1314,6 +1314,7 @@ export class Hud {
       this.setHtml(this.decideEl, '');
       this.overEl.classList.add('hidden');
       this.setHtml(this.overEl, '');
+      this.syncFlukePrompt(null);
       this.authGateEl.classList.remove('hidden');
       this.renderAuthGate(st);
       return;
@@ -1362,6 +1363,7 @@ export class Hud {
       this.setHtml(this.decideEl, '');
       this.overEl.classList.add('hidden');
       this.setHtml(this.overEl, '');
+      this.syncFlukePrompt(null);
       this.renderHubModal(st);
       return;
     }
@@ -1381,6 +1383,7 @@ export class Hud {
       this.setHtml(this.decideEl, '');
       this.overEl.classList.add('hidden');
       this.setHtml(this.overEl, '');
+      this.syncFlukePrompt(null);
       this.renderHubModal(st);
       return;
     }
@@ -2335,7 +2338,7 @@ export class Hud {
       n.btnMuteEmotes.classList.toggle('is-active', muted);
       n.btnMuteEmotes.textContent = muted ? '已屏蔽' : '屏蔽';
     }
-    this.syncFlukePrompt(st.flukePrompt);
+    this.syncFlukePrompt(st.paused || this.isHubOpen() ? null : st.flukePrompt);
 
     const showPracticeUtils = st.mode === 'practice';
     const hasAnyUtil = st.canReplay || showPracticeUtils || isChallengeMode;
@@ -2573,7 +2576,7 @@ export class Hud {
             <span class="kbd">I J K L / X</span><span>调整高低杆与左右塞 / 归中</span>
             <span class="kbd">Q / E</span><span>抬高 / 降低球杆仰角</span>
             <span class="kbd">1 / 2 / Tab</span><span>环视 / 伏身瞄准（等待时导播）/ 俯视全局</span>
-            <span class="kbd">5 - 8</span><span>发送表情（催促 / 嘲讽 / 鼓掌 / 摊手）</span>
+            <span class="kbd">5 - 9</span><span>发送表情（催促 / 嘲讽 / 鼓掌 / 摊手 / 摆手致歉）</span>
             <span class="kbd">R / Z</span><span>回放上一杆 / 练习模式撤销</span>
           `;
 

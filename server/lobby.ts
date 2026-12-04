@@ -25,7 +25,7 @@ import { computeTpa } from '../shared/telemetry.ts';
 import type { ShotTag } from '../shared/telemetry.ts';
 import { VARIANTS, isGameVariant } from '../shared/variants.ts';
 import type { GameVariant } from '../shared/variants.ts';
-import { RoomFlukeTracker } from './flukeWindow.ts';
+import { FLUKE_PLAYBACK_BUFFER_MS, RoomFlukeTracker } from './flukeWindow.ts';
 import type { FlukeTransition } from './flukeWindow.ts';
 
 export interface Conn {
@@ -158,6 +158,7 @@ interface Room {
   recordedFrames: Set<string>;
   recordedMatches: Set<number>;
   fluke: RoomFlukeTracker;
+  pendingMatchFinish: { state: GameState } | null;
 }
 
 interface FrameFinishFlags {
@@ -397,10 +398,11 @@ export class Lobby {
           prev.frameNo,
           result.state.shotNo,
           result.duration,
-          WATCH_FRACTION,
+          1.0,
           telemetry.fluke,
           result.state.phase === 'over',
           now,
+          FLUKE_PLAYBACK_BUFFER_MS,
         );
         if (flukeState.priorSnub) {
           this.emitFlukeTransition(room, flukeState.priorSnub);
@@ -471,14 +473,29 @@ export class Lobby {
       }
       case 'concede': {
         const now = this.now();
-        this.forceSnubPendingFluke(room, now);
+        this.resolveExpiredFluke(room, now);
         const prevFrameNo = match.state.frameNo;
         const ruling = match.concede(seat);
         if (!ruling) {
           conn.send({ t: 'reject', state: match.state });
           return;
         }
-        this.broadcast(room, { t: 'update', state: ruling.state, calls: ruling.calls });
+        let clearedByOpponent = false;
+        const pending = room.fluke.pending;
+        if (pending) {
+          if (pending.seat === seat) {
+            this.forceSnubPendingFluke(room, now);
+          } else {
+            room.fluke.clearPending();
+            clearedByOpponent = true;
+          }
+        }
+        this.broadcast(room, {
+          t: 'update',
+          state: ruling.state,
+          calls: ruling.calls,
+          ...(clearedByOpponent ? { pendingFluke: null } : {}),
+        });
         this.recordFrameAndMatch(room, match, prevFrameNo, ruling.state, {
           conceded: true,
           bigGold: false,
@@ -523,9 +540,15 @@ export class Lobby {
           conn.send({ t: 'reject', state: match.state });
           return;
         }
-        this.forceSnubPendingFluke(room, this.now());
+        const now = this.now();
+        this.resolveExpiredFluke(room, now);
+        if (room.fluke.pending?.seat === seat) {
+          this.forceSnubPendingFluke(room, now);
+        }
         me.ready = true;
         if (room.seats.every((s) => s !== null && s.ready)) {
+          this.forceSnubPendingFluke(room, now);
+          this.flushPendingMatchResult(room);
           const finishedMatch = match.winner >= 0;
           const state = match.next();
           for (const s of room.seats) if (s) s.ready = false;
@@ -535,6 +558,7 @@ export class Lobby {
               room.recordedFrames.clear();
               room.matchTpaMade.fill(0);
               room.matchTpaErrors.fill(0);
+              room.pendingMatchFinish = null;
               room.fluke.resetForMatch();
             } else {
               room.fluke.clearPending();
@@ -600,7 +624,8 @@ export class Lobby {
     for (const [code, room] of this.rooms) {
       this.resolveExpiredFluke(room, now);
       if (room.emptySince !== null && room.emptySince <= limit) {
-        room.fluke.clearPending();
+        this.forceSnubPendingFluke(room, now);
+        this.flushPendingMatchResult(room);
         this.rooms.delete(code);
         for (const sp of room.spectators.values()) {
           this.where.delete(sp.conn);
@@ -625,7 +650,7 @@ export class Lobby {
     const striker = room.seats[transition.seat];
     const applied = striker
       ? this.hooks.onOnlineEtiquette?.({
-          recordId: `online:${room.code}:m${room.matchSeq}:${transition.id}`,
+          recordId: `online:${room.code}:${transition.id}`,
           variant: room.variant,
           playerName: striker.name,
           outcome: transition.kind,
@@ -645,6 +670,9 @@ export class Lobby {
         ts: transition.ts,
       },
     });
+    if (room.fluke.pending === null) {
+      this.flushPendingMatchResult(room);
+    }
   }
 
   private recordFrameAndMatch(
@@ -688,27 +716,47 @@ export class Lobby {
 
     const matchWinner = match.winner;
     if (matchWinner >= 0 && !room.recordedMatches.has(room.matchSeq)) {
-      room.recordedMatches.add(room.matchSeq);
-      const seats: OnlineMatchSeatResult[] = [];
-      for (let i = 0; i < room.seats.length; i++) {
-        const s = room.seats[i];
-        if (!s) continue;
-        seats.push({
-          name: s.name,
-          won: i === matchWinner,
-          matchTpa: Math.round(computeTpa(room.matchTpaMade[i], room.matchTpaErrors[i]) * 1000),
-          tableTier: room.tableTier,
-          chaseDelta: isChase ? (state.scores[i] ?? 0) : 0,
-          hadFlukeSnub: room.fluke.hasSnubbedInMatch(i),
-        });
+      if (room.fluke.pending !== null) {
+        room.pendingMatchFinish = { state };
+      } else {
+        this.emitMatchResult(room, matchWinner, state);
       }
-      this.hooks.onOnlineMatch?.({
-        recordId: `online:${room.code}:m${room.matchSeq}`,
-        variant: room.variant,
+    }
+  }
+
+  private flushPendingMatchResult(room: Room): void {
+    const pendingFinish = room.pendingMatchFinish;
+    if (!pendingFinish || !room.match) return;
+    room.pendingMatchFinish = null;
+    const matchWinner = room.match.winner;
+    if (matchWinner >= 0 && !room.recordedMatches.has(room.matchSeq)) {
+      this.emitMatchResult(room, matchWinner, pendingFinish.state);
+    }
+  }
+
+  private emitMatchResult(room: Room, matchWinner: number, state: GameState): void {
+    if (!room.match || room.recordedMatches.has(room.matchSeq)) return;
+    const isChase = room.match.spec.family === 'chase';
+    room.recordedMatches.add(room.matchSeq);
+    const seats: OnlineMatchSeatResult[] = [];
+    for (let i = 0; i < room.seats.length; i++) {
+      const s = room.seats[i];
+      if (!s) continue;
+      seats.push({
+        name: s.name,
+        won: i === matchWinner,
+        matchTpa: Math.round(computeTpa(room.matchTpaMade[i], room.matchTpaErrors[i]) * 1000),
         tableTier: room.tableTier,
-        seats,
+        chaseDelta: isChase ? (state.scores[i] ?? 0) : 0,
+        hadFlukeSnub: room.fluke.hasSnubbedInMatch(i),
       });
     }
+    this.hooks.onOnlineMatch?.({
+      recordId: `online:${room.code}:m${room.matchSeq}`,
+      variant: room.variant,
+      tableTier: room.tableTier,
+      seats,
+    });
   }
 
   private fail(conn: Conn, code: RoomError): void {
@@ -938,6 +986,7 @@ export class Lobby {
       recordedFrames: new Set<string>(),
       recordedMatches: new Set<number>(),
       fluke: new RoomFlukeTracker(playerCount),
+      pendingMatchFinish: null,
     };
     this.rooms.set(code, room);
     this.seatConn(conn, room, 0);

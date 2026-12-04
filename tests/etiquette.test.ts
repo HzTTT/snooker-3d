@@ -5,10 +5,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { FLUKE_PLAYBACK_BUFFER_MS } from '../server/flukeWindow.ts';
+import { createAppServer } from '../server/index.ts';
 import { Lobby } from '../server/lobby.ts';
-import type { Conn } from '../server/lobby.ts';
+import type { Conn, OnlineEtiquetteEvent, OnlineMatchEvent } from '../server/lobby.ts';
 import { ProfileStore } from '../server/store.ts';
-import type { EmoteEvent } from '../shared/avatar.ts';
+import { FlukeApologyController } from '../src/game/flukeApology.ts';
+import type { EmoteEvent, SeatPresence } from '../shared/avatar.ts';
 import { createInitialCardState } from '../shared/cards.ts';
 import { BALL_R, BLACK, CUE, HL, HW, SPOTS, YELLOW } from '../shared/constants.ts';
 import { minElevation } from '../shared/cue.ts';
@@ -508,17 +511,25 @@ test('ProfileStore persists etiquette outcomes and forwards hadFlukeSnub on onli
     store.login('Alice');
 
     const ack = store.recordEtiquetteOutcome('Alice', 'snooker', 'rec:1', 'acknowledged', 'miscue_pot');
+    assert.ok(ack);
     assert.equal(ack.sanctionLevel, 0);
     assert.equal(ack.srDelta, 3);
     assert.equal(store.getUser('Alice')?.profile.sportsmanship.rating, 83);
 
     const snub1 = store.recordEtiquetteOutcome('Alice', 'snooker', 'rec:2', 'snubbed', 'wrong_pocket');
+    assert.ok(snub1);
     assert.equal(snub1.sanctionLevel, 1);
     assert.equal(snub1.srDelta, 0);
 
     const snub2 = store.recordEtiquetteOutcome('Alice', 'snooker', 'rec:3', 'snubbed', 'wrong_pocket');
+    assert.ok(snub2);
     assert.equal(snub2.sanctionLevel, 2);
     assert.equal(snub2.srDelta, -6);
+
+    assert.equal(
+      store.recordEtiquetteOutcome('Player 2', 'snooker', 'rec:guest', 'snubbed', 'miscue_pot'),
+      undefined,
+    );
 
     store.recordOnlineMatch(
       [
@@ -694,7 +705,7 @@ test('Lobby fluke window opens on fluke, bypasses emote cooldown on apologize, h
   assert.equal(snub3.event.srDelta, -12);
 });
 
-test('LocalSession VS AI mirrors AI apologize on AI fluke and resolves human fluke via apologize or next shot', async () => {
+test('LocalSession VS AI mirrors AI apologize via real scheduleAiTurn and clears fluke timing cleanly', async () => {
   const emotes: EmoteEvent[] = [];
   const pendingList: (PendingFlukeAck | null)[] = [];
   const resolutions: EtiquetteResolutionEvent[] = [];
@@ -725,9 +736,20 @@ test('LocalSession VS AI mirrors AI apologize on AI fluke and resolves human flu
     session.sendEmote('applaud');
     assert.equal(emotes.length, 1);
 
+    const ctrl = new FlukeApologyController();
     session.shoot(strokeFor(initial, 0, 1, 2.0, 0, -0.45));
-    assert.ok(pendingList.at(-1), 'human miscue pot opens pendingFluke');
+    const shootPending = pendingList.at(-1);
+    assert.ok(shootPending, 'human miscue pot opens pendingFluke');
+    assert.ok(shootPending.openedAt > Date.now() + 200, 'window does not open mid-shot before playback stops');
+    ctrl.syncPending(shootPending, Date.now(), Date.now(), true);
+    assert.equal(ctrl.getView(0), null, 'banner stays hidden while balls roll');
+
     session.onShotPlaybackDone();
+    const donePending = pendingList.at(-1);
+    assert.ok(donePending);
+    ctrl.syncPending(donePending, Date.now());
+    ctrl.markPlaybackDone();
+    assert.ok(ctrl.getView(0)?.activeForLocal, 'banner opens cleanly once playback completes');
 
     session.sendEmote('apologize');
     assert.equal(emotes.at(-1)?.emote, 'apologize');
@@ -735,26 +757,290 @@ test('LocalSession VS AI mirrors AI apologize on AI fluke and resolves human flu
     assert.equal(resolutions[0].kind, 'acknowledged');
     assert.equal(pendingList.at(-1), null);
 
-    const aiState = sparseSnooker([
-      [CUE, 0, HW - 0.16],
-      [1, 0, HW - 0.05],
+    const aiTurnState = sparseSnooker([
+      [CUE, 0, 0],
+      [1, 0, 0.25],
+      [2, 0.025, HW - 0.05],
       [BLACK, -0.8, -0.5],
     ]);
-    aiState.chalk = [0, 0];
-    aiState.turn = 1;
-    session.replaceState(aiState);
-    const matchObj = (session as unknown as { match: Match }).match;
-    const aiRes = matchObj.shoot(1, strokeFor(aiState, 0, 1, 2.0, 0, -0.45));
-    assert.ok(aiRes?.telemetry.fluke);
-    (session as unknown as { pendingAiApologySeat: number | null }).pendingAiApologySeat = 1;
-    (session as unknown as { state: GameState }).state = aiRes!.state;
-    matchObj.state.turn = 0;
-    (session as unknown as { state: GameState }).state.turn = 0;
-    session.onShotPlaybackDone();
+    aiTurnState.chalk = [1, 0.9];
+    aiTurnState.turn = 0;
+    aiTurnState.canPutBack = true;
 
-    await new Promise((r) => setTimeout(r, 520));
-    assert.ok(emotes.some((e) => e.seat === 1 && e.emote === 'apologize'), 'AI auto-waves apologize on AI fluke');
+    const aiEmotes: EmoteEvent[] = [];
+    const aiAimTimes: number[] = [];
+    let aiShotReason: string | null = null;
+    let playbackDoneAt = 0;
+    let resolveAiFlukeDone: (() => void) | null = null;
+    const aiShotSeen = new Promise<void>((resolve) => {
+      resolveAiFlukeDone = resolve;
+    });
+
+    const aiSession = new LocalSession('ai', 'Alice', 1, 'pro', 'lineup', {
+      onRoom: () => {},
+      onPlayers: () => {},
+      onFrame: () => {},
+      onShot: (seat, _cmd, res) => {
+        if (seat === 1) {
+          aiShotReason = res.telemetry.fluke?.reason ?? null;
+          playbackDoneAt = Date.now();
+          aiSession.onShotPlaybackDone();
+          resolveAiFlukeDone?.();
+        }
+      },
+      onUpdate: () => {},
+      onPose: () => {},
+      onPresence: (seat: number, p: SeatPresence) => {
+        if (seat === 1 && playbackDoneAt > 0 && (p.m === 'feathering' || p.m === 'aiming')) {
+          aiAimTimes.push(Date.now() - playbackDoneAt);
+        }
+      },
+      onEmote: (ev) => aiEmotes.push(ev),
+      onReject: () => {},
+      onError: () => {},
+    }, { initialState: aiTurnState });
+
+    try {
+      aiSession.decide('putBack');
+      await aiShotSeen;
+      assert.equal(aiShotReason, 'unintended_ball');
+      await new Promise((r) => setTimeout(r, 700));
+      assert.ok(aiEmotes.some((e) => e.seat === 1 && e.emote === 'apologize'), 'AI auto-waves apologize on real AI shot');
+      assert.equal(aiAimTimes.length, 0, 'next AI aiming does not overwrite apologize wave immediately');
+    } finally {
+      aiSession.dispose();
+    }
   } finally {
     session.dispose();
+  }
+});
+
+test('touching-ball legal play-away potting another ball straight in does not trigger false fluke', () => {
+  const s = sparseSnooker([
+    [CUE, 0, 0],
+    [1, 0, -(2 * BALL_R + 0.0001)],
+    [2, 0, HW - 0.14],
+    [BLACK, -0.8, -0.5],
+  ]);
+  const res = runPhysicsShot(s, strokeFor(s, 0, 1, 1.5, 0, -0.25));
+  assert.equal(res.seen.outcome.touchingOn, 1);
+  assert.equal(res.seen.outcome.firstHit, 2);
+  assert.deepEqual(res.seen.outcome.potted, [2]);
+  assert.equal(res.telemetry.hadFoul, false);
+  assert.equal(res.telemetry.fluke, null);
+});
+
+test('Lobby blocks opponent concede/next force-snubs, defers end-of-match settlement, enforces buffer and guest escalation', () => {
+  let now = 20_000;
+  const matchEvents: OnlineMatchEvent[] = [];
+  const etiquetteEvents: OnlineEtiquetteEvent[] = [];
+  const lobby = new Lobby(() => now, {
+    onOnlineMatch: (e) => matchEvents.push(e),
+    onOnlineEtiquette: (e) => {
+      etiquetteEvents.push(e);
+      return undefined;
+    },
+  });
+
+  const { code, seat0, seat1 } = findMiscueFlukeSetup(lobby);
+  const internalRoom = (lobby as unknown as { rooms: Map<string, { match: Match; busyUntil: number }> }).rooms.get(code)!;
+  const match = internalRoom.match;
+
+  const liveMiscue = sparseSnooker([
+    [CUE, 0, HW - 0.16],
+    [1, 0, HW - 0.05],
+    [BLACK, -0.8, -0.5],
+  ]);
+  liveMiscue.chalk = [0, 0];
+  liveMiscue.turn = 0;
+  match.state = liveMiscue;
+  sendClient(lobby, seat0, { t: 'shoot', cmd: strokeFor(liveMiscue, 0, 1, 2.0, 0, -0.45) });
+  const shot1 = seat0.take('shot');
+  seat1.take('shot');
+  assert.ok(shot1.pendingFluke);
+  assert.ok(
+    shot1.pendingFluke.openedAt >= now + Math.round(shot1.result.duration * 1000) + FLUKE_PLAYBACK_BUFFER_MS,
+    'online pendingFluke includes full duration plus stroke buffer',
+  );
+
+  now += 50;
+  sendClient(lobby, seat1, { t: 'concede' });
+  const upd = seat0.take('update');
+  assert.equal(upd.pendingFluke, null);
+  assert.equal(etiquetteEvents.length, 0, 'opponent concede clears window without punishing striker');
+  assert.equal(matchEvents.length, 1);
+  assert.equal(matchEvents[0].seats[0].hadFlukeSnub, false);
+  seat0.drain();
+  seat1.drain();
+
+  const lobby2 = new Lobby(() => now, {
+    onOnlineMatch: (e) => matchEvents.push(e),
+    onOnlineEtiquette: (e) => {
+      etiquetteEvents.push(e);
+      return undefined;
+    },
+  });
+  const room2Setup = findMiscueFlukeSetup(lobby2);
+  const room2 = (lobby2 as unknown as { rooms: Map<string, { match: Match; busyUntil: number }> }).rooms.get(
+    room2Setup.code,
+  )!;
+  const matchWin = sparseSnooker([
+    [CUE, 0, HW - 0.16],
+    [BLACK, 0, HW - 0.05],
+  ]);
+  matchWin.phase = 'respot';
+  matchWin.nextColour = BLACK;
+  matchWin.scores = [50, 50];
+  matchWin.chalk = [0, 0];
+  matchWin.turn = 0;
+  room2.match.state = matchWin;
+  sendClient(lobby2, room2Setup.seat0, { t: 'shoot', cmd: strokeFor(matchWin, 0, 1, 2.0, 0, -0.45) });
+  const winShot = room2Setup.seat0.take('shot');
+  room2Setup.seat1.take('shot');
+  assert.ok(winShot.pendingFluke?.frameOver);
+  assert.equal(matchEvents.length, 1, 'onOnlineMatch defers while match-ending pendingFluke is open');
+
+  sendClient(lobby2, room2Setup.seat1, { t: 'concede' });
+  room2Setup.seat1.take('reject');
+  assert.equal(etiquetteEvents.length, 0, 'concede on phase over rejects without snub');
+
+  sendClient(lobby2, room2Setup.seat1, { t: 'next' });
+  assert.equal(etiquetteEvents.length, 0, 'opponent ready/next alone does not snub striker');
+
+  sendClient(lobby2, room2Setup.seat0, { t: 'emote', emote: 'apologize' });
+  assert.equal(etiquetteEvents.length, 1);
+  assert.equal(etiquetteEvents[0].outcome, 'acknowledged');
+  assert.match(etiquetteEvents[0].recordId, new RegExp(`^online:${room2Setup.code}:m1:f1:s\\d+$`));
+  assert.equal(matchEvents.length, 2, 'onOnlineMatch flushes after apologize transition');
+  const ackMatchSeats = matchEvents[1].seats.find((s) => s.name === 'Alice');
+  assert.equal(ackMatchSeats?.hadFlukeSnub, false);
+
+  const dir = mkdtempSync(join(tmpdir(), 'snooker-guest-escalation-'));
+  try {
+    const store = new ProfileStore(dir, () => now);
+    const guestLobby = new Lobby(() => now, {
+      onOnlineEtiquette: (ev) =>
+        store.recordEtiquetteOutcome(ev.playerName, ev.variant, ev.recordId, ev.outcome, ev.reason),
+    });
+    const g0 = new MockConn();
+    const g1 = new MockConn();
+    sendClient(guestLobby, g0, { t: 'create', v: PROTOCOL, name: 'Player 1', bestOf: 1, variant: 'snooker' });
+    const gr0 = g0.take('room');
+    sendClient(guestLobby, g1, { t: 'join', v: PROTOCOL, name: 'Player 2', code: gr0.code });
+    g0.take('room');
+    g1.take('room');
+    const gRoom = (guestLobby as unknown as { rooms: Map<string, { match: Match; busyUntil: number }> }).rooms.get(
+      gr0.code,
+    )!;
+    const deltas: number[] = [];
+    const levels: number[] = [];
+    for (let k = 0; k < 3; k++) {
+      const st = sparseSnooker([
+        [CUE, 0, HW - 0.16],
+        [1, 0, HW - 0.05],
+        [BLACK, -0.8, -0.5],
+      ]);
+      st.chalk = [0, 0];
+      st.turn = 0;
+      gRoom.match.state = st;
+      gRoom.busyUntil = 0;
+      sendClient(guestLobby, g0, { t: 'shoot', cmd: strokeFor(st, 0, 1, 2.0, 0, -0.45) });
+      const gs = g0.take('shot');
+      g1.take('shot');
+      now = gs.pendingFluke!.deadlineAt + 10;
+      guestLobby.tick();
+      const evMsg = g0.take('etiquette');
+      g1.take('etiquette');
+      deltas.push(evMsg.event.srDelta);
+      levels.push(evMsg.event.sanctionLevel);
+    }
+    assert.deepEqual(levels, [1, 2, 3]);
+    assert.deepEqual(deltas, [0, -6, -12]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('HTTP progress endpoint blocks forged online/tour etiquette and rate-limits local bursts', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'snooker-etiquette-http-'));
+  let now = 50_000;
+  const app = createAppServer({ dataDir: dir, now: () => now });
+  await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = app.server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const loginRes = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'HttpGuard' }),
+    });
+    assert.equal(loginRes.status, 200);
+
+    const onlineForge = await fetch(`${base}/api/users/HttpGuard/progress`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'etiquette',
+        recordId: 'forge:online:1',
+        variant: 'snooker',
+        mode: 'online',
+        outcome: 'acknowledged',
+        reason: 'miscue_pot',
+      }),
+    });
+    assert.equal(onlineForge.status, 403);
+
+    const tourForge = await fetch(`${base}/api/users/HttpGuard/progress`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'etiquette',
+        recordId: 'forge:tour:1',
+        variant: 'snooker',
+        mode: 'tour',
+        outcome: 'acknowledged',
+        reason: 'miscue_pot',
+      }),
+    });
+    assert.equal(tourForge.status, 403);
+
+    const aiOk = await fetch(`${base}/api/users/HttpGuard/progress`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'etiquette',
+        recordId: 'legit:ai:1',
+        variant: 'snooker',
+        mode: 'ai',
+        outcome: 'acknowledged',
+        reason: 'miscue_pot',
+      }),
+    });
+    assert.equal(aiOk.status, 200);
+
+    for (let i = 0; i < 6; i++) {
+      now += 10;
+      const burst = await fetch(`${base}/api/users/HttpGuard/progress`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'etiquette',
+          recordId: `burst:ai:${i}`,
+          variant: 'snooker',
+          mode: 'ai',
+          outcome: 'acknowledged',
+          reason: 'miscue_pot',
+        }),
+      });
+      assert.equal(burst.status, 429);
+    }
+
+    const userRes = await fetch(`${base}/api/users/HttpGuard`);
+    const view = (await userRes.json()) as { profile: { sportsmanship: { rating: number } } };
+    assert.equal(view.profile.sportsmanship.rating, 83);
+  } finally {
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

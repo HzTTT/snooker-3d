@@ -14,16 +14,41 @@ export interface FlukePromptView {
 export class FlukeApologyController {
   private pending: PendingFlukeAck | null = null;
   private serverOffsetMs = 0;
+  private waitForPlayback = false;
+  private displayOpenedAt = 0;
 
-  syncPending(pending: PendingFlukeAck | null, serverNow?: number, localNow = Date.now()): void {
+  syncPending(
+    pending: PendingFlukeAck | null,
+    serverNow?: number,
+    localNow = Date.now(),
+    waitForPlayback = false,
+  ): void {
     if (typeof serverNow === 'number' && Number.isFinite(serverNow)) {
       this.serverOffsetMs = serverNow - localNow;
     }
     this.pending = pending;
+    if (!pending) {
+      this.waitForPlayback = false;
+      this.displayOpenedAt = 0;
+      return;
+    }
+    this.waitForPlayback = waitForPlayback;
+    this.displayOpenedAt = pending.openedAt;
+  }
+
+  markPlaybackDone(localNow = Date.now()): void {
+    if (!this.pending) return;
+    this.waitForPlayback = false;
+    const estNow = localNow + this.serverOffsetMs;
+    if (estNow < this.pending.openedAt) {
+      this.displayOpenedAt = estNow;
+    }
   }
 
   clear(): void {
     this.pending = null;
+    this.waitForPlayback = false;
+    this.displayOpenedAt = 0;
   }
 
   getPending(): PendingFlukeAck | null {
@@ -38,9 +63,11 @@ export class FlukeApologyController {
   getView(localSeat: number | null, localNow = Date.now()): FlukePromptView | null {
     if (!this.pending || localSeat === null || this.pending.seat !== localSeat) return null;
     const estNow = localNow + this.serverOffsetMs;
-    if (estNow > this.pending.deadlineAt || estNow < this.pending.openedAt) return null;
+    if (estNow > this.pending.deadlineAt) return null;
+    if (this.waitForPlayback && estNow < this.pending.openedAt) return null;
+    if (!this.waitForPlayback && estNow < this.displayOpenedAt) return null;
     const remainingMs = Math.max(0, this.pending.deadlineAt - estNow);
-    const totalMs = Math.max(1000, this.pending.deadlineAt - this.pending.openedAt || FLUKE_ACK_WINDOW_MS);
+    const totalMs = Math.max(1000, this.pending.deadlineAt - this.displayOpenedAt || FLUKE_ACK_WINDOW_MS);
     return {
       id: this.pending.id,
       activeForLocal: true,
