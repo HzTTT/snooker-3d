@@ -1,29 +1,41 @@
 import type { ShotCmd, ShotResult } from '../../shared/match.ts';
+import type { CueStyleId, HandGestureId, NewlyUnlocked } from '../../shared/progression.ts';
 import type { GameState } from '../../shared/rules.ts';
 import type { QualityName } from '../render/engine.ts';
+import type { BridgeAccessoryId } from './bridge.ts';
 
 export type GameMode = 'practice' | 'ai' | 'online';
 export type AiDifficulty = 'club' | 'county' | 'pro';
-export type GuideLevel = 0 | 1 | 2;
 export type Stance = 'walk' | 'down' | 'overhead';
 export type ScreenState = 'menu' | 'lobby' | 'table';
-export type PracticeDrill = 'standard' | 'lineup' | 'colours';
+export type PracticeDrill = 'standard' | 'lineup' | 'colours' | 'endgame';
 
 export interface Settings {
   quality: QualityName;
-  guideLevel: GuideLevel;
+  qualityManual?: boolean;
+  bridgeAccessory: BridgeAccessoryId;
+  cueStyle: CueStyleId;
+  handGesture: HandGestureId;
   volume: number;
   ambience: boolean;
   sensitivity: number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  quality: 'high',
-  guideLevel: 2,
+  quality: 'medium',
+  bridgeAccessory: 'none',
+  cueStyle: 'classic',
+  handGesture: 'classic-open',
   volume: 0.8,
   ambience: true,
   sensitivity: 1,
 };
+
+export interface MatchEndSummary {
+  ratingDelta: number;
+  newRating: number | null;
+  newlyUnlocked: NewlyUnlocked;
+}
 
 export interface AimState {
   yaw: number;

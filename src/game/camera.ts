@@ -1,17 +1,76 @@
 import * as THREE from 'three';
 
-import { BALL_R, BAULK_X, HL, HW, NUM_BALLS, ROOM_HX, ROOM_HZ, TABLE_OUT } from '../../shared/constants.ts';
+import { ROOM_HX, ROOM_HZ } from '../../shared/constants.ts';
 import { ST_AIR, ST_MOVE } from '../../shared/physics.ts';
 import type { World } from '../../shared/physics.ts';
+import { TABLE_SPECS } from '../../shared/variants.ts';
+import type { InHandZone, TableSpec } from '../../shared/variants.ts';
 import type { Stage } from '../render/stage.ts';
 import type { AimState } from './types.ts';
 
 const ROOM_MARGIN = 0.42;
-const TABLE_KEEP_X = HL + TABLE_OUT + 0.24;
-const TABLE_KEEP_Z = HW + TABLE_OUT + 0.24;
 const STAND_Y = 0.84;
 
 export type CameraMode = 'menu' | 'walk' | 'down' | 'overhead' | 'place' | 'follow';
+
+export interface CameraFraming {
+  fov: number;
+  overheadRotate: boolean;
+  overheadY: number;
+  placeZoomScale: number;
+}
+
+export function computeCameraFraming(
+  mode: CameraMode,
+  aspect: number,
+  spec: TableSpec,
+  sightFocus: boolean,
+): CameraFraming {
+  const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
+  const baseOverheadY = Math.max(2.25, 2.95 * (spec.length / TABLE_SPECS.snooker12.length));
+
+  if (safeAspect >= 1) {
+    const fov =
+      mode === 'down' ? (sightFocus ? 27 : 42)
+      : mode === 'follow' ? 48
+      : 52;
+    return {
+      fov,
+      overheadRotate: false,
+      overheadY: baseOverheadY,
+      placeZoomScale: 1,
+    };
+  }
+
+  const invAspect = Math.min(2.25, 1 / Math.max(0.38, safeAspect));
+  let fov: number;
+  if (mode === 'down') {
+    fov = sightFocus
+      ? Math.min(46, Math.round(27 * Math.pow(invAspect, 0.58)))
+      : Math.min(66, Math.round(42 * Math.pow(invAspect, 0.52)));
+  } else if (mode === 'overhead') {
+    fov = 52;
+  } else {
+    const baseFov = mode === 'follow' ? 48 : 52;
+    fov = Math.min(68, Math.round(baseFov * Math.pow(invAspect, 0.42)));
+  }
+
+  const overheadRotate = safeAspect < 0.85;
+  let overheadY = baseOverheadY;
+  if (overheadRotate) {
+    const tanHalfV = Math.tan(THREE.MathUtils.degToRad(52 * 0.5));
+    const tanHalfH = tanHalfV * Math.max(0.35, safeAspect);
+    const yForLength = ((spec.hl + spec.tableOut) * 1.28) / tanHalfV;
+    const yForWidth = ((spec.hw + spec.tableOut) * 1.34) / tanHalfH;
+    overheadY = Math.max(2.25, yForLength, yForWidth);
+  }
+
+  const placeZoomScale = overheadRotate
+    ? Math.max(1, Math.min(1.42, 1 / Math.max(0.62, safeAspect * 1.25)))
+    : 1;
+
+  return { fov, overheadRotate, overheadY, placeZoomScale };
+}
 
 export class CameraRig {
   mode: CameraMode = 'menu';
@@ -19,12 +78,16 @@ export class CameraRig {
   walkPos = new THREE.Vector3(-2.65, STAND_Y, 0.72);
   walkYaw = -0.25;
   walkPitch = -0.28;
-  downDist = 1.18;
-  downLift = 0.06;
+  downDist = 0.94;
+  downLift = 0.0;
   peekYaw = 0;
   peekLift = 0;
   peeking = false;
+  sightFocus = false;
 
+  private spec: TableSpec = TABLE_SPECS.snooker12;
+  private aspect = 16 / 9;
+  private currentFov = 52;
   private readonly pos = new THREE.Vector3(-2.9, 0.92, 0.95);
   private readonly look = new THREE.Vector3(0.2, 0, 0);
   private readonly desiredPos = new THREE.Vector3();
@@ -40,8 +103,28 @@ export class CameraRig {
 
   constructor(stage: Stage) {
     this.stage = stage;
+    if (this.stage.camera.aspect > 0 && Number.isFinite(this.stage.camera.aspect)) {
+      this.aspect = this.stage.camera.aspect;
+    }
+    this.stage.camera.fov = this.currentFov;
+    this.stage.camera.updateProjectionMatrix();
     this.stage.camera.position.copy(this.pos);
     this.stage.camera.lookAt(this.look);
+  }
+
+  setAspect(aspect: number): void {
+    if (aspect > 0 && Number.isFinite(aspect)) {
+      this.aspect = aspect;
+      if (Math.abs(this.stage.camera.aspect - aspect) > 1e-6) {
+        this.stage.camera.aspect = aspect;
+        this.stage.camera.updateProjectionMatrix();
+      }
+    }
+  }
+
+  setTableSpec(spec: TableSpec): void {
+    this.spec = spec;
+    this.clampWalkPosition();
   }
 
   snap(pos: THREE.Vector3, look: THREE.Vector3): void {
@@ -64,7 +147,7 @@ export class CameraRig {
   beginShotFollow(cx: number, cz: number, dx: number, dz: number): void {
     this.mode = 'follow';
     this.shotElapsed = 0;
-    this.shotOrigin.set(cx, BALL_R, cz);
+    this.shotOrigin.set(cx, this.spec.ballR, cz);
     this.shotDir.set(dx, 0, dz).normalize();
   }
 
@@ -86,12 +169,36 @@ export class CameraRig {
     this.clampWalkPosition();
   }
 
+  panWalk(forwardMeters: number, rightMeters: number): void {
+    if (forwardMeters === 0 && rightMeters === 0) return;
+    const fx = Math.cos(this.walkYaw);
+    const fz = Math.sin(this.walkYaw);
+    const rx = -fz;
+    const rz = fx;
+    this.walkPos.x += fx * forwardMeters + rx * rightMeters;
+    this.walkPos.z += fz * forwardMeters + rz * rightMeters;
+    this.clampWalkPosition();
+  }
+
   adjustDownZoom(delta: number): void {
-    this.downDist = THREE.MathUtils.clamp(this.downDist + delta, 0.72, 1.68);
+    this.downDist = THREE.MathUtils.clamp(this.downDist + delta, 0.62, 1.55);
   }
 
   adjustDownLift(delta: number): void {
-    this.downLift = THREE.MathUtils.clamp(this.downLift + delta, -0.06, 0.54);
+    this.downLift = THREE.MathUtils.clamp(this.downLift + delta, -0.035, 0.52);
+  }
+
+  setSightFocus(on: boolean): void {
+    this.sightFocus = on;
+  }
+
+  toggleSightFocus(): boolean {
+    this.sightFocus = !this.sightFocus;
+    return this.sightFocus;
+  }
+
+  getFov(): number {
+    return this.currentFov;
   }
 
   orbitPeek(dYaw: number, dLift: number): void {
@@ -105,30 +212,45 @@ export class CameraRig {
   }
 
   resetDownView(): void {
-    this.downLift = 0.06;
+    this.downLift = 0;
     this.peekYaw = 0;
     this.peekLift = 0;
     this.peeking = false;
+    this.sightFocus = false;
   }
 
   getEyePosition(): [number, number, number] {
     return [this.pos.x, this.pos.y, this.pos.z];
   }
 
-  update(dt: number, cueX: number, cueZ: number, aim: AimState, world: World): void {
+  update(
+    dt: number,
+    cueX: number,
+    cueZ: number,
+    aim: AimState,
+    world: World,
+    inHandZone: InHandZone = 'd',
+  ): void {
     const safeDt = Math.min(dt, 0.05);
+    if (this.stage.camera.aspect > 0 && Number.isFinite(this.stage.camera.aspect)) {
+      this.aspect = this.stage.camera.aspect;
+    }
+    const spec = this.spec;
+    const framing = computeCameraFraming(this.mode, this.aspect, spec, this.sightFocus);
     let lerpRate = 10;
     this.desiredUp.set(0, 1, 0);
 
     switch (this.mode) {
       case 'menu': {
         this.menuAngle += safeDt * 0.12;
+        const rx = spec.hl + 1.26;
+        const rz = spec.hw + 1.26;
         this.desiredPos.set(
-          Math.cos(this.menuAngle) * 3.05,
+          Math.cos(this.menuAngle) * rx,
           0.74 + Math.sin(this.menuAngle * 0.7) * 0.06,
-          Math.sin(this.menuAngle) * 2.15,
+          Math.sin(this.menuAngle) * rz,
         );
-        this.desiredLook.set(0.18, 0.04, 0);
+        this.desiredLook.set(0.18 * (spec.hl / TABLE_SPECS.snooker12.hl), 0.04, 0);
         lerpRate = 3.5;
         break;
       }
@@ -154,27 +276,76 @@ export class CameraRig {
         const dz = Math.sin(viewYaw);
         const aimDx = Math.cos(aim.yaw);
         const aimDz = Math.sin(aim.yaw);
-        const dist = this.downDist + this.downLift * 0.45 + this.peekLift * 0.35;
-        const eyeY = 0.23 + this.downLift + this.peekLift + Math.sin(aim.el) * 0.52 + (this.downDist - 1.15) * 0.08;
-        this.desiredPos.set(
-          THREE.MathUtils.clamp(cueX - dx * dist, -ROOM_HX + ROOM_MARGIN, ROOM_HX - ROOM_MARGIN),
-          THREE.MathUtils.clamp(eyeY, 0.16, 1.05),
-          THREE.MathUtils.clamp(cueZ - dz * dist, -ROOM_HZ + ROOM_MARGIN, ROOM_HZ - ROOM_MARGIN),
+        const oc = Math.sqrt(Math.max(0, 1 - aim.oa * aim.oa - aim.ob * aim.ob));
+        const contactY = spec.ballR + spec.ballR * (aim.ob * Math.cos(aim.el) + oc * Math.sin(aim.el));
+        const elevFactor = THREE.MathUtils.clamp((aim.el - 0.06) / 0.34, 0, 1);
+        const baseDist = this.sightFocus ? Math.min(this.downDist, 0.84) : this.downDist;
+        const dist =
+          baseDist
+          + elevFactor * 0.22
+          + this.downLift * 0.45
+          + this.peekLift * 0.35;
+        const shaftY = contactY + Math.sin(aim.el) * dist;
+        const chinClear = this.sightFocus ? 0.068 : 0.092;
+        const rx = -aimDz;
+        const rz = aimDx;
+        const sideShift = aim.oa * spec.ballR * 0.45;
+        const minEyeY = Math.max(0.11, shaftY + 0.048);
+        const eyeY = THREE.MathUtils.clamp(
+          shaftY + chinClear + this.downLift + this.peekLift,
+          minEyeY,
+          Math.max(1.05, minEyeY),
         );
-        this.desiredLook.set(cueX + aimDx * 0.96, BALL_R + 0.012, cueZ + aimDz * 0.96);
+        const lookAhead = THREE.MathUtils.lerp(1.45, 0.38, elevFactor);
+        this.desiredPos.set(
+          THREE.MathUtils.clamp(cueX + rx * sideShift - dx * dist, -ROOM_HX + ROOM_MARGIN, ROOM_HX - ROOM_MARGIN),
+          eyeY,
+          THREE.MathUtils.clamp(cueZ + rz * sideShift - dz * dist, -ROOM_HZ + ROOM_MARGIN, ROOM_HZ - ROOM_MARGIN),
+        );
+        this.desiredLook.set(
+          cueX + rx * sideShift + aimDx * lookAhead,
+          spec.ballR + 0.004,
+          cueZ + rz * sideShift + aimDz * lookAhead,
+        );
         lerpRate = 18;
         break;
       }
       case 'overhead': {
-        this.desiredPos.set(0, 2.95, 0.001);
+        this.desiredPos.set(0, framing.overheadY, 0.001);
         this.desiredLook.set(0, 0, 0);
-        this.desiredUp.set(0, 0, -1);
+        this.desiredUp.set(framing.overheadRotate ? 1 : 0, 0, framing.overheadRotate ? 0 : -1);
         lerpRate = 14;
         break;
       }
       case 'place': {
-        this.desiredPos.set(-2.38, 0.96, 0.001);
-        this.desiredLook.set(BAULK_X - 0.04, 0, 0);
+        if (inHandZone === 'anywhere') {
+          if (framing.overheadRotate) {
+            this.desiredPos.set(0, framing.overheadY, 0.001);
+            this.desiredLook.set(0, 0, 0);
+            this.desiredUp.set(1, 0, 0);
+          } else {
+            this.desiredPos.set(0, Math.max(2.1, spec.length * 0.8), spec.hw + 0.75);
+            this.desiredLook.set(0, 0, 0);
+          }
+        } else if (inHandZone === 'kitchen') {
+          const lookX = spec.lineX * 0.55;
+          const s = framing.placeZoomScale;
+          this.desiredPos.set(
+            THREE.MathUtils.clamp(lookX + (-spec.hl - 0.68 - lookX) * s, -ROOM_HX + ROOM_MARGIN, ROOM_HX - ROOM_MARGIN),
+            0.92 * s,
+            0.001,
+          );
+          this.desiredLook.set(lookX, 0, 0);
+        } else {
+          const lookX = spec.lineX - 0.04;
+          const s = framing.placeZoomScale;
+          this.desiredPos.set(
+            THREE.MathUtils.clamp(lookX + (-spec.hl - 0.5955 - lookX) * s, -ROOM_HX + ROOM_MARGIN, ROOM_HX - ROOM_MARGIN),
+            0.96 * s,
+            0.001,
+          );
+          this.desiredLook.set(lookX, 0, 0);
+        }
         lerpRate = 10;
         break;
       }
@@ -183,7 +354,7 @@ export class CameraRig {
         let sumX = 0;
         let sumZ = 0;
         let wSum = 0;
-        for (let i = 0; i < NUM_BALLS; i++) {
+        for (let i = 0; i < world.numBalls; i++) {
           const st = world.state[i];
           if (st !== ST_MOVE && st !== ST_AIR) continue;
           const speed = Math.hypot(world.vel[i * 3], world.vel[i * 3 + 2]);
@@ -217,6 +388,13 @@ export class CameraRig {
     this.look.lerp(this.desiredLook, alpha);
     this.up.lerp(this.desiredUp, alpha).normalize();
 
+    const targetFov = framing.fov;
+    this.currentFov += (targetFov - this.currentFov) * (1 - Math.exp(-10 * safeDt));
+    if (Math.abs(this.stage.camera.fov - this.currentFov) > 0.01) {
+      this.stage.camera.fov = this.currentFov;
+      this.stage.camera.updateProjectionMatrix();
+    }
+
     this.stage.setCanopyVisible(this.pos.y < 1.02 && this.mode !== 'overhead');
 
     this.stage.camera.up.copy(this.up);
@@ -225,17 +403,19 @@ export class CameraRig {
   }
 
   private clampWalkPosition(): void {
+    const tableKeepX = this.spec.hl + this.spec.tableOut + 0.24;
+    const tableKeepZ = this.spec.hw + this.spec.tableOut + 0.24;
     this.walkPos.x = THREE.MathUtils.clamp(this.walkPos.x, -ROOM_HX + ROOM_MARGIN, ROOM_HX - ROOM_MARGIN);
     this.walkPos.z = THREE.MathUtils.clamp(this.walkPos.z, -ROOM_HZ + ROOM_MARGIN, ROOM_HZ - ROOM_MARGIN);
     this.walkPos.y = STAND_Y;
 
-    if (Math.abs(this.walkPos.x) < TABLE_KEEP_X && Math.abs(this.walkPos.z) < TABLE_KEEP_Z) {
-      const dx = TABLE_KEEP_X - Math.abs(this.walkPos.x);
-      const dz = TABLE_KEEP_Z - Math.abs(this.walkPos.z);
+    if (Math.abs(this.walkPos.x) < tableKeepX && Math.abs(this.walkPos.z) < tableKeepZ) {
+      const dx = tableKeepX - Math.abs(this.walkPos.x);
+      const dz = tableKeepZ - Math.abs(this.walkPos.z);
       if (dx < dz) {
-        this.walkPos.x = Math.sign(this.walkPos.x || -1) * TABLE_KEEP_X;
+        this.walkPos.x = Math.sign(this.walkPos.x || -1) * tableKeepX;
       } else {
-        this.walkPos.z = Math.sign(this.walkPos.z || 1) * TABLE_KEEP_Z;
+        this.walkPos.z = Math.sign(this.walkPos.z || 1) * tableKeepZ;
       }
     }
   }

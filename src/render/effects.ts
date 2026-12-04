@@ -1,10 +1,13 @@
 import * as THREE from 'three';
 
-import { BALL_R, BAULK_X, D_RADIUS, NUM_BALLS } from '../../shared/constants.ts';
-import { POCKETS } from '../../shared/table.ts';
+import { getTableGeometry } from '../../shared/table.ts';
+import { VARIANTS } from '../../shared/variants.ts';
+import type { InHandZone, VariantSpec } from '../../shared/variants.ts';
 
 const LIFT = 0.0018;
 const MAX_CHALK = 96;
+const ZONE_INSET = 0.012;
+const ZONE_BORDER_W = 0.01;
 
 interface ChalkParticle {
   life: number;
@@ -32,20 +35,65 @@ function softDotTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function dZoneGeometry(dRadius: number): THREE.BufferGeometry {
+  if (dRadius <= 0.001) return new THREE.BufferGeometry();
+  const dShape = new THREE.Shape();
+  dShape.absarc(0, 0, dRadius, Math.PI / 2, (3 * Math.PI) / 2, false);
+  dShape.closePath();
+  return new THREE.ShapeGeometry(dShape, 48).rotateX(-Math.PI / 2);
+}
+
+function rectFillGeometry(x0: number, x1: number, z0: number, z1: number): THREE.BufferGeometry {
+  const w = Math.max(0.001, x1 - x0);
+  const d = Math.max(0.001, z1 - z0);
+  return new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2).translate((x0 + x1) / 2, 0, (z0 + z1) / 2);
+}
+
+function rectFrameGeometry(x0: number, x1: number, z0: number, z1: number, borderW: number): THREE.BufferGeometry {
+  const y0 = -z1;
+  const y1 = -z0;
+  const shape = new THREE.Shape();
+  shape.moveTo(x0, y0);
+  shape.lineTo(x1, y0);
+  shape.lineTo(x1, y1);
+  shape.lineTo(x0, y1);
+  shape.closePath();
+  const hole = new THREE.Path();
+  const ix0 = x0 + borderW;
+  const ix1 = x1 - borderW;
+  const iy0 = y0 + borderW;
+  const iy1 = y1 - borderW;
+  if (ix1 > ix0 && iy1 > iy0) {
+    hole.moveTo(ix0, iy0);
+    hole.lineTo(ix0, iy1);
+    hole.lineTo(ix1, iy1);
+    hole.lineTo(ix1, iy0);
+    hole.closePath();
+    shape.holes.push(hole);
+  }
+  return new THREE.ShapeGeometry(shape).rotateX(-Math.PI / 2);
+}
+
 export class TableEffects {
   readonly group = new THREE.Group();
 
+  private variant: VariantSpec = VARIANTS.snooker;
   private readonly dZone: THREE.Mesh;
+  private readonly kitchenZone = new THREE.Group();
+  private readonly kitchenFill: THREE.Mesh;
+  private readonly kitchenBorder: THREE.Mesh;
+  private readonly anywhereZone: THREE.Mesh;
   private readonly placeBall: THREE.Mesh;
   private readonly placeRing: THREE.Mesh;
   private readonly placeRingMat: THREE.MeshBasicMaterial;
-  private readonly placeBallMat: THREE.MeshPhysicalMaterial;
+  private readonly placeBallMat: THREE.MeshPhongMaterial;
 
-  private readonly targetRings: THREE.Mesh[] = [];
-  private readonly targetMats: THREE.MeshBasicMaterial[] = [];
+  private targetRingGeo: THREE.BufferGeometry;
+  private targetRings: THREE.Mesh[] = [];
+  private targetMats: THREE.MeshBasicMaterial[] = [];
 
   private readonly pocketRings: THREE.Mesh[] = [];
-  private readonly pocketTimers = new Float32Array(POCKETS.length);
+  private pocketTimers = new Float32Array(6);
 
   private readonly chalkPos = new Float32Array(MAX_CHALK * 3);
   private readonly chalkAttr: THREE.BufferAttribute;
@@ -54,54 +102,79 @@ export class TableEffects {
   private chalkCursor = 0;
   private clock = 0;
 
-  constructor() {
-    const dShape = new THREE.Shape();
-    dShape.absarc(0, 0, D_RADIUS, Math.PI / 2, (3 * Math.PI) / 2, false);
-    dShape.closePath();
+  constructor(spec: VariantSpec = VARIANTS.snooker) {
+    this.variant = spec;
+    const { table } = spec;
+    const geo = getTableGeometry(table);
+
     this.dZone = new THREE.Mesh(
-      new THREE.ShapeGeometry(dShape, 48).rotateX(-Math.PI / 2),
+      dZoneGeometry(table.dRadius),
       new THREE.MeshBasicMaterial({
         color: 0xe6c87a, transparent: true, opacity: 0.085, depthWrite: false,
         polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
       }),
     );
-    this.dZone.position.set(BAULK_X, LIFT, 0);
+    this.dZone.position.set(table.lineX, LIFT, 0);
     this.dZone.visible = false;
     this.dZone.renderOrder = 1;
 
-    this.placeBallMat = new THREE.MeshPhysicalMaterial({
-      color: 0xf4efe1, roughness: 0.08, metalness: 0, transparent: true, opacity: 0.82,
+    this.kitchenFill = new THREE.Mesh(
+      rectFillGeometry(-table.hl + ZONE_INSET, table.lineX, -table.hw + ZONE_INSET, table.hw - ZONE_INSET),
+      new THREE.MeshBasicMaterial({
+        color: 0xe6c87a, transparent: true, opacity: 0.065, depthWrite: false,
+        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+      }),
+    );
+    this.kitchenFill.renderOrder = 1;
+    this.kitchenBorder = new THREE.Mesh(
+      rectFrameGeometry(-table.hl + ZONE_INSET, table.lineX, -table.hw + ZONE_INSET, table.hw - ZONE_INSET, ZONE_BORDER_W),
+      new THREE.MeshBasicMaterial({
+        color: 0xe8c97a, transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide,
+        polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
+      }),
+    );
+    this.kitchenBorder.renderOrder = 2;
+    this.kitchenZone.position.set(0, LIFT, 0);
+    this.kitchenZone.add(this.kitchenFill, this.kitchenBorder);
+    this.kitchenZone.visible = false;
+
+    this.anywhereZone = new THREE.Mesh(
+      rectFrameGeometry(
+        -table.hl + ZONE_INSET, table.hl - ZONE_INSET, -table.hw + ZONE_INSET, table.hw - ZONE_INSET, ZONE_BORDER_W,
+      ),
+      new THREE.MeshBasicMaterial({
+        color: 0x7ce6b0, transparent: true, opacity: 0.36, depthWrite: false, side: THREE.DoubleSide,
+        polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
+      }),
+    );
+    this.anywhereZone.position.set(0, LIFT, 0);
+    this.anywhereZone.visible = false;
+    this.anywhereZone.renderOrder = 2;
+
+    this.placeBallMat = new THREE.MeshPhongMaterial({
+      color: 0xf4efe1, specular: 0xe6e0d4, shininess: 120, transparent: true, opacity: 0.82,
     });
-    this.placeBall = new THREE.Mesh(new THREE.SphereGeometry(BALL_R, 36, 24), this.placeBallMat);
+    this.placeBall = new THREE.Mesh(new THREE.SphereGeometry(table.ballR, 28, 18), this.placeBallMat);
     this.placeBall.visible = false;
 
     this.placeRingMat = new THREE.MeshBasicMaterial({
       color: 0x62e69a, transparent: true, opacity: 0.8, depthWrite: false, side: THREE.DoubleSide,
     });
     this.placeRing = new THREE.Mesh(
-      new THREE.RingGeometry(BALL_R * 1.15, BALL_R * 1.48, 48).rotateX(-Math.PI / 2),
+      new THREE.RingGeometry(table.ballR * 1.15, table.ballR * 1.48, 48).rotateX(-Math.PI / 2),
       this.placeRingMat,
     );
     this.placeRing.visible = false;
     this.placeRing.renderOrder = 3;
 
-    this.group.add(this.dZone, this.placeBall, this.placeRing);
+    this.group.add(this.dZone, this.kitchenZone, this.anywhereZone, this.placeBall, this.placeRing);
 
-    const ringGeo = new THREE.RingGeometry(BALL_R * 1.16, BALL_R * 1.42, 40).rotateX(-Math.PI / 2);
-    for (let i = 0; i < NUM_BALLS; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0xe8c97a, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide,
-      });
-      const ring = new THREE.Mesh(ringGeo, mat);
-      ring.visible = false;
-      ring.renderOrder = 3;
-      this.targetRings.push(ring);
-      this.targetMats.push(mat);
-      this.group.add(ring);
-    }
+    this.targetRingGeo = new THREE.RingGeometry(table.ballR * 1.16, table.ballR * 1.42, 40).rotateX(-Math.PI / 2);
+    this.buildTargetRings(spec.numBalls);
 
     const pocketGeo = new THREE.RingGeometry(0.032, 0.056, 32).rotateX(-Math.PI / 2);
-    for (const p of POCKETS) {
+    this.pocketTimers = new Float32Array(geo.pockets.length);
+    for (const p of geo.pockets) {
       const mat = new THREE.MeshBasicMaterial({
         color: 0xf0d284, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide,
       });
@@ -135,12 +208,78 @@ export class TableEffects {
     this.group.add(chalkPoints);
   }
 
-  setPlacement(active: boolean, x: number, z: number, valid: boolean): void {
-    this.dZone.visible = active;
+  private buildTargetRings(count: number): void {
+    for (const ring of this.targetRings) this.group.remove(ring);
+    for (const mat of this.targetMats) mat.dispose();
+    this.targetRings = [];
+    this.targetMats = [];
+    for (let i = 0; i < count; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xe8c97a, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide,
+      });
+      const ring = new THREE.Mesh(this.targetRingGeo, mat);
+      ring.visible = false;
+      ring.renderOrder = 3;
+      this.targetRings.push(ring);
+      this.targetMats.push(mat);
+      this.group.add(ring);
+    }
+  }
+
+  setVariant(spec: VariantSpec): void {
+    this.variant = spec;
+    const { table } = spec;
+    const geo = getTableGeometry(table);
+
+    this.dZone.geometry.dispose();
+    this.dZone.geometry = dZoneGeometry(table.dRadius);
+    this.dZone.position.set(table.lineX, LIFT, 0);
+    this.dZone.visible = false;
+
+    this.kitchenFill.geometry.dispose();
+    this.kitchenFill.geometry = rectFillGeometry(
+      -table.hl + ZONE_INSET, table.lineX, -table.hw + ZONE_INSET, table.hw - ZONE_INSET,
+    );
+    this.kitchenBorder.geometry.dispose();
+    this.kitchenBorder.geometry = rectFrameGeometry(
+      -table.hl + ZONE_INSET, table.lineX, -table.hw + ZONE_INSET, table.hw - ZONE_INSET, ZONE_BORDER_W,
+    );
+    this.kitchenZone.visible = false;
+
+    this.anywhereZone.geometry.dispose();
+    this.anywhereZone.geometry = rectFrameGeometry(
+      -table.hl + ZONE_INSET, table.hl - ZONE_INSET, -table.hw + ZONE_INSET, table.hw - ZONE_INSET, ZONE_BORDER_W,
+    );
+    this.anywhereZone.visible = false;
+
+    this.placeBall.geometry.dispose();
+    this.placeBall.geometry = new THREE.SphereGeometry(table.ballR, 28, 18);
+    this.placeBall.visible = false;
+
+    this.placeRing.geometry.dispose();
+    this.placeRing.geometry = new THREE.RingGeometry(table.ballR * 1.15, table.ballR * 1.48, 48).rotateX(-Math.PI / 2);
+    this.placeRing.visible = false;
+
+    this.targetRingGeo.dispose();
+    this.targetRingGeo = new THREE.RingGeometry(table.ballR * 1.16, table.ballR * 1.42, 40).rotateX(-Math.PI / 2);
+    this.buildTargetRings(spec.numBalls);
+
+    this.pocketTimers.fill(0);
+    for (let i = 0; i < this.pocketRings.length && i < geo.pockets.length; i++) {
+      const p = geo.pockets[i];
+      this.pocketRings[i].position.set(p.cx, LIFT, p.cz);
+      this.pocketRings[i].visible = false;
+    }
+  }
+
+  setPlacement(active: boolean, x: number, z: number, valid: boolean, zone: InHandZone = 'd'): void {
+    this.dZone.visible = active && zone === 'd' && this.variant.table.dRadius > 0.001;
+    this.kitchenZone.visible = active && zone === 'kitchen';
+    this.anywhereZone.visible = active && zone === 'anywhere';
     this.placeBall.visible = active;
     this.placeRing.visible = active;
     if (!active) return;
-    this.placeBall.position.set(x, BALL_R, z);
+    this.placeBall.position.set(x, this.variant.table.ballR, z);
     this.placeRing.position.set(x, LIFT, z);
     this.placeBallMat.color.setHex(valid ? 0xf4efe1 : 0xe06060);
     this.placeRingMat.color.setHex(valid ? 0x62e69a : 0xe85555);
@@ -154,10 +293,11 @@ export class TableEffects {
     hovered: number,
   ): void {
     const candidateSet = new Set(candidates);
-    for (let i = 0; i < NUM_BALLS; i++) {
+    const activeHover = candidates.length > 0 ? hovered : -1;
+    for (let i = 0; i < this.targetRings.length; i++) {
       const ring = this.targetRings[i];
       const mat = this.targetMats[i];
-      if (!on[i] || (!candidateSet.has(i) && i !== selected && i !== hovered)) {
+      if (i >= on.length || !on[i] || (!candidateSet.has(i) && i !== selected && i !== activeHover)) {
         ring.visible = false;
         continue;
       }
@@ -166,7 +306,7 @@ export class TableEffects {
       if (i === selected) {
         mat.color.setHex(0xf3d485);
         mat.opacity = 0.85;
-      } else if (i === hovered) {
+      } else if (i === activeHover) {
         mat.color.setHex(0xffffff);
         mat.opacity = 0.72;
       } else {
@@ -212,7 +352,7 @@ export class TableEffects {
     this.clock += dt;
     const pulse = 1 + 0.08 * Math.sin(this.clock * 4.5);
     if (this.placeRing.visible) this.placeRing.scale.setScalar(pulse);
-    for (let i = 0; i < NUM_BALLS; i++) {
+    for (let i = 0; i < this.targetRings.length; i++) {
       if (this.targetRings[i].visible) this.targetRings[i].scale.setScalar(pulse);
     }
 

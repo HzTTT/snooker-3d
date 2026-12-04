@@ -6,17 +6,33 @@
 
 import * as THREE from 'three';
 
-import { BALL_COLOR, BAULK_X, D_RADIUS, HL, HW, NUM_BALLS, SPOTS } from '../../shared/constants.ts';
-import { ballTexture, carpetTextures, clothTextures, cueTexture, leatherNormal, wallpaperTexture, woodTextures } from './textures.ts';
+import { BALL_COLOR, BALL_R } from '../../shared/constants.ts';
+import { MAX_BALLS, TABLE_SPECS, VARIANTS } from '../../shared/variants.ts';
+import type { ClothTheme, VariantSpec } from '../../shared/variants.ts';
+import type { MaterialTier } from './engine.ts';
+import {
+  ballTexture, brushedGoldTextures, carpetTextures, clothTextures, cueTexture, joyBadgeTexture, lacquerTextures,
+  leatherNormal, wallpaperTexture, woodTextures,
+} from './textures.ts';
+import type { SurfaceTextures } from './textures.ts';
 
 /** Position and radius of every ball; radius 0 hides a ball from the shaders. */
-export const ballData = new Float32Array(NUM_BALLS * 4);
-const ballColours = new Float32Array(NUM_BALLS * 3);
-for (let i = 0; i < NUM_BALLS; i++) new THREE.Color(BALL_COLOR[i]).toArray(ballColours, i * 3);
+export const ballData = new Float32Array(MAX_BALLS * 4);
+const ballColours = new Float32Array(MAX_BALLS * 3);
+const tmpColour = new THREE.Color();
+
+const clothUniforms = {
+  uTableHalf: { value: new THREE.Vector2(TABLE_SPECS.snooker12.hl, TABLE_SPECS.snooker12.hw) },
+  uLineX: { value: TABLE_SPECS.snooker12.lineX },
+  uDRadius: { value: TABLE_SPECS.snooker12.dRadius },
+  uSpots: { value: Array.from({ length: 6 }, () => new THREE.Vector2(100, 100)) },
+  uSpotCount: { value: TABLE_SPECS.snooker12.spots.length },
+};
 
 const shared = {
   uBalls: { value: ballData },
   uBallColours: { value: ballColours },
+  uBallR: { value: BALL_R },
   /** Radiance leaving a white diffuse surface that faces the table lights. */
   uLightLevel: { value: 1 },
   /**
@@ -27,25 +43,54 @@ const shared = {
   uAmbient: { value: 0.16 },
 };
 
+export function setVariantUniforms(spec: VariantSpec): void {
+  const { table } = spec;
+  clothUniforms.uTableHalf.value.set(table.hl, table.hw);
+  clothUniforms.uLineX.value = table.lineX;
+  clothUniforms.uDRadius.value = table.dRadius;
+  const spotCount = Math.min(6, table.spots.length);
+  clothUniforms.uSpotCount.value = spotCount;
+  for (let i = 0; i < 6; i++) {
+    if (i < spotCount) {
+      const [sx, sz] = table.spots[i];
+      clothUniforms.uSpots.value[i].set(sx, sz);
+    } else {
+      clothUniforms.uSpots.value[i].set(100, 100);
+    }
+  }
+  shared.uBallR.value = table.ballR;
+  const count = Math.min(MAX_BALLS, spec.numBalls);
+  for (let i = 0; i < count; i++) {
+    tmpColour.setHex(spec.balls[i].color).toArray(ballColours, i * 3);
+  }
+  for (let i = count; i < MAX_BALLS; i++) {
+    ballData[i * 4 + 3] = 0;
+  }
+}
+
+setVariantUniforms(VARIANTS.snooker);
+
 /** Tells the ball shader how bright a lit ball is, for the balls seen in reflections. */
 export function setLightLevel(level: number): void {
   shared.uLightLevel.value = level;
 }
 
 const COMMON_PARS = /* glsl */ `
-#define NB ${NUM_BALLS}
+#define NB ${MAX_BALLS}
 uniform vec4 uBalls[NB];
+uniform float uBallR;
 uniform float uAmbient;
 varying vec3 vWp;
 // Fraction of the hemisphere round n at p left open by the balls (I. Quilez, sphere occlusion).
 float ballOcclusion(vec3 p, vec3 n) {
   float open = 1.0;
+  float r2 = uBallR * uBallR;
   for (int i = 0; i < NB; i++) {
     vec4 b = uBalls[i];
     if (b.w <= 0.0) continue;
     vec3 r = b.xyz - p;
     float l2 = dot(r, r);
-    float o = max(dot(n, r), 0.0) * b.w * b.w / (l2 * sqrt(l2));
+    float o = max(dot(n, r), 0.0) * r2 / (l2 * sqrt(l2));
     open *= 1.0 - clamp(o, 0.0, 1.0);
   }
   return open;
@@ -68,50 +113,115 @@ const limitRadiance = (max: number): string => /* glsl */ `
   if (any(isnan(outgoingLight))) outgoingLight = vec3(0.0);
   #include <opaque_fragment>`;
 
-const spots = SPOTS.map(([x, z]) => `vec2(${x.toFixed(5)}, ${z.toFixed(5)})`).join(', ');
+const CLOTH_MARKINGS_PARS = /* glsl */ `
+uniform vec2 uTableHalf;
+uniform float uLineX;
+uniform float uDRadius;
+uniform vec2 uSpots[6];
+uniform int uSpotCount;
+`;
 
 const CLOTH_MARKINGS = /* glsl */ `
 {
-  // Baulk line, the D and the six spots, with edges one pixel soft.
   vec2 q = vWp.xz;
   float halfWidth = 0.0011;
-  float dLine = abs(q.x - (${BAULK_X.toFixed(5)}));
-  float dArc = q.x < ${BAULK_X.toFixed(5)} ? abs(length(q - vec2(${BAULK_X.toFixed(5)}, 0.0)) - ${D_RADIUS.toFixed(5)}) : 1.0;
+  float dLine = abs(q.x - uLineX);
+  float dArc = (uDRadius > 0.001 && q.x < uLineX)
+    ? abs(length(q - vec2(uLineX, 0.0)) - uDRadius)
+    : 1.0;
   float d = min(dLine, dArc);
-  float inside = step(abs(q.x), ${HL.toFixed(5)}) * step(abs(q.y), ${HW.toFixed(5)});
+  float inside = step(abs(q.x), uTableHalf.x) * step(abs(q.y), uTableHalf.y);
   float aa = fwidth(d) + 1e-5;
   float ink = (1.0 - smoothstep(halfWidth - aa, halfWidth + aa, d)) * inside;
-  vec2 spot[6] = vec2[6](${spots});
   float ds = 1.0;
-  for (int i = 0; i < 6; i++) ds = min(ds, length(q - spot[i]));
+  for (int i = 0; i < 6; i++) {
+    if (i < uSpotCount) ds = min(ds, length(q - uSpots[i]));
+  }
   float aas = fwidth(ds) + 1e-5;
-  ink = max(ink, 1.0 - smoothstep(0.0028 - aas, 0.0028 + aas, ds));
+  ink = max(ink, (1.0 - smoothstep(0.0028 - aas, 0.0028 + aas, ds)) * inside);
   diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.78, 0.8, 0.74), 0.62 * ink);
 }
 `;
 
-/** Baize. `markings` adds the baulk line, D and spots (bed only). */
-export function clothMaterial(markings: boolean): THREE.MeshPhysicalMaterial {
-  const tex = clothTextures();
-  tex.map.repeat.set(1 / 0.11, 1 / 0.11);
-  tex.normalMap.repeat.copy(tex.map.repeat);
+const CLOTH_PALETTE: Record<ClothTheme, { fast: number; pbr: number; sheen: number }> = {
+  snookerGreen: { fast: 0x19894a, pbr: 0x137840, sheen: 0x7cdca0 },
+  chineseGreen: { fast: 0x168a5c, pbr: 0x117750, sheen: 0x7ee4bc },
+  tourBlue: { fast: 0x1b6ca8, pbr: 0x165e94, sheen: 0x7cc4f5 },
+};
+
+export function clothMaterial(
+  markings: boolean,
+  tier: MaterialTier = 'physical',
+  textureScale: 0.5 | 1 = 1,
+  sharedTex?: SurfaceTextures,
+  clothTheme: ClothTheme = 'snookerGreen',
+): THREE.Material {
+  const palette = CLOTH_PALETTE[clothTheme];
+  const tex = sharedTex ?? clothTextures(textureScale, tier !== 'fast');
+  if (!sharedTex) {
+    tex.map.repeat.set(1 / 0.11, 1 / 0.11);
+    tex.normalMap?.repeat.copy(tex.map.repeat);
+  }
+  const side = markings ? THREE.FrontSide : THREE.DoubleSide;
+
+  if (tier === 'fast') {
+    if (!sharedTex) tex.normalMap?.dispose();
+    const m = new THREE.MeshLambertMaterial({ color: palette.fast, map: tex.map, side });
+    if (markings) {
+      m.onBeforeCompile = (shader) => {
+        Object.assign(shader.uniforms, clothUniforms);
+        patchVertex(shader);
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', `#include <common>\nvarying vec3 vWp;\n${CLOTH_MARKINGS_PARS}`)
+          .replace('#include <color_fragment>', `#include <color_fragment>\n${CLOTH_MARKINGS}`);
+      };
+      m.customProgramCacheKey = () => 'clothFast1';
+    }
+    return m;
+  }
+
+  if (tier === 'standard') {
+    const m = new THREE.MeshStandardMaterial({
+      color: palette.pbr,
+      map: tex.map,
+      normalMap: tex.normalMap,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughness: 0.94,
+      metalness: 0,
+      side,
+    });
+    if (markings) {
+      m.onBeforeCompile = (shader) => {
+        Object.assign(shader.uniforms, clothUniforms);
+        patchVertex(shader);
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', `#include <common>\nvarying vec3 vWp;\n${CLOTH_MARKINGS_PARS}`)
+          .replace('#include <color_fragment>', `#include <color_fragment>\n${CLOTH_MARKINGS}`);
+      };
+      m.customProgramCacheKey = () => 'clothStd1';
+    }
+    return m;
+  }
+
   const m = new THREE.MeshPhysicalMaterial({
-    color: 0x157a3c,
+    color: palette.pbr,
     map: tex.map,
     normalMap: tex.normalMap,
     normalScale: new THREE.Vector2(0.55, 0.55),
     roughness: 0.94,
     metalness: 0,
     sheen: 0.7,
-    sheenColor: new THREE.Color(0x7fd79a),
+    sheenColor: new THREE.Color(palette.sheen),
     sheenRoughness: 0.55,
     envMapIntensity: 1,
+    side,
   });
   m.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, shared);
+    if (markings) Object.assign(shader.uniforms, clothUniforms);
     patchVertex(shader);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${COMMON_PARS}`)
+      .replace('#include <common>', `#include <common>\n${COMMON_PARS}\n${markings ? CLOTH_MARKINGS_PARS : ''}`)
       .replace(
         '#include <color_fragment>',
         /* glsl */ `#include <color_fragment>
@@ -125,9 +235,9 @@ export function clothMaterial(markings: boolean): THREE.MeshPhysicalMaterial {
         '#include <lights_fragment_end>',
         /* glsl */ `#include <lights_fragment_end>
         float ballOpen = ballOcclusion(vWp, inverseTransformDirection(geometryNormal, viewMatrix));
-        reflectedLight.indirectDiffuse *= ballOpen * uAmbient;
-        reflectedLight.indirectSpecular *= ballOpen * uAmbient;
-        sheenSpecularIndirect *= ballOpen * uAmbient;
+        reflectedLight.indirectDiffuse *= ballOpen;
+        reflectedLight.indirectSpecular *= ballOpen;
+        sheenSpecularIndirect *= ballOpen;
         reflectedLight.directDiffuse *= mix(1.0, ballOpen, 0.5);`,
       )
       .replace('#include <opaque_fragment>', limitRadiance(12));
@@ -143,12 +253,13 @@ uniform float uLightLevel;
 vec4 traceBalls(vec3 ro, vec3 rd) {
   float best = 1e9;
   int hit = -1;
+  float r2 = uBallR * uBallR;
   for (int i = 0; i < NB; i++) {
     vec4 b = uBalls[i];
     if (b.w <= 0.0) continue;
     vec3 oc = ro - b.xyz;
     float half_b = dot(oc, rd);
-    float disc = half_b * half_b - dot(oc, oc) + b.w * b.w;
+    float disc = half_b * half_b - dot(oc, oc) + r2;
     if (disc <= 0.0) continue;
     float t = -half_b - sqrt(disc);
     if (t > 1e-4 && t < best) {
@@ -168,12 +279,44 @@ vec4 traceBalls(vec3 ro, vec3 rd) {
 
 const ballMap = { plain: null as THREE.Texture | null, marked: null as THREE.Texture | null };
 
-export function ballMaterial(index: number): THREE.MeshPhysicalMaterial {
-  ballMap.plain ??= ballTexture(false);
-  ballMap.marked ??= ballTexture(true);
+function makeBallMaterial(color: number, map: THREE.Texture, tier: MaterialTier): THREE.Material {
+  if (tier === 'fast') {
+    return new THREE.MeshPhongMaterial({
+      color,
+      map,
+      specular: 0xe6e0d4,
+      shininess: 145,
+    });
+  }
+
+  if (tier === 'standard') {
+    const m = new THREE.MeshStandardMaterial({
+      color,
+      map,
+      roughness: 0.08,
+      metalness: 0,
+      envMapIntensity: 0.95,
+    });
+    m.onBeforeCompile = (shader) => {
+      shader.uniforms.uAmbient = shared.uAmbient;
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform float uAmbient;')
+        .replace(
+          '#include <lights_fragment_maps>',
+          /* glsl */ `#include <lights_fragment_maps>
+          #ifdef USE_ENVMAP
+            iblIrradiance *= uAmbient;
+          #endif`,
+        )
+        .replace('#include <opaque_fragment>', limitRadiance(10));
+    };
+    m.customProgramCacheKey = () => 'ballStd';
+    return m;
+  }
+
   const m = new THREE.MeshPhysicalMaterial({
-    color: BALL_COLOR[index],
-    map: index === 0 ? ballMap.marked : ballMap.plain,
+    color,
+    map,
     roughness: 0.055,
     metalness: 0,
     ior: 1.58,
@@ -217,95 +360,231 @@ export function ballMaterial(index: number): THREE.MeshPhysicalMaterial {
   return m;
 }
 
+export function ballMaterial(index: number, tier: MaterialTier = 'physical'): THREE.Material {
+  ballMap.plain ??= ballTexture(false);
+  ballMap.marked ??= ballTexture(true);
+  const map = index === 0 ? ballMap.marked : ballMap.plain;
+  return makeBallMaterial(BALL_COLOR[index], map, tier);
+}
+
+export function poolBallMaterial(tier: MaterialTier, map: THREE.Texture): THREE.Material {
+  return makeBallMaterial(0xffffff, map, tier);
+}
+
 export interface Materials {
   bed: THREE.Material;
   cushion: THREE.Material;
-  rail: THREE.MeshPhysicalMaterial;
-  body: THREE.MeshPhysicalMaterial;
-  brass: THREE.MeshStandardMaterial;
-  leather: THREE.MeshStandardMaterial;
-  pocket: THREE.MeshStandardMaterial;
-  carpet: THREE.MeshStandardMaterial;
-  wallpaper: THREE.MeshStandardMaterial;
-  panel: THREE.MeshPhysicalMaterial;
-  plaster: THREE.MeshStandardMaterial;
-  darkMetal: THREE.MeshStandardMaterial;
+  rail: THREE.Material;
+  body: THREE.Material;
+  joyGold: THREE.Material;
+  joyBadge: THREE.Material;
+  brass: THREE.Material;
+  leather: THREE.Material;
+  pocket: THREE.Material;
+  carpet: THREE.Material;
+  wallpaper: THREE.Material;
+  panel: THREE.Material;
+  plaster: THREE.Material;
+  darkMetal: THREE.Material;
   glow: THREE.MeshBasicMaterial;
   shade: THREE.MeshBasicMaterial;
-  upholstery: THREE.MeshStandardMaterial;
-  cueWood: THREE.MeshPhysicalMaterial;
-  cueTip: THREE.MeshStandardMaterial;
-  chalk: THREE.MeshStandardMaterial;
+  upholstery: THREE.Material;
+  cueWood: THREE.Material;
+  cueTip: THREE.Material;
+  chalk: THREE.Material;
 }
 
 /**
- * Every other lit material: cuts the diffuse light taken from the environment down to the shared ambient
- * level and limits the radiance sent out.
+ * Every other lit material: attenuates PMREM diffuse IBL (when an envMap is assigned) without crushing
+ * HemisphereLight, optionally damps downward bed-green reflections, and limits output radiance.
  */
-function lit<T extends THREE.MeshStandardMaterial>(m: T): T {
+function lit<T extends THREE.MeshStandardMaterial>(m: T, dampDown = false): T {
+  const downClamp = dampDown ? /* glsl */ `
+        vec3 nW = inverseTransformDirection(geometryNormal, viewMatrix);
+        vec3 vW = inverseTransformDirection(geometryViewDir, viewMatrix);
+        float upMask = smoothstep(-0.08, 0.28, reflect(-vW, nW).y);
+        radiance = mix(vec3(0.032, 0.026, 0.020), radiance, upMask);
+        #ifdef USE_CLEARCOAT
+          clearcoatRadiance = mix(vec3(0.012, 0.010, 0.008), clearcoatRadiance, upMask);
+        #endif` : '';
   m.onBeforeCompile = (shader) => {
     shader.uniforms.uAmbient = shared.uAmbient;
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nuniform float uAmbient;')
-      .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.indirectDiffuse *= uAmbient;')
+      .replace(
+        '#include <lights_fragment_maps>',
+        /* glsl */ `#include <lights_fragment_maps>
+        #ifdef USE_ENVMAP
+          iblIrradiance *= uAmbient;${downClamp}
+        #endif`,
+      )
       .replace('#include <opaque_fragment>', limitRadiance(12));
   };
-  m.customProgramCacheKey = () => 'lit';
+  m.customProgramCacheKey = () => (dampDown ? 'litClamp' : 'lit');
   return m;
 }
 
-export function createMaterials(): Materials {
-  const mahogany = woodTextures(21, 0x2a0d05, 0x8a3a1a);
-  mahogany.map.repeat.set(1 / 0.9, 1 / 0.28);
-  mahogany.normalMap.repeat.copy(mahogany.map.repeat);
-  const walnut = woodTextures(27, 0x170a05, 0x5a2e16, 6);
+export function createMaterials(
+  tier: MaterialTier = 'physical',
+  textureScale: 0.5 | 1 = 1,
+  clothTheme: ClothTheme = 'snookerGreen',
+): Materials {
+  const needClothNormal = tier !== 'fast';
+  const needRailNormal = tier !== 'fast';
+  const needFullNormal = tier === 'physical';
+  const cloth = clothTextures(textureScale, needClothNormal);
+  cloth.map.repeat.set(1 / 0.11, 1 / 0.11);
+  cloth.normalMap?.repeat.copy(cloth.map.repeat);
+  const lacquer = lacquerTextures(textureScale, needRailNormal);
+  lacquer.map.repeat.set(1 / 0.85, 1 / 0.28);
+  lacquer.normalMap?.repeat.copy(lacquer.map.repeat);
+  const goldTex = brushedGoldTextures(textureScale, needRailNormal);
+  goldTex.map.repeat.set(1 / 0.34, 1 / 0.34);
+  goldTex.normalMap?.repeat.copy(goldTex.map.repeat);
+  const badgeTex = joyBadgeTexture();
+  const walnut = woodTextures(27, 0x2c1409, 0x8a4623, 6, textureScale, needFullNormal);
   walnut.map.repeat.set(1 / 1.3, 1 / 0.5);
-  walnut.normalMap.repeat.copy(walnut.map.repeat);
-  const grainN = leatherNormal();
-  grainN.repeat.set(14, 14);
-  const carpet = carpetTextures();
+  walnut.normalMap?.repeat.copy(walnut.map.repeat);
+  const carpet = carpetTextures(textureScale, needFullNormal);
   carpet.map.repeat.set(1 / 0.9, 1 / 0.9);
-  carpet.normalMap.repeat.set(1 / 0.3, 1 / 0.3);
-  const paper = wallpaperTexture();
+  carpet.normalMap?.repeat.set(1 / 0.3, 1 / 0.3);
+  const paper = wallpaperTexture(textureScale);
   paper.repeat.set(1 / 0.7, 1 / 0.7);
-  const seatN = leatherNormal();
+  const cueMap = cueTexture(textureScale);
+  const glow = new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.96, 0.88).multiplyScalar(1.38) });
+  const shade = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(1, 0.72, 0.36).multiplyScalar(1.22),
+    side: THREE.DoubleSide,
+  });
+
+  if (tier === 'fast') {
+    return {
+      bed: clothMaterial(true, 'fast', textureScale, cloth, clothTheme),
+      cushion: clothMaterial(false, 'fast', textureScale, cloth, clothTheme),
+      rail: new THREE.MeshPhongMaterial({ color: 0x181a20, map: lacquer.map, specular: 0x484d56, shininess: 90 }),
+      body: new THREE.MeshPhongMaterial({ color: 0x14161b, map: lacquer.map, specular: 0x363a42, shininess: 60 }),
+      joyGold: new THREE.MeshPhongMaterial({ color: 0xe2b856, map: goldTex.map, specular: 0xffeeb8, shininess: 105 }),
+      joyBadge: new THREE.MeshPhongMaterial({ map: badgeTex, specular: 0xffe8a8, shininess: 80 }),
+      brass: new THREE.MeshPhongMaterial({ color: 0xd6ac4c, specular: 0xffebb4, shininess: 100 }),
+      leather: new THREE.MeshPhongMaterial({ color: 0x16171b, specular: 0x24262c, shininess: 30, side: THREE.DoubleSide }),
+      pocket: new THREE.MeshLambertMaterial({ color: 0x0a0a0c, side: THREE.DoubleSide }),
+      carpet: new THREE.MeshLambertMaterial({ map: carpet.map }),
+      wallpaper: new THREE.MeshLambertMaterial({ map: paper }),
+      panel: new THREE.MeshPhongMaterial({ map: walnut.map, specular: 0x382a20, shininess: 25 }),
+      plaster: new THREE.MeshLambertMaterial({ color: 0x1d1713 }),
+      darkMetal: new THREE.MeshPhongMaterial({ color: 0x15171b, specular: 0x32363e, shininess: 44 }),
+      glow,
+      shade,
+      upholstery: new THREE.MeshPhongMaterial({ color: 0x5c191e, specular: 0x2a1416, shininess: 22 }),
+      cueWood: new THREE.MeshPhongMaterial({ map: cueMap, specular: 0x5a4636, shininess: 70 }),
+      cueTip: new THREE.MeshLambertMaterial({ color: 0x8a6a48 }),
+      chalk: new THREE.MeshLambertMaterial({ color: 0x2f6fb8 }),
+    };
+  }
+
+  const grainN = leatherNormal(textureScale);
+  grainN.repeat.set(14, 14);
+
+  if (tier === 'standard') {
+    return {
+      bed: clothMaterial(true, 'standard', textureScale, cloth, clothTheme),
+      cushion: clothMaterial(false, 'standard', textureScale, cloth, clothTheme),
+      rail: lit(new THREE.MeshStandardMaterial({
+        map: lacquer.map, normalMap: lacquer.normalMap, normalScale: new THREE.Vector2(0.12, 0.12),
+        roughness: 0.34, metalness: 0.05, envMapIntensity: 0.30,
+      }), true),
+      body: lit(new THREE.MeshStandardMaterial({
+        map: lacquer.map, roughness: 0.42, metalness: 0.06, envMapIntensity: 0.18,
+      }), true),
+      joyGold: lit(new THREE.MeshStandardMaterial({
+        color: 0xe2b856, map: goldTex.map, metalness: 0.74, roughness: 0.29, envMapIntensity: 0.72,
+      }), true),
+      joyBadge: lit(new THREE.MeshStandardMaterial({
+        map: badgeTex, metalness: 0.35, roughness: 0.34, envMapIntensity: 0.32,
+      }), true),
+      brass: lit(new THREE.MeshStandardMaterial({
+        color: 0xd4a948, metalness: 0.86, roughness: 0.32, envMapIntensity: 0.48,
+      }), true),
+      leather: lit(new THREE.MeshStandardMaterial({
+        color: 0x16171b, roughness: 0.48, normalMap: grainN, normalScale: new THREE.Vector2(0.55, 0.55),
+        side: THREE.DoubleSide,
+      })),
+      pocket: lit(new THREE.MeshStandardMaterial({ color: 0x0a0a0c, roughness: 0.84, side: THREE.DoubleSide })),
+      carpet: lit(new THREE.MeshStandardMaterial({ map: carpet.map, roughness: 1 })),
+      wallpaper: lit(new THREE.MeshStandardMaterial({ map: paper, roughness: 0.92 })),
+      panel: lit(new THREE.MeshStandardMaterial({ map: walnut.map, roughness: 0.48 })),
+      plaster: lit(new THREE.MeshStandardMaterial({ color: 0x1d1713, roughness: 0.95 })),
+      darkMetal: lit(new THREE.MeshStandardMaterial({ color: 0x15171b, metalness: 0.42, roughness: 0.44 })),
+      glow,
+      shade,
+      upholstery: lit(new THREE.MeshStandardMaterial({ color: 0x5c191e, roughness: 0.48 })),
+      cueWood: lit(new THREE.MeshStandardMaterial({ map: cueMap, roughness: 0.3, envMapIntensity: 0.65 })),
+      cueTip: lit(new THREE.MeshStandardMaterial({ color: 0x8a6a48, roughness: 0.9 })),
+      chalk: lit(new THREE.MeshStandardMaterial({ color: 0x2f6fb8, roughness: 1 })),
+    };
+  }
+
+  const seatN = leatherNormal(textureScale);
   seatN.repeat.set(5, 5);
 
   return {
-    bed: clothMaterial(true),
-    cushion: clothMaterial(false),
+    bed: clothMaterial(true, 'physical', textureScale, cloth, clothTheme),
+    cushion: clothMaterial(false, 'physical', textureScale, cloth, clothTheme),
     rail: lit(new THREE.MeshPhysicalMaterial({
-      map: mahogany.map, normalMap: mahogany.normalMap, normalScale: new THREE.Vector2(0.25, 0.25),
-      roughness: 0.42, clearcoat: 0.9, clearcoatRoughness: 0.2,
-    })),
+      map: lacquer.map, normalMap: lacquer.normalMap, normalScale: new THREE.Vector2(0.12, 0.12),
+      roughness: 0.34, metalness: 0.04, clearcoat: 0.40, clearcoatRoughness: 0.26, envMapIntensity: 0.28,
+    }), true),
     body: lit(new THREE.MeshPhysicalMaterial({
-      map: walnut.map, normalMap: walnut.normalMap, normalScale: new THREE.Vector2(0.3, 0.3),
-      roughness: 0.5, clearcoat: 0.6, clearcoatRoughness: 0.25, envMapIntensity: 0.7,
-    })),
-    brass: lit(new THREE.MeshStandardMaterial({ color: 0xc19a4e, metalness: 1, roughness: 0.3 })),
+      map: lacquer.map, normalMap: lacquer.normalMap, normalScale: new THREE.Vector2(0.10, 0.10),
+      roughness: 0.42, metalness: 0.05, clearcoat: 0.22, clearcoatRoughness: 0.30, envMapIntensity: 0.16,
+    }), true),
+    joyGold: lit(new THREE.MeshPhysicalMaterial({
+      color: 0xe4ba58, map: goldTex.map, normalMap: goldTex.normalMap, normalScale: new THREE.Vector2(0.16, 0.16),
+      metalness: 0.76, roughness: 0.28, clearcoat: 0.16, clearcoatRoughness: 0.28, envMapIntensity: 0.76,
+    }), true),
+    joyBadge: lit(new THREE.MeshPhysicalMaterial({
+      map: badgeTex, metalness: 0.35, roughness: 0.34, clearcoat: 0.28, clearcoatRoughness: 0.26, envMapIntensity: 0.30,
+    }), true),
+    brass: lit(new THREE.MeshStandardMaterial({
+      color: 0xd4a948, metalness: 0.86, roughness: 0.32, envMapIntensity: 0.48,
+    }), true),
     leather: lit(new THREE.MeshStandardMaterial({
-      color: 0x241208, roughness: 0.58, normalMap: grainN, normalScale: new THREE.Vector2(0.6, 0.6),
-      side: THREE.DoubleSide, envMapIntensity: 0.8,
+      color: 0x18181c, roughness: 0.46, normalMap: grainN, normalScale: new THREE.Vector2(0.55, 0.55),
+      side: THREE.DoubleSide,
     })),
-    pocket: lit(new THREE.MeshStandardMaterial({ color: 0x0d0806, roughness: 0.85, side: THREE.DoubleSide, envMapIntensity: 0.2 })),
+    pocket: lit(new THREE.MeshStandardMaterial({ color: 0x0a0a0c, roughness: 0.84, side: THREE.DoubleSide })),
     carpet: lit(new THREE.MeshStandardMaterial({
       map: carpet.map, normalMap: carpet.normalMap, normalScale: new THREE.Vector2(0.8, 0.8), roughness: 1,
-      envMapIntensity: 0.3,
     })),
-    wallpaper: lit(new THREE.MeshStandardMaterial({ map: paper, roughness: 0.92, envMapIntensity: 0.3 })),
+    wallpaper: lit(new THREE.MeshStandardMaterial({ map: paper, roughness: 0.92 })),
     panel: lit(new THREE.MeshPhysicalMaterial({
-      map: walnut.map, normalMap: walnut.normalMap, normalScale: new THREE.Vector2(0.3, 0.3), roughness: 0.55,
-      clearcoat: 0.35, clearcoatRoughness: 0.35, envMapIntensity: 0.4,
+      map: walnut.map, normalMap: walnut.normalMap, normalScale: new THREE.Vector2(0.28, 0.28), roughness: 0.48,
+      clearcoat: 0.25, clearcoatRoughness: 0.34,
     })),
-    plaster: lit(new THREE.MeshStandardMaterial({ color: 0x15100d, roughness: 0.95, envMapIntensity: 0.2 })),
-    darkMetal: lit(new THREE.MeshStandardMaterial({ color: 0x0c1410, metalness: 0.6, roughness: 0.45, envMapIntensity: 0.5 })),
-    glow: new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.96, 0.88).multiplyScalar(1.38) }),
-    shade: new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.66, 0.34).multiplyScalar(1.65) }),
+    plaster: lit(new THREE.MeshStandardMaterial({ color: 0x1d1713, roughness: 0.95 })),
+    darkMetal: lit(new THREE.MeshStandardMaterial({ color: 0x17191d, metalness: 0.52, roughness: 0.38 })),
+    glow,
+    shade,
     upholstery: lit(new THREE.MeshStandardMaterial({
-      color: 0x3d0f12, roughness: 0.5, normalMap: seatN, normalScale: new THREE.Vector2(0.5, 0.5), envMapIntensity: 0.5,
+      color: 0x5c191e, roughness: 0.48, normalMap: seatN, normalScale: new THREE.Vector2(0.5, 0.5),
     })),
-    cueWood: lit(new THREE.MeshPhysicalMaterial({ map: cueTexture(), roughness: 0.35, clearcoat: 1, clearcoatRoughness: 0.18 })),
+    cueWood: lit(new THREE.MeshPhysicalMaterial({
+      map: cueMap, roughness: 0.35, clearcoat: 0.85, clearcoatRoughness: 0.2, envMapIntensity: 0.65,
+    })),
     cueTip: lit(new THREE.MeshStandardMaterial({ color: 0x8a6a48, roughness: 0.9 })),
     chalk: lit(new THREE.MeshStandardMaterial({ color: 0x2f6fb8, roughness: 1 })),
   };
+}
+
+export function disposeMaterials(m: Materials): void {
+  const textures = new Set<THREE.Texture>();
+  for (const mat of Object.values(m) as THREE.Material[]) {
+    const rec = mat as unknown as Record<string, unknown>;
+    for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap']) {
+      const tex = rec[key];
+      if (tex instanceof THREE.Texture) textures.add(tex);
+    }
+    mat.dispose();
+  }
+  for (const tex of textures) tex.dispose();
 }

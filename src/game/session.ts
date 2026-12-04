@@ -1,8 +1,10 @@
 import { Match } from '../../shared/match.ts';
 import type { ShotCmd, ShotResult } from '../../shared/match.ts';
-import { PROTOCOL } from '../../shared/protocol.ts';
+import { PROTOCOL, WS_CLOSE_REPLACED } from '../../shared/protocol.ts';
 import type { ClientMsg, PlayerInfo, Pose, RoomError, ServerMsg } from '../../shared/protocol.ts';
 import type { Call, GameState } from '../../shared/rules.ts';
+import { getVariant } from '../../shared/variants.ts';
+import type { GameVariant } from '../../shared/variants.ts';
 import { chooseAiDecision, chooseAiShot, createDrillState } from './ai.ts';
 import type { AiDifficulty, GameMode, PracticeDrill } from './types.ts';
 
@@ -10,6 +12,8 @@ export interface RoomSnapshot {
   code: string;
   seat: number;
   bestOf: number;
+  variant: GameVariant;
+  playerCount: number;
   players: PlayerInfo[];
   state: GameState | null;
 }
@@ -20,7 +24,7 @@ export interface SessionCallbacks {
   onFrame(state: GameState): void;
   onShot(seat: number, cmd: ShotCmd, result: ShotResult): void;
   onUpdate(state: GameState, calls: Call[]): void;
-  onPose(pose: Pose): void;
+  onPose(pose: Pose, seat?: number): void;
   onReject(state: GameState | null): void;
   onError(code: RoomError | 'disconnected'): void;
   onConnection?(status: 'connected' | 'connecting' | 'offline', rttMs: number): void;
@@ -30,6 +34,8 @@ export interface GameSession {
   readonly mode: GameMode;
   readonly seat: number;
   readonly bestOf: number;
+  readonly variant: GameVariant;
+  readonly playerCount: number;
   readonly players: PlayerInfo[];
   readonly state: GameState | null;
   shoot(cmd: ShotCmd): void;
@@ -43,29 +49,39 @@ export interface GameSession {
   dispose(): void;
 }
 
+export interface LocalSessionOptions {
+  variant?: GameVariant;
+  playerCount?: number;
+}
+
 function cloneState(s: GameState): GameState {
   return {
     ...s,
     xz: s.xz.slice(),
     on: s.on.slice(),
-    scores: [s.scores[0], s.scores[1]],
-    frames: [s.frames[0], s.frames[1]],
+    scores: s.scores.slice(),
+    frames: s.frames.slice(),
+    suits: s.suits.slice(),
+    consecFouls: s.consecFouls.slice(),
+    lastDeltas: s.lastDeltas.slice(),
     snapshot: s.snapshot
       ? { ...s.snapshot, xz: s.snapshot.xz.slice(), on: s.snapshot.on.slice() }
       : null,
   };
 }
 
-const AI_NAMES: Record<AiDifficulty, string> = {
-  club: 'Club Rival',
-  county: 'County Pro',
-  pro: 'Crucible Master',
+const AI_NAMES: Record<AiDifficulty, readonly [string, string]> = {
+  club: ['Club Rival', 'Club Ace'],
+  county: ['County Pro', 'Tour Pro'],
+  pro: ['Crucible Master', 'Grand Master'],
 };
 
 export class LocalSession implements GameSession {
   readonly mode: 'practice' | 'ai';
   readonly seat = 0;
   readonly bestOf: number;
+  readonly variant: GameVariant;
+  readonly playerCount: number;
   players: PlayerInfo[];
   state: GameState;
 
@@ -85,34 +101,56 @@ export class LocalSession implements GameSession {
     difficulty: AiDifficulty,
     drill: PracticeDrill,
     cb: SessionCallbacks,
+    options?: LocalSessionOptions,
   ) {
     this.mode = mode;
     this.bestOf = bestOf;
     this.difficulty = difficulty;
     this.drill = drill;
     this.cb = cb;
+
+    const variant: GameVariant = options?.variant ?? 'snooker';
+    const spec = getVariant(variant);
+    const playerCount = options?.playerCount ?? spec.defaultPlayers;
+    this.variant = variant;
+    this.playerCount = playerCount;
+
     const seed = Math.floor(Math.random() * 0xffffffff);
-    this.match = new Match(bestOf, seed);
+    this.match = new Match(bestOf, seed, { variant, playerCount });
     if (mode === 'practice') {
-      this.match.state = createDrillState(drill, seed);
+      this.match.state = createDrillState(drill, seed, variant, playerCount);
     } else {
       this.match.state.turn = 0;
     }
     this.state = cloneState(this.match.state);
-    this.players =
-      mode === 'practice'
-        ? [
-            { name: playerName || 'Player', online: true, ready: false },
-            { name: 'Practice', online: true, ready: false },
-          ]
-        : [
-            { name: playerName || 'Player', online: true, ready: false },
-            { name: AI_NAMES[difficulty], online: true, ready: false },
-          ];
+
+    const players: PlayerInfo[] = [
+      { name: playerName || 'Player', online: true, ready: false },
+    ];
+    for (let i = 1; i < playerCount; i++) {
+      if (mode === 'practice') {
+        players.push({
+          name: playerCount === 2 ? 'Practice' : `Practice ${i}`,
+          online: true,
+          ready: false,
+        });
+      } else {
+        const names = AI_NAMES[difficulty];
+        players.push({
+          name: names[i - 1] ?? `${names[0]} ${i}`,
+          online: true,
+          ready: false,
+        });
+      }
+    }
+    this.players = players;
+
     this.cb.onRoom({
       code: mode === 'practice' ? 'PRACTICE' : 'VS-AI',
       seat: 0,
       bestOf,
+      variant: this.variant,
+      playerCount: this.playerCount,
       players: this.players,
       state: this.state,
     });
@@ -120,12 +158,13 @@ export class LocalSession implements GameSession {
 
   shoot(cmd: ShotCmd): void {
     if (this.disposed) return;
-    if (this.mode === 'ai' && this.match.state.turn !== 0) {
+    if (this.mode === 'ai' && this.match.state.turn !== this.seat) {
       this.cb.onReject(cloneState(this.match.state));
       return;
     }
     const pre = cloneState(this.match.state);
-    const res = this.match.shoot(this.match.state.turn, cmd);
+    const striker = this.match.state.turn;
+    const res = this.match.shoot(striker, cmd);
     if (!res) {
       this.cb.onReject(cloneState(this.match.state));
       return;
@@ -141,19 +180,19 @@ export class LocalSession implements GameSession {
       }
     }
     this.state = cloneState(res.state);
-    this.cb.onShot(0, cmd, { ...res, state: this.state });
+    this.cb.onShot(striker, cmd, { ...res, state: this.state });
   }
 
   decide(what: 'putBack' | 'replace'): void {
     if (this.disposed || this.mode !== 'ai') return;
-    const ruling = this.match.decide(0, what);
+    const ruling = this.match.decide(this.seat, what);
     if (!ruling) {
       this.cb.onReject(cloneState(this.match.state));
       return;
     }
     this.state = cloneState(ruling.state);
     this.cb.onUpdate(this.state, ruling.calls);
-    if (this.state.turn === 1 && this.state.phase !== 'over') {
+    if (this.state.turn !== this.seat && this.state.phase !== 'over') {
       this.scheduleAiTurn();
     }
   }
@@ -161,7 +200,7 @@ export class LocalSession implements GameSession {
   concede(): void {
     if (this.disposed) return;
     this.clearAiTimers();
-    const ruling = this.match.concede(0);
+    const ruling = this.match.concede(this.seat);
     if (!ruling) return;
     this.state = cloneState(ruling.state);
     this.cb.onUpdate(this.state, ruling.calls);
@@ -178,7 +217,7 @@ export class LocalSession implements GameSession {
     if (!nextState) return;
     this.state = cloneState(nextState);
     this.cb.onFrame(this.state);
-    if (this.mode === 'ai' && this.state.turn === 1) {
+    if (this.mode === 'ai' && this.state.phase !== 'over' && this.state.turn !== this.seat) {
       this.scheduleAiTurn();
     }
   }
@@ -189,7 +228,7 @@ export class LocalSession implements GameSession {
 
   onShotPlaybackDone(): void {
     if (this.disposed || this.mode !== 'ai') return;
-    if (this.state.phase !== 'over' && this.state.turn === 1) {
+    if (this.state.phase !== 'over' && this.state.turn !== this.seat) {
       this.scheduleAiTurn();
     }
   }
@@ -209,7 +248,7 @@ export class LocalSession implements GameSession {
     this.drill = drill;
     this.undoStack.length = 0;
     const seed = Math.floor(Math.random() * 0xffffffff);
-    const fresh = createDrillState(drill, seed);
+    const fresh = createDrillState(drill, seed, this.variant, this.playerCount);
     this.match.state = cloneState(fresh);
     this.state = cloneState(fresh);
     this.cb.onFrame(this.state);
@@ -234,15 +273,19 @@ export class LocalSession implements GameSession {
   private scheduleAiTurn(): void {
     this.clearAiTimers();
     this.aiTimer = setTimeout(() => {
-      if (this.disposed || this.match.state.phase === 'over' || this.match.state.turn !== 1) return;
+      if (this.disposed || this.match.state.phase === 'over' || this.match.state.turn === this.seat) return;
+      const activeSeat = this.match.state.turn;
 
       if (this.match.state.canPutBack) {
         const decision = chooseAiDecision(this.match.state, this.difficulty);
         if (decision === 'putBack' || decision === 'replace') {
-          const ruling = this.match.decide(1, decision);
+          const ruling = this.match.decide(activeSeat, decision);
           if (ruling) {
             this.state = cloneState(ruling.state);
             this.cb.onUpdate(this.state, ruling.calls);
+            if (this.state.phase !== 'over' && this.state.turn !== this.seat) {
+              this.scheduleAiTurn();
+            }
             return;
           }
         }
@@ -263,26 +306,30 @@ export class LocalSession implements GameSession {
         step++;
         const frac = step / totalSteps;
         const pull = frac < 0.7 ? 0.02 + 0.025 * Math.sin(frac * Math.PI * 3) : 0.02 + ((frac - 0.7) / 0.3) * Math.min(0.28, cmd.shot.speed * 0.06);
-        this.cb.onPose({
-          m: 1,
-          ex: cx - cmd.shot.dx * 1.15,
-          ey: 0.34,
-          ez: cz - cmd.shot.dz * 1.15,
-          cx,
-          cz,
-          dx: cmd.shot.dx,
-          dz: cmd.shot.dz,
-          el,
-          oa: cmd.shot.oa,
-          ob: cmd.shot.ob,
-          pull,
-        });
+        this.cb.onPose(
+          {
+            m: 1,
+            ex: cx - cmd.shot.dx * 1.15,
+            ey: 0.34,
+            ez: cz - cmd.shot.dz * 1.15,
+            cx,
+            cz,
+            dx: cmd.shot.dx,
+            dz: cmd.shot.dz,
+            el,
+            oa: cmd.shot.oa,
+            ob: cmd.shot.ob,
+            pull,
+          },
+          activeSeat,
+        );
         if (step >= totalSteps) {
           this.clearAiTimers();
-          const res = this.match.shoot(1, cmd);
+          if (this.disposed || this.match.state.phase === 'over' || this.match.state.turn !== activeSeat) return;
+          const res = this.match.shoot(activeSeat, cmd);
           if (res) {
             this.state = cloneState(res.state);
-            this.cb.onShot(1, cmd, { ...res, state: this.state });
+            this.cb.onShot(activeSeat, cmd, { ...res, state: this.state });
           }
         }
       }, 65);
@@ -323,7 +370,7 @@ export function clearSavedOnlineSeat(): void {
 }
 
 export type OnlineConnectAction =
-  | { kind: 'create'; name: string; bestOf: number }
+  | { kind: 'create'; name: string; bestOf: number; variant?: GameVariant; playerCount?: number }
   | { kind: 'join'; name: string; code: string }
   | { kind: 'rejoin'; code: string; token: string; name?: string };
 
@@ -331,6 +378,8 @@ export class OnlineSession implements GameSession {
   readonly mode = 'online' as const;
   seat = 0;
   bestOf = 3;
+  variant: GameVariant = 'snooker';
+  playerCount = 2;
   players: PlayerInfo[] = [];
   state: GameState | null = null;
   code = '';
@@ -350,6 +399,10 @@ export class OnlineSession implements GameSession {
   constructor(action: OnlineConnectAction, cb: SessionCallbacks) {
     this.cb = cb;
     this.playerName = action.name ?? '';
+    if (action.kind === 'create') {
+      this.variant = action.variant ?? 'snooker';
+      this.playerCount = action.playerCount ?? getVariant(this.variant).defaultPlayers;
+    }
     this.connect(action);
   }
 
@@ -406,7 +459,14 @@ export class OnlineSession implements GameSession {
       this.reconnectAttempt = 0;
       this.cb.onConnection?.('connected', this.rttMs);
       if (action.kind === 'create') {
-        this.send({ t: 'create', v: PROTOCOL, name: action.name, bestOf: action.bestOf });
+        this.send({
+          t: 'create',
+          v: PROTOCOL,
+          name: action.name,
+          bestOf: action.bestOf,
+          variant: action.variant,
+          playerCount: action.playerCount,
+        });
       } else if (action.kind === 'join') {
         this.send({ t: 'join', v: PROTOCOL, name: action.name, code: action.code });
       } else {
@@ -433,7 +493,7 @@ export class OnlineSession implements GameSession {
     ws.addEventListener('close', (ev) => {
       this.clearTimers();
       if (this.disposed) return;
-      if (ev.code === 4000) {
+      if (ev.code === WS_CLOSE_REPLACED) {
         this.replaced = true;
         clearSavedOnlineSeat();
         this.cb.onConnection?.('offline', 0);
@@ -460,6 +520,8 @@ export class OnlineSession implements GameSession {
         this.seat = msg.seat;
         this.token = msg.token;
         this.bestOf = msg.bestOf;
+        this.variant = msg.variant;
+        this.playerCount = msg.playerCount;
         this.players = msg.players;
         this.state = msg.state;
         try {
@@ -474,6 +536,8 @@ export class OnlineSession implements GameSession {
           code: msg.code,
           seat: msg.seat,
           bestOf: msg.bestOf,
+          variant: msg.variant,
+          playerCount: msg.playerCount,
           players: msg.players,
           state: msg.state,
         });
@@ -499,7 +563,7 @@ export class OnlineSession implements GameSession {
         this.cb.onReject(msg.state);
         return;
       case 'pose':
-        this.cb.onPose(msg.p);
+        this.cb.onPose(msg.p, msg.seat);
         return;
       case 'error':
         if (msg.code === 'noRoom') clearSavedOnlineSeat();

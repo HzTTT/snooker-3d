@@ -148,7 +148,7 @@ test('poses are relayed to the opponent only, and only when well formed', () => 
   const { lobby, a, b } = table();
   const p: Pose = { m: 1, ex: 0, ey: 1.6, ez: 2, cx: -1, cz: 0.1, dx: 1, dz: 0, el: 0.05, oa: 0.1, ob: -0.2, pull: 0.08 };
   say(lobby, a, { t: 'pose', p });
-  assert.deepEqual(b.take('pose'), { t: 'pose', p });
+  assert.deepEqual(b.take('pose'), { t: 'pose', seat: 0, p });
   assert.equal(a.inbox.length, 0);
   lobby.handle(a, JSON.stringify({ t: 'pose', p: { ...p, ex: 'left', extra: 1 } }));
   lobby.handle(a, JSON.stringify({ t: 'pose', p: { ...p, ey: 1e9 } }));

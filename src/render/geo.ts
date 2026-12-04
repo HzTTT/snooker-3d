@@ -33,6 +33,12 @@ export function sweepSector(
   const pos: number[] = [];
   const uv: number[] = [];
   const idx: number[] = [];
+  let area2 = 0;
+  for (let j = 0; j < m; j++) {
+    const [r0, y0] = profile[j];
+    const [r1, y1] = profile[(j + 1) % m];
+    area2 += r0 * y1 - r1 * y0;
+  }
   const girth: number[] = [0];
   for (let j = 1; j <= m; j++) {
     const [r0, y0] = profile[j - 1];
@@ -50,23 +56,35 @@ export function sweepSector(
       uv.push((phi * rMean) / 0.25, girth[j] / 0.25);
     }
   }
+  // In (rho*sin(phi), y, rho*cos(phi)), (e_rho x e_y) = -e_phi, so a CCW profile swept in +phi winds
+  // inward under (a, b, d). Flip whenever signed 2D area and sweep direction share a sign.
+  const flipSide = area2 * (phi1 - phi0) > 0;
   const ring = m + 1;
   for (let i = 0; i < segments; i++) {
     for (let j = 0; j < m; j++) {
       const a = i * ring + j, b = a + 1, d = a + ring, c = d + 1;
-      idx.push(a, b, d, b, c, d);
+      if (flipSide) idx.push(a, d, b, b, d, c);
+      else idx.push(a, b, d, b, c, d);
     }
   }
   if (Math.abs(phi1 - phi0) < 2 * Math.PI - 1e-6) {
+    // ShapeUtils.triangulateShape always returns CCW triangles in (rho, y), which map to normal -e_phi.
     const tris = THREE.ShapeUtils.triangulateShape(profile.map(([r, y]) => new THREE.Vector2(r, y)), []);
-    for (const phi of [phi0, phi1]) {
+    const caps: readonly (readonly [number, boolean])[] = [
+      [phi0, phi1 < phi0],
+      [phi1, phi1 > phi0],
+    ];
+    for (const [phi, flipCap] of caps) {
       const base = pos.length / 3;
       const s = Math.sin(phi), c = Math.cos(phi);
       for (const [rho, y] of profile) {
         pos.push(rho * s, y, rho * c);
         uv.push(rho / 0.25, y / 0.25);
       }
-      for (const t of tris) idx.push(base + t[0], base + t[1], base + t[2]);
+      for (const t of tris) {
+        if (flipCap) idx.push(base + t[0], base + t[2], base + t[1]);
+        else idx.push(base + t[0], base + t[1], base + t[2]);
+      }
     }
   }
   let g = new THREE.BufferGeometry();

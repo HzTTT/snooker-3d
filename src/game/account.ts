@@ -1,0 +1,688 @@
+import {
+  applyLoadoutPatch,
+  applyProgressEvent,
+  buildLeaderboard,
+  computeUnlockSnapshot,
+  createDefaultProfile,
+  diffUnlockSnapshots,
+  emptyNewlyUnlocked,
+  getAchievement,
+  getCueStyle,
+  getHandAccessory,
+  getHandGesture,
+  isAchievementId,
+  isCueStyleId,
+  isHandAccessoryId,
+  isHandGestureId,
+  normalizeUsername,
+  parseLeaderboardScope,
+  parseStoredProfile,
+  sanitizeLoadout,
+} from '../../shared/progression.ts';
+import type {
+  AchievementId,
+  CueStyleId,
+  HandAccessoryId,
+  HandGestureId,
+  LeaderboardEntry,
+  LeaderboardResponse,
+  LeaderboardScope,
+  NewlyUnlocked,
+  ProgressApplyResult,
+  ProgressEvent,
+  UnlockItemStatus,
+  UnlockSnapshot,
+  UserKey,
+  UserLoadout,
+  UserProfile,
+  UserProfileView,
+} from '../../shared/progression.ts';
+import { NAME_MAX } from '../../shared/protocol.ts';
+
+export const ACTIVE_USER_STORAGE_KEY = 'snooker_active_user_v1';
+export const RECENT_USERS_STORAGE_KEY = 'snooker_recent_users_v1';
+const LOCAL_PROFILES_STORAGE_KEY = 'snooker_local_profiles_v1';
+
+const MAX_RECENT_USERS = 8;
+
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+export interface UnlockNotice {
+  kind: 'achievement' | 'cue' | 'gesture' | 'accessory';
+  title: string;
+  subtitle: string;
+}
+
+export type LoginResult =
+  | { ok: true; view: UserProfileView }
+  | { ok: false; error: string };
+
+export type UpdateLoadoutResult =
+  | { ok: true; view: UserProfileView }
+  | { ok: false; error: 'locked' | 'invalid'; message: string };
+
+export interface RefreshProfileResult {
+  view: UserProfileView | null;
+  newlyUnlocked: NewlyUnlocked;
+  ratingDelta: number;
+}
+
+export interface AccountManagerOptions {
+  fetchImpl?: FetchLike | null;
+  storage?: StorageLike | null;
+  now?: () => number;
+  onChange?: () => void;
+  onUnlocks?: (newly: NewlyUnlocked) => void;
+}
+
+const GUEST_USER = normalizeUsername('Guest')!;
+const GUEST_PROFILE: UserProfile = createDefaultProfile(GUEST_USER, 0);
+const GUEST_STARTER_UNLOCKS: UnlockSnapshot = computeUnlockSnapshot(GUEST_PROFILE);
+
+export function hasNewlyUnlocked(newly: NewlyUnlocked): boolean {
+  return (
+    newly.achievements.length > 0 ||
+    newly.cues.length > 0 ||
+    newly.gestures.length > 0 ||
+    newly.accessories.length > 0
+  );
+}
+
+function mergeUnique<T extends string>(a: readonly T[], b: readonly T[]): T[] {
+  const out = a.slice();
+  for (const item of b) {
+    if (!out.includes(item)) out.push(item);
+  }
+  return out;
+}
+
+export function mergeNewlyUnlocked(a: NewlyUnlocked, b: NewlyUnlocked): NewlyUnlocked {
+  return {
+    achievements: mergeUnique(a.achievements, b.achievements),
+    cues: mergeUnique(a.cues, b.cues),
+    gestures: mergeUnique(a.gestures, b.gestures),
+    accessories: mergeUnique(a.accessories, b.accessories),
+  };
+}
+
+export function formatUnlockNotices(newly: NewlyUnlocked): UnlockNotice[] {
+  const notices: UnlockNotice[] = [];
+  for (const id of newly.achievements) {
+    const def = getAchievement(id);
+    notices.push({ kind: 'achievement', title: def.title, subtitle: def.description });
+  }
+  for (const id of newly.cues) {
+    const def = getCueStyle(id);
+    notices.push({ kind: 'cue', title: def.label, subtitle: def.subtitle });
+  }
+  for (const id of newly.gestures) {
+    const def = getHandGesture(id);
+    notices.push({ kind: 'gesture', title: def.label, subtitle: def.subtitle });
+  }
+  for (const id of newly.accessories) {
+    const def = getHandAccessory(id);
+    notices.push({ kind: 'accessory', title: def.label, subtitle: def.subtitle });
+  }
+  return notices;
+}
+
+export function formatLockedHint(item: UnlockItemStatus<string>): string {
+  return `未解锁 · ${item.description} (${item.current}/${item.target})`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseProfileViewResponse(raw: unknown): UserProfileView | null {
+  if (!isRecord(raw)) return null;
+  const profile = parseStoredProfile(raw.profile);
+  if (!profile) return null;
+  return {
+    profile,
+    unlocks: computeUnlockSnapshot(profile),
+  };
+}
+
+function parseTypedIdArray<T extends string>(raw: unknown, guard: (v: unknown) => v is T): T[] {
+  if (!Array.isArray(raw)) return [];
+  const out: T[] = [];
+  for (const item of raw) {
+    if (guard(item) && !out.includes(item)) out.push(item);
+  }
+  return out;
+}
+
+function parseProgressApplyResponse(raw: unknown): ProgressApplyResult | null {
+  if (!isRecord(raw)) return null;
+  const profile = parseStoredProfile(raw.profile);
+  if (!profile) return null;
+  const newlyRaw = isRecord(raw.newlyUnlocked) ? raw.newlyUnlocked : null;
+  const newlyUnlocked: NewlyUnlocked = newlyRaw
+    ? {
+        achievements: parseTypedIdArray<AchievementId>(newlyRaw.achievements, isAchievementId),
+        cues: parseTypedIdArray<CueStyleId>(newlyRaw.cues, isCueStyleId),
+        gestures: parseTypedIdArray<HandGestureId>(newlyRaw.gestures, isHandGestureId),
+        accessories: parseTypedIdArray<HandAccessoryId>(newlyRaw.accessories, isHandAccessoryId),
+      }
+    : emptyNewlyUnlocked();
+  const ratingDelta = typeof raw.ratingDelta === 'number' && Number.isFinite(raw.ratingDelta) ? raw.ratingDelta : 0;
+  const duplicate = raw.duplicate === true;
+  return {
+    profile,
+    unlocks: computeUnlockSnapshot(profile),
+    newlyUnlocked,
+    ratingDelta,
+    duplicate,
+  };
+}
+
+function parseLeaderboardEntry(raw: unknown): LeaderboardEntry | null {
+  if (!isRecord(raw)) return null;
+  const normalized = normalizeUsername(raw.username);
+  if (!normalized) return null;
+  if (
+    typeof raw.rank !== 'number' ||
+    typeof raw.rating !== 'number' ||
+    typeof raw.matchesPlayed !== 'number' ||
+    typeof raw.wins !== 'number' ||
+    typeof raw.losses !== 'number' ||
+    typeof raw.winRate !== 'number' ||
+    typeof raw.bestSnookerBreak !== 'number' ||
+    typeof raw.bestPotStreak !== 'number' ||
+    typeof raw.bestWinStreak !== 'number' ||
+    typeof raw.totalPots !== 'number' ||
+    typeof raw.achievementCount !== 'number' ||
+    typeof raw.updatedAt !== 'number'
+  ) {
+    return null;
+  }
+  return {
+    rank: raw.rank,
+    key: normalized.key,
+    username: normalized.username,
+    rating: raw.rating,
+    matchesPlayed: raw.matchesPlayed,
+    wins: raw.wins,
+    losses: raw.losses,
+    winRate: raw.winRate,
+    bestSnookerBreak: raw.bestSnookerBreak,
+    bestPotStreak: raw.bestPotStreak,
+    bestWinStreak: raw.bestWinStreak,
+    totalPots: raw.totalPots,
+    achievementCount: raw.achievementCount,
+    cueStyle: isCueStyleId(raw.cueStyle) ? raw.cueStyle : 'classic',
+    handGesture: isHandGestureId(raw.handGesture) ? raw.handGesture : 'classic-open',
+    bridgeAccessory: isHandAccessoryId(raw.bridgeAccessory) ? raw.bridgeAccessory : 'none',
+    updatedAt: raw.updatedAt,
+  };
+}
+
+function parseLeaderboardResponse(raw: unknown, fallbackScope: LeaderboardScope): LeaderboardResponse | null {
+  if (!isRecord(raw) || !Array.isArray(raw.entries) || typeof raw.totalPlayers !== 'number') return null;
+  const entries: LeaderboardEntry[] = [];
+  for (const item of raw.entries) {
+    const parsed = parseLeaderboardEntry(item);
+    if (parsed) entries.push(parsed);
+  }
+  const viewer = raw.viewer === null || raw.viewer === undefined ? null : parseLeaderboardEntry(raw.viewer);
+  return {
+    scope: parseLeaderboardScope(raw.scope ?? fallbackScope),
+    totalPlayers: raw.totalPlayers,
+    entries,
+    viewer,
+  };
+}
+
+function resolveDefaultStorage(): StorageLike | null {
+  try {
+    if (typeof globalThis.localStorage !== 'undefined') return globalThis.localStorage;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function resolveDefaultFetch(): FetchLike | null {
+  if (typeof globalThis.fetch === 'function') {
+    return (input, init) => globalThis.fetch(input, init);
+  }
+  return null;
+}
+
+function describeUsernameError(rawUsername: string): string {
+  const cleaned = rawUsername.replace(/[\u0000-\u001f\u007f]/g, '').trim().replace(/\s+/g, ' ');
+  const len = Array.from(cleaned).length;
+  if (len === 0) return '请输入用户名';
+  if (len > NAME_MAX) return `用户名不能超过 ${NAME_MAX} 个字符`;
+  return '用户名格式无效';
+}
+
+export class AccountManager {
+  private readonly fetchImpl: FetchLike | null;
+  private readonly storage: StorageLike | null;
+  private readonly now: () => number;
+  private readonly onChangeCb?: () => void;
+  private readonly onUnlocksCb?: (newly: NewlyUnlocked) => void;
+
+  private profile: UserProfile | null = null;
+  private unlocks: UnlockSnapshot | null = null;
+  private recentUsers: string[] = [];
+  private onlineMode = false;
+  private sessionEpoch = 0;
+  private progressChain: Promise<unknown> = Promise.resolve();
+
+  constructor(options: AccountManagerOptions = {}) {
+    this.fetchImpl = options.fetchImpl !== undefined ? options.fetchImpl : resolveDefaultFetch();
+    this.storage = options.storage !== undefined ? options.storage : resolveDefaultStorage();
+    this.now = options.now ?? Date.now;
+    this.onChangeCb = options.onChange;
+    this.onUnlocksCb = options.onUnlocks;
+    this.recentUsers = this.readRecentUsers();
+  }
+
+  getUser(): UserProfile | null {
+    return this.profile;
+  }
+
+  getUnlocks(): UnlockSnapshot {
+    return this.unlocks ?? GUEST_STARTER_UNLOCKS;
+  }
+
+  getRecentUsers(): readonly string[] {
+    return this.recentUsers;
+  }
+
+  isLoggedIn(): boolean {
+    return this.profile !== null;
+  }
+
+  isOnlineMode(): boolean {
+    return this.onlineMode;
+  }
+
+  async restoreSession(): Promise<UserProfileView | null> {
+    const saved = this.safeGetItem(ACTIVE_USER_STORAGE_KEY);
+    if (!saved || !normalizeUsername(saved)) return null;
+    const res = await this.login(saved);
+    return res.ok ? res.view : null;
+  }
+
+  async login(rawUsername: string): Promise<LoginResult> {
+    const normalized = normalizeUsername(rawUsername);
+    if (!normalized) {
+      return { ok: false, error: describeUsernameError(rawUsername) };
+    }
+
+    const epoch = ++this.sessionEpoch;
+    const apiResult = await this.requestJson('/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: normalized.username }),
+    });
+
+    if (apiResult.kind === 'ok') {
+      const view = parseProfileViewResponse(apiResult.data);
+      if (view) {
+        if (epoch === this.sessionEpoch) {
+          this.onlineMode = true;
+          this.commitProfile(view.profile, view.unlocks);
+        }
+        return { ok: true, view };
+      }
+    } else if (apiResult.kind === 'http' && apiResult.status === 400) {
+      return { ok: false, error: `用户名无效，请控制在 1-${NAME_MAX} 个字符以内` };
+    }
+
+    const localProfiles = this.readLocalProfiles();
+    const existing = localProfiles.get(normalized.key);
+    const ts = this.now();
+    const baseProfile: UserProfile = existing
+      ? {
+          ...existing,
+          username: normalized.username,
+          updatedAt: ts,
+        }
+      : createDefaultProfile(normalized, ts);
+    const profile: UserProfile = {
+      ...baseProfile,
+      loadout: sanitizeLoadout(baseProfile),
+    };
+    const unlocks = computeUnlockSnapshot(profile);
+    const view: UserProfileView = { profile, unlocks };
+
+    if (epoch === this.sessionEpoch) {
+      this.onlineMode = false;
+      this.commitProfile(profile, unlocks);
+    }
+    return { ok: true, view };
+  }
+
+  logout(): void {
+    this.sessionEpoch += 1;
+    this.profile = null;
+    this.unlocks = null;
+    this.safeRemoveItem(ACTIVE_USER_STORAGE_KEY);
+    this.onChangeCb?.();
+  }
+
+  async refreshProfile(): Promise<RefreshProfileResult> {
+    if (!this.profile) {
+      return { view: null, newlyUnlocked: emptyNewlyUnlocked(), ratingDelta: 0 };
+    }
+
+    const epoch = this.sessionEpoch;
+    const prevProfile = this.profile;
+    const prevUnlocks = this.getUnlocks();
+    const prevRating = prevProfile.stats.rating;
+    const encoded = encodeURIComponent(prevProfile.username);
+
+    const apiResult = await this.requestJson(`/api/users/${encoded}`, { method: 'GET' });
+    if (apiResult.kind === 'ok') {
+      const view = parseProfileViewResponse(apiResult.data);
+      if (view) {
+        if (epoch !== this.sessionEpoch) {
+          return { view: null, newlyUnlocked: emptyNewlyUnlocked(), ratingDelta: 0 };
+        }
+        const newlyUnlocked = diffUnlockSnapshots(prevUnlocks, view.unlocks);
+        const ratingDelta = view.profile.stats.rating - prevRating;
+        this.onlineMode = true;
+        this.commitProfile(view.profile, view.unlocks);
+        if (hasNewlyUnlocked(newlyUnlocked)) {
+          this.onUnlocksCb?.(newlyUnlocked);
+        }
+        return { view, newlyUnlocked, ratingDelta };
+      }
+    } else if (apiResult.kind === 'network' || (apiResult.kind === 'http' && apiResult.status >= 500)) {
+      this.onlineMode = false;
+    }
+
+    return {
+      view: { profile: prevProfile, unlocks: prevUnlocks },
+      newlyUnlocked: emptyNewlyUnlocked(),
+      ratingDelta: 0,
+    };
+  }
+
+  async updateLoadout(patch: Partial<UserLoadout>): Promise<UpdateLoadoutResult> {
+    if (
+      patch.cueStyle === undefined &&
+      patch.handGesture === undefined &&
+      patch.bridgeAccessory === undefined
+    ) {
+      return { ok: false, error: 'invalid', message: '未提供有效的装备变更' };
+    }
+
+    const unlocks = this.getUnlocks();
+    const applied = applyLoadoutPatch(this.profile ?? GUEST_PROFILE, patch, this.now());
+    if (!applied.ok) {
+      if (applied.error === 'locked') {
+        const item =
+          unlocks.cues.find((c) => c.id === applied.item) ??
+          unlocks.gestures.find((g) => g.id === applied.item) ??
+          unlocks.accessories.find((a) => a.id === applied.item);
+        return {
+          ok: false,
+          error: 'locked',
+          message: item ? formatLockedHint(item) : '该物品尚未解锁',
+        };
+      }
+      return { ok: false, error: 'invalid', message: '装备配置无效' };
+    }
+
+    if (!this.profile) {
+      return {
+        ok: true,
+        view: {
+          profile: applied.profile,
+          unlocks: GUEST_STARTER_UNLOCKS,
+        },
+      };
+    }
+
+    const epoch = this.sessionEpoch;
+    const username = this.profile.username;
+    const url = `/api/users/${encodeURIComponent(username)}/loadout`;
+    const init: RequestInit = {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(patch),
+    };
+
+    let apiResult = await this.requestJson(url, init);
+    if (apiResult.kind === 'http' && apiResult.status === 404) {
+      const relogin = await this.requestJson('/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username }),
+      });
+      if (relogin.kind === 'ok') {
+        apiResult = await this.requestJson(url, init);
+      }
+    }
+
+    if (apiResult.kind === 'ok') {
+      const view = parseProfileViewResponse(apiResult.data);
+      if (view) {
+        if (epoch === this.sessionEpoch) {
+          this.onlineMode = true;
+          this.commitProfile(view.profile, view.unlocks);
+        }
+        return { ok: true, view };
+      }
+    } else if (apiResult.kind === 'http' && apiResult.status === 403) {
+      return { ok: false, error: 'locked', message: '该物品尚未解锁' };
+    } else if (apiResult.kind === 'http' && apiResult.status === 400) {
+      return { ok: false, error: 'invalid', message: '装备配置无效' };
+    }
+
+    const fallbackView: UserProfileView = {
+      profile: applied.profile,
+      unlocks: applied.unlocks,
+    };
+    if (epoch === this.sessionEpoch) {
+      this.onlineMode = false;
+      this.commitProfile(applied.profile, applied.unlocks);
+    }
+    return { ok: true, view: fallbackView };
+  }
+
+  recordLocalProgress(event: ProgressEvent): Promise<ProgressApplyResult | null> {
+    const run = async (): Promise<ProgressApplyResult | null> => {
+      if (!this.profile) return null;
+      const epoch = this.sessionEpoch;
+      const username = this.profile.username;
+      const url = `/api/users/${encodeURIComponent(username)}/progress`;
+      const init: RequestInit = {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(event),
+      };
+
+      let apiResult = await this.requestJson(url, init);
+      if (apiResult.kind === 'http' && apiResult.status === 404) {
+        const relogin = await this.requestJson('/api/auth/login', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ username }),
+        });
+        if (relogin.kind === 'ok') {
+          apiResult = await this.requestJson(url, init);
+        }
+      }
+
+      if (apiResult.kind === 'ok') {
+        const result = parseProgressApplyResponse(apiResult.data);
+        if (result) {
+          if (epoch === this.sessionEpoch) {
+            this.onlineMode = true;
+            this.commitProfile(result.profile, result.unlocks);
+            if (!result.duplicate && hasNewlyUnlocked(result.newlyUnlocked)) {
+              this.onUnlocksCb?.(result.newlyUnlocked);
+            }
+          }
+          return result;
+        }
+      } else if (apiResult.kind === 'http' && apiResult.status === 400) {
+        return null;
+      }
+
+      if (epoch !== this.sessionEpoch || !this.profile) return null;
+      const localResult = applyProgressEvent(this.profile, event, this.now());
+      this.onlineMode = false;
+      this.commitProfile(localResult.profile, localResult.unlocks);
+      if (!localResult.duplicate && hasNewlyUnlocked(localResult.newlyUnlocked)) {
+        this.onUnlocksCb?.(localResult.newlyUnlocked);
+      }
+      return localResult;
+    };
+
+    const next = this.progressChain.then(run, run);
+    this.progressChain = next.catch(() => null);
+    return next;
+  }
+
+  async fetchLeaderboard(scope: LeaderboardScope): Promise<LeaderboardResponse> {
+    const params = new URLSearchParams({ scope });
+    if (this.profile) {
+      params.set('viewer', this.profile.username);
+    }
+
+    const apiResult = await this.requestJson(`/api/leaderboard?${params.toString()}`, { method: 'GET' });
+    if (apiResult.kind === 'ok') {
+      const parsed = parseLeaderboardResponse(apiResult.data, scope);
+      if (parsed) {
+        this.onlineMode = true;
+        return parsed;
+      }
+    }
+
+    this.onlineMode = false;
+    const localProfiles = this.readLocalProfiles();
+    if (this.profile) {
+      localProfiles.set(this.profile.key, this.profile);
+    }
+    return buildLeaderboard(localProfiles.values(), scope, this.profile?.key ?? null, 50);
+  }
+
+  private commitProfile(profile: UserProfile, unlocks: UnlockSnapshot): void {
+    this.profile = profile;
+    this.unlocks = unlocks;
+    this.safeSetItem(ACTIVE_USER_STORAGE_KEY, profile.username);
+    this.recordRecentUser(profile.username);
+    this.saveLocalProfile(profile);
+    this.onChangeCb?.();
+  }
+
+  private async requestJson(
+    url: string,
+    init: RequestInit,
+  ): Promise<{ kind: 'ok'; data: unknown } | { kind: 'http'; status: number } | { kind: 'network' }> {
+    if (!this.fetchImpl) return { kind: 'network' };
+    try {
+      const response = await this.fetchImpl(url, init);
+      if (!response.ok) {
+        return { kind: 'http', status: response.status };
+      }
+      const data: unknown = await response.json();
+      return { kind: 'ok', data };
+    } catch {
+      return { kind: 'network' };
+    }
+  }
+
+  private safeGetItem(key: string): string | null {
+    if (!this.storage) return null;
+    try {
+      return this.storage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+
+  private safeSetItem(key: string, value: string): void {
+    if (!this.storage) return;
+    try {
+      this.storage.setItem(key, value);
+    } catch {
+      return;
+    }
+  }
+
+  private safeRemoveItem(key: string): void {
+    if (!this.storage) return;
+    try {
+      this.storage.removeItem(key);
+    } catch {
+      return;
+    }
+  }
+
+  private readRecentUsers(): string[] {
+    const raw = this.safeGetItem(RECENT_USERS_STORAGE_KEY);
+    if (!raw) return [];
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      const seen = new Set<UserKey>();
+      const out: string[] = [];
+      for (const item of parsed) {
+        const normalized = normalizeUsername(item);
+        if (!normalized || seen.has(normalized.key)) continue;
+        seen.add(normalized.key);
+        out.push(normalized.username);
+        if (out.length >= MAX_RECENT_USERS) break;
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  private recordRecentUser(username: string): void {
+    const normalized = normalizeUsername(username);
+    if (!normalized) return;
+    const next: string[] = [normalized.username];
+    for (const existing of this.recentUsers) {
+      const norm = normalizeUsername(existing);
+      if (!norm || norm.key === normalized.key) continue;
+      next.push(norm.username);
+      if (next.length >= MAX_RECENT_USERS) break;
+    }
+    this.recentUsers = next;
+    this.safeSetItem(RECENT_USERS_STORAGE_KEY, JSON.stringify(next));
+  }
+
+  private readLocalProfiles(): Map<UserKey, UserProfile> {
+    const map = new Map<UserKey, UserProfile>();
+    const raw = this.safeGetItem(LOCAL_PROFILES_STORAGE_KEY);
+    if (!raw) return map;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!isRecord(parsed)) return map;
+      for (const entry of Object.values(parsed)) {
+        const profile = parseStoredProfile(entry);
+        if (profile) map.set(profile.key, profile);
+      }
+    } catch {
+      return map;
+    }
+    return map;
+  }
+
+  private saveLocalProfile(profile: UserProfile): void {
+    const map = this.readLocalProfiles();
+    map.set(profile.key, profile);
+    const serialized: Record<string, UserProfile> = {};
+    for (const [key, value] of map.entries()) {
+      serialized[key] = value;
+    }
+    this.safeSetItem(LOCAL_PROFILES_STORAGE_KEY, JSON.stringify(serialized));
+  }
+}

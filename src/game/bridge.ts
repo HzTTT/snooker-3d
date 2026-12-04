@@ -1,0 +1,433 @@
+import { CUE_BUTT_R, CUE_LENGTH, CUE_TIP_R } from '../../shared/cue.ts';
+import { TABLE_SPECS } from '../../shared/variants.ts';
+import type { TableSpec } from '../../shared/variants.ts';
+
+export type BridgeAccessoryId = 'none' | 'cigarette' | 'glove' | 'watch' | 'beads';
+
+export interface BridgeAccessoryMeta {
+  readonly id: BridgeAccessoryId;
+  readonly label: string;
+  readonly shortLabel: string;
+}
+
+export const BRIDGE_ACCESSORIES: readonly BridgeAccessoryMeta[] = [
+  { id: 'none', label: '经典原手', shortLabel: '原手' },
+  { id: 'cigarette', label: '指间香烟', shortLabel: '香烟' },
+  { id: 'glove', label: '职业手套', shortLabel: '手套' },
+  { id: 'watch', label: '金表钻戒', shortLabel: '金表' },
+  { id: 'beads', label: '沉香手串', shortLabel: '手串' },
+];
+
+export type BridgePosture =
+  | 'open'
+  | 'rail-over'
+  | 'rail-frozen'
+  | 'rail-side'
+  | 'elevated'
+  | 'rest'
+  | 'rest-spider';
+
+export type RestPreference = 'auto' | 'rest' | 'hand';
+
+export interface BridgePostureMeta {
+  readonly id: BridgePosture;
+  readonly label: string;
+  readonly isRest: boolean;
+}
+
+export const BRIDGE_POSTURES: readonly BridgePostureMeta[] = [
+  { id: 'open', label: '开放式手架', isRest: false },
+  { id: 'rail-over', label: '跨库手架', isRest: false },
+  { id: 'rail-frozen', label: '贴库手势', isRest: false },
+  { id: 'rail-side', label: '侧库手势', isRest: false },
+  { id: 'elevated', label: '高架桥手势', isRest: false },
+  { id: 'rest', label: '十字架杆器', isRest: true },
+  { id: 'rest-spider', label: '蜘蛛架杆器', isRest: true },
+];
+
+const POSTURE_BY_ID = new Map<BridgePosture, BridgePostureMeta>(
+  BRIDGE_POSTURES.map((meta) => [meta.id, meta]),
+);
+
+const ACCESSORY_BY_ID = new Map<string, BridgeAccessoryMeta>(
+  BRIDGE_ACCESSORIES.map((meta) => [meta.id, meta]),
+);
+
+const PREFERRED_DIST = 0.23;
+const FROZEN_RAIL_DIST = 0.145;
+const FROZEN_RAIL_THRESHOLD = 0.055;
+const MIN_INWARD_DIST = 0.13;
+const INWARD_STEP = 0.002;
+const RAIL_EDGE_MARGIN = 0.025;
+const OBSTRUCT_RADIUS = 0.068;
+const HAND_ALT_DISTANCES: readonly number[] = [0.23, 0.26, 0.2, 0.29, 0.17, 0.32];
+const REST_ALT_DISTANCES: readonly number[] = [0.23, 0.27, 0.19, 0.3, 0.16, 0.34];
+const MIN_ARCH_HEIGHT = 0.015;
+const MAX_ARCH_HEIGHT = 0.105;
+const RAISED_ARCH_THRESHOLD = 0.045;
+const REST_SPIDER_ARCH_THRESHOLD = 0.044;
+const ELEVATED_CUE_THRESHOLD = 0.14;
+const RAIL_OUT_THRESHOLD = 0.002;
+const REACHABLE_RAIL_DOT = -0.22;
+const MAX_HAND_REACH = 0.54;
+const FOREARM_BLOCKED_REACH = 0.36;
+const FOREARM_MIN_ALONG = 0.12;
+const FOREARM_MAX_ALONG = 0.44;
+const FOREARM_CLEARANCE_PAD = 0.035;
+const FOREARM_DIR_LEN = Math.hypot(0.82, 0.57);
+const FOREARM_BACK_WEIGHT = 0.82 / FOREARM_DIR_LEN;
+const FOREARM_LEFT_WEIGHT = 0.57 / FOREARM_DIR_LEN;
+const LEFT_SIDE_RAIL_THRESHOLD = 0.105;
+const RIGHT_SIDE_RAIL_THRESHOLD = 0.068;
+const SIDE_RAIL_CLAMP_EPS = 1e-6;
+
+export function getBridgePostureMeta(posture: BridgePosture): BridgePostureMeta {
+  return POSTURE_BY_ID.get(posture) ?? BRIDGE_POSTURES[0];
+}
+
+export function isBridgeAccessoryId(value: unknown): value is BridgeAccessoryId {
+  return typeof value === 'string' && ACCESSORY_BY_ID.has(value);
+}
+
+export function parseBridgeAccessory(
+  value: unknown,
+  fallback: BridgeAccessoryId = 'cigarette',
+): BridgeAccessoryId {
+  return isBridgeAccessoryId(value) ? value : fallback;
+}
+
+export function nextBridgeAccessory(current: BridgeAccessoryId): BridgeAccessoryId {
+  const index = BRIDGE_ACCESSORIES.findIndex((meta) => meta.id === current);
+  const nextIndex = (index + 1) % BRIDGE_ACCESSORIES.length;
+  return BRIDGE_ACCESSORIES[nextIndex].id;
+}
+
+export function getBridgeAccessoryMeta(id: BridgeAccessoryId): BridgeAccessoryMeta {
+  return ACCESSORY_BY_ID.get(id) ?? BRIDGE_ACCESSORIES[0];
+}
+
+export interface BridgeQuery {
+  cueX: number;
+  cueZ: number;
+  dx: number;
+  dz: number;
+  el: number;
+  oa: number;
+  ob: number;
+  xz?: ArrayLike<number>;
+  on?: ArrayLike<boolean | number>;
+  spec?: TableSpec;
+  restPreference?: RestPreference;
+}
+
+export interface BridgePlacement {
+  x: number;
+  z: number;
+  surfaceY: number;
+  shaftY: number;
+  shaftRadius: number;
+  archHeight: number;
+  distFromContact: number;
+  yaw: number;
+  onRail: boolean;
+  raised: boolean;
+  posture: BridgePosture;
+  railSide: -1 | 0 | 1;
+  sideRailDist: number;
+  behindRailDist: number;
+  reachDist: number;
+  usingRest: boolean;
+}
+
+export function tableSurfaceY(x: number, z: number, spec: TableSpec = TABLE_SPECS.snooker12): number {
+  const out = Math.max(Math.abs(x) - spec.hl, Math.abs(z) - spec.hw);
+  if (out <= 0) return 0;
+  return spec.noseH + (spec.railTopH - spec.noseH) * Math.min(1, out / spec.cushionW);
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function tableOut(x: number, z: number, spec: TableSpec): number {
+  return Math.max(Math.abs(x) - spec.hl, Math.abs(z) - spec.hw);
+}
+
+function rayDistToCushionRect(
+  ox: number,
+  oz: number,
+  dirx: number,
+  dirz: number,
+  hl: number,
+  hw: number,
+): number {
+  if (Math.abs(ox) >= hl || Math.abs(oz) >= hw) return 0;
+  let dist = Infinity;
+  if (dirx > 1e-9) {
+    dist = Math.min(dist, (hl - ox) / dirx);
+  } else if (dirx < -1e-9) {
+    dist = Math.min(dist, (-hl - ox) / dirx);
+  }
+  if (dirz > 1e-9) {
+    dist = Math.min(dist, (hw - oz) / dirz);
+  } else if (dirz < -1e-9) {
+    dist = Math.min(dist, (-hw - oz) / dirz);
+  }
+  return dist;
+}
+
+function computeReachDist(x: number, z: number, ax: number, az: number, spec: TableSpec): number {
+  const backX = -ax;
+  const backZ = -az;
+  let nearest = Infinity;
+
+  if (-backX > REACHABLE_RAIL_DOT) {
+    nearest = Math.min(nearest, Math.max(0, x + spec.hl));
+  }
+  if (backX > REACHABLE_RAIL_DOT) {
+    nearest = Math.min(nearest, Math.max(0, spec.hl - x));
+  }
+  if (-backZ > REACHABLE_RAIL_DOT) {
+    nearest = Math.min(nearest, Math.max(0, z + spec.hw));
+  }
+  if (backZ > REACHABLE_RAIL_DOT) {
+    nearest = Math.min(nearest, Math.max(0, spec.hw - z));
+  }
+  return nearest;
+}
+
+function isForearmBlocked(
+  x: number,
+  z: number,
+  ax: number,
+  az: number,
+  xz: ArrayLike<number> | undefined,
+  on: ArrayLike<boolean | number> | undefined,
+  ballR: number,
+): boolean {
+  if (!xz || !on) return false;
+  const count = Math.min(on.length, Math.floor(xz.length / 2));
+  const armX = -ax * FOREARM_BACK_WEIGHT + az * FOREARM_LEFT_WEIGHT;
+  const armZ = -az * FOREARM_BACK_WEIGHT - ax * FOREARM_LEFT_WEIGHT;
+  const halfWidth = ballR + FOREARM_CLEARANCE_PAD;
+
+  for (let k = 1; k < count; k++) {
+    if (!on[k]) continue;
+    const rx = xz[k * 2] - x;
+    const rz = xz[k * 2 + 1] - z;
+    const along = rx * armX + rz * armZ;
+    if (along < FOREARM_MIN_ALONG || along > FOREARM_MAX_ALONG) continue;
+    const perp = Math.abs(-rx * armZ + rz * armX);
+    if (perp < halfWidth) return true;
+  }
+  return false;
+}
+
+function shouldUseRest(
+  pref: RestPreference,
+  onRail: boolean,
+  reachDist: number,
+  forearmBlocked: boolean,
+): boolean {
+  if (onRail || pref === 'hand') return false;
+  if (pref === 'rest') return true;
+  return reachDist > MAX_HAND_REACH || (reachDist > FOREARM_BLOCKED_REACH && forearmBlocked);
+}
+
+function pullInwardFromRailEdge(
+  preferredDist: number,
+  maxOut: number,
+  pointOut: (s: number) => number,
+): number {
+  if (pointOut(preferredDist) <= maxOut) return preferredDist;
+  for (let s = preferredDist - INWARD_STEP; s >= MIN_INWARD_DIST - 1e-9; s -= INWARD_STEP) {
+    const clampedS = Math.max(MIN_INWARD_DIST, s);
+    if (pointOut(clampedS) <= maxOut) return clampedS;
+  }
+  return MIN_INWARD_DIST;
+}
+
+function resolveObstruction(
+  baseDist: number,
+  candidates: readonly number[],
+  maxAllowedOut: number,
+  obstructRadius: number,
+  pointOut: (s: number) => number,
+  clearanceAt: (s: number) => number,
+): { dist: number; obstructed: boolean } {
+  const baseClearance = clearanceAt(baseDist);
+  if (baseClearance >= obstructRadius) {
+    return { dist: baseDist, obstructed: false };
+  }
+
+  let bestDist = baseDist;
+  let bestClearance = baseClearance;
+  for (const candidate of candidates) {
+    if (pointOut(candidate) > maxAllowedOut) continue;
+    const clearance = clearanceAt(candidate);
+    if (clearance >= obstructRadius) {
+      return { dist: candidate, obstructed: false };
+    }
+    if (clearance > bestClearance) {
+      bestClearance = clearance;
+      bestDist = candidate;
+    }
+  }
+  return { dist: bestDist, obstructed: true };
+}
+
+function minBallClearance(
+  x: number,
+  z: number,
+  xz: ArrayLike<number> | undefined,
+  on: ArrayLike<boolean | number> | undefined,
+): number {
+  if (!xz || !on) return Infinity;
+  const count = Math.min(on.length, Math.floor(xz.length / 2));
+  let nearest = Infinity;
+  for (let k = 1; k < count; k++) {
+    if (!on[k]) continue;
+    const dist = Math.hypot(xz[k * 2] - x, xz[k * 2 + 1] - z);
+    if (dist < nearest) nearest = dist;
+  }
+  return nearest;
+}
+
+export function computeBridgePlacement(q: BridgeQuery): BridgePlacement {
+  const spec = q.spec ?? TABLE_SPECS.snooker12;
+  const ballR = spec.ballR;
+  const obstructRadius = Math.max(OBSTRUCT_RADIUS, OBSTRUCT_RADIUS + (ballR - TABLE_SPECS.snooker12.ballR));
+
+  const hl = Math.hypot(q.dx, q.dz);
+  const ax = hl > 1e-9 ? q.dx / hl : 1;
+  const az = hl > 1e-9 ? q.dz / hl : 0;
+  const ce = Math.cos(q.el);
+  const se = Math.sin(q.el);
+  const oc = Math.sqrt(Math.max(0, 1 - q.oa * q.oa - q.ob * q.ob));
+
+  const ddx = ce * ax;
+  const ddy = -se;
+  const ddz = ce * az;
+
+  const px = q.cueX + ballR * (-q.oa * az + q.ob * se * ax - oc * ddx);
+  const py = ballR + ballR * (q.ob * ce - oc * ddy);
+  const pz = q.cueZ + ballR * (q.oa * ax + q.ob * se * az - oc * ddz);
+
+  const behindRailDist = rayDistToCushionRect(px, pz, -ax, -az, spec.hl, spec.hw);
+  const maxOut = spec.tableOut - RAIL_EDGE_MARGIN;
+  const pointOut = (s: number): number => tableOut(px - ddx * s, pz - ddz * s, spec);
+  const clearanceAt = (s: number): number => minBallClearance(px - ddx * s, pz - ddz * s, q.xz, q.on);
+
+  const preferredDist = behindRailDist < FROZEN_RAIL_THRESHOLD ? FROZEN_RAIL_DIST : PREFERRED_DIST;
+  const baseDist = pullInwardFromRailEdge(preferredDist, maxOut, pointOut);
+  const baseX = px - ddx * baseDist;
+  const baseZ = pz - ddz * baseDist;
+  const baseOnRail = tableOut(baseX, baseZ, spec) > RAIL_OUT_THRESHOLD;
+  const baseReachDist = computeReachDist(baseX, baseZ, ax, az, spec);
+  const baseForearmBlocked = isForearmBlocked(baseX, baseZ, ax, az, q.xz, q.on, ballR);
+  const restPref: RestPreference = q.restPreference ?? 'auto';
+  const initialUsingRest = shouldUseRest(restPref, baseOnRail, baseReachDist, baseForearmBlocked);
+
+  let resolved = resolveObstruction(
+    baseDist,
+    initialUsingRest ? REST_ALT_DISTANCES : HAND_ALT_DISTANCES,
+    initialUsingRest ? RAIL_OUT_THRESHOLD : maxOut,
+    obstructRadius,
+    pointOut,
+    clearanceAt,
+  );
+
+  let x = px - ddx * resolved.dist;
+  let z = pz - ddz * resolved.dist;
+  let out = tableOut(x, z, spec);
+  let onRail = out > RAIL_OUT_THRESHOLD;
+  let reachDist = computeReachDist(x, z, ax, az, spec);
+  let forearmBlocked = isForearmBlocked(x, z, ax, az, q.xz, q.on, ballR);
+  let usingRest = shouldUseRest(restPref, onRail, reachDist, forearmBlocked);
+
+  if (!initialUsingRest && usingRest && !baseOnRail) {
+    resolved = resolveObstruction(
+      baseDist,
+      REST_ALT_DISTANCES,
+      RAIL_OUT_THRESHOLD,
+      obstructRadius,
+      pointOut,
+      clearanceAt,
+    );
+    x = px - ddx * resolved.dist;
+    z = pz - ddz * resolved.dist;
+    out = tableOut(x, z, spec);
+    onRail = out > RAIL_OUT_THRESHOLD;
+    reachDist = computeReachDist(x, z, ax, az, spec);
+    forearmBlocked = isForearmBlocked(x, z, ax, az, q.xz, q.on, ballR);
+    usingRest = shouldUseRest(restPref, onRail, reachDist, forearmBlocked);
+  }
+
+  const chosenDist = resolved.dist;
+  const obstructed = resolved.obstructed;
+  const surfaceY = tableSurfaceY(x, z, spec);
+  const shaftY = py - ddy * chosenDist;
+  const shaftRadius = CUE_TIP_R + (CUE_BUTT_R - CUE_TIP_R) * (chosenDist / CUE_LENGTH);
+  const archHeight = clamp(shaftY - shaftRadius - surfaceY, MIN_ARCH_HEIGHT, MAX_ARCH_HEIGHT);
+  const raised = archHeight > RAISED_ARCH_THRESHOLD || obstructed;
+  const yaw = Math.atan2(az, ax);
+
+  let posture: BridgePosture;
+  let railSide: -1 | 0 | 1 = 0;
+  let sideRailDist = Infinity;
+
+  if (usingRest) {
+    posture =
+      raised || obstructed || archHeight > REST_SPIDER_ARCH_THRESHOLD || q.el > ELEVATED_CUE_THRESHOLD
+        ? 'rest-spider'
+        : 'rest';
+  } else if (onRail && behindRailDist < FROZEN_RAIL_THRESHOLD) {
+    posture = 'rail-frozen';
+  } else if (onRail) {
+    posture = 'rail-over';
+  } else if (raised || q.el > ELEVATED_CUE_THRESHOLD) {
+    posture = 'elevated';
+  } else {
+    const sx = clamp(x, -spec.hl + SIDE_RAIL_CLAMP_EPS, spec.hl - SIDE_RAIL_CLAMP_EPS);
+    const sz = clamp(z, -spec.hw + SIDE_RAIL_CLAMP_EPS, spec.hw - SIDE_RAIL_CLAMP_EPS);
+    const leftRailClear = rayDistToCushionRect(sx, sz, az, -ax, spec.hl, spec.hw);
+    const rightRailClear = rayDistToCushionRect(sx, sz, -az, ax, spec.hl, spec.hw);
+    const leftClose = leftRailClear < LEFT_SIDE_RAIL_THRESHOLD;
+    const rightClose = rightRailClear < RIGHT_SIDE_RAIL_THRESHOLD;
+
+    if (leftClose || rightClose) {
+      const chosenSide: -1 | 1 =
+        leftClose && rightClose
+          ? leftRailClear / LEFT_SIDE_RAIL_THRESHOLD <= rightRailClear / RIGHT_SIDE_RAIL_THRESHOLD
+            ? -1
+            : 1
+          : leftClose
+            ? -1
+            : 1;
+      posture = 'rail-side';
+      railSide = chosenSide;
+      sideRailDist = chosenSide === -1 ? leftRailClear : rightRailClear;
+    } else {
+      posture = 'open';
+    }
+  }
+
+  return {
+    x,
+    z,
+    surfaceY,
+    shaftY,
+    shaftRadius,
+    archHeight,
+    distFromContact: chosenDist,
+    yaw,
+    onRail,
+    raised,
+    posture,
+    railSide,
+    sideRailDist,
+    behindRailDist,
+    reachDist,
+    usingRest,
+  };
+}

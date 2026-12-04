@@ -93,34 +93,34 @@ export const BALL_COLOR: readonly number[] = [
 export const PHYS = {
   /** Fixed simulation step. */
   dt: 0.001,
-  /** Ball-cloth sliding friction. */
+  /** Ball-cloth sliding friction (Liber Win 8848 tournament worsted cloth). */
   muSlide: 0.2,
-  /** Ball-cloth rolling resistance. */
-  muRoll: 0.0105,
+  /** Ball-cloth rolling resistance (fast, true-rolling heated 45mm slate cloth). */
+  muRoll: 0.0098,
   /** Angular deceleration of spin about the vertical axis (rad/s^2). */
-  spinDecel: 10.9,
+  spinDecel: 10.2,
   /** Ball-ball restitution. */
   eBall: 0.95,
   /** Ball-ball friction: mu = a + b * exp(-c * slipSpeed). */
   muBallA: 0.009951,
   muBallB: 0.108,
   muBallC: 1.088,
-  /** Cushion: energetic restitution and rubber friction (Mathavan et al. 2010). */
+  /** Cushion: JOY L-shaped steel-block rail + Northern rubber (Mathavan et al. 2010). */
   eCushion: 0.98,
   muCushion: 0.14,
-  /** Pocket jaw arcs and throat walls absorb more energy than steel-backed straight rails. */
-  eJaw: 0.45,
-  muJaw: 0.07,
+  /** Pocket jaw arcs and throat walls absorb impact cleanly so firm shots drop without spit-out. */
+  eJaw: 0.38,
+  muJaw: 0.06,
   /** Ball landing on the bed. */
   eBed: 0.5,
   muBed: 0.2,
   /** Vertical speed below which a ball stays on / settles onto a surface. */
   vSettle: 0.06,
-  /** Slate edge of a pocket, pocket leather, cup below the bed. */
-  eRim: 0.25,
-  muRim: 0.2,
-  eLeather: 0.3,
-  muLeather: 0.35,
+  /** Slate edge of a pocket, padded cowhide back-liner, cup below the bed ("响袋不吐球"). */
+  eRim: 0.2,
+  muRim: 0.15,
+  eLeather: 0.2,
+  muLeather: 0.2,
   /** Airborne ball against the rubber or the top of the rails. */
   eNoseAir: 0.6,
   muNoseAir: 0.2,

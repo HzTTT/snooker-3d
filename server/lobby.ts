@@ -1,15 +1,55 @@
-// Rooms and the messages that drive them, independent of any transport: a connection is anything that
-// can be sent a message and closed.
-
 import { randomBytes, randomInt } from 'node:crypto';
 
 import { Match, isShotCmd } from '../shared/match.ts';
+import { summarizeShotTelemetry } from '../shared/progression.ts';
 import { BEST_OF, NAME_MAX, PROTOCOL } from '../shared/protocol.ts';
 import type { PlayerInfo, Pose, RoomError, ServerMsg } from '../shared/protocol.ts';
+import type { GameState } from '../shared/rules.ts';
+import { VARIANTS, isGameVariant } from '../shared/variants.ts';
+import type { GameVariant } from '../shared/variants.ts';
 
 export interface Conn {
   send(msg: ServerMsg): void;
   close(): void;
+}
+
+export interface OnlineShotEvent {
+  readonly recordId: string;
+  readonly variant: GameVariant;
+  readonly playerName: string;
+  readonly pots: number;
+  readonly snookerBreak: number;
+  readonly potStreak: number;
+}
+
+export interface OnlineFrameSeatResult {
+  readonly name: string;
+  readonly won: boolean;
+  readonly cleanFrame: boolean;
+  readonly bigGold: boolean;
+}
+
+export interface OnlineFrameEvent {
+  readonly recordId: string;
+  readonly variant: GameVariant;
+  readonly seats: readonly OnlineFrameSeatResult[];
+}
+
+export interface OnlineMatchSeatResult {
+  readonly name: string;
+  readonly won: boolean;
+}
+
+export interface OnlineMatchEvent {
+  readonly recordId: string;
+  readonly variant: GameVariant;
+  readonly seats: readonly OnlineMatchSeatResult[];
+}
+
+export interface LobbyHooks {
+  onOnlineShot?(event: OnlineShotEvent): void;
+  onOnlineFrame?(event: OnlineFrameEvent): void;
+  onOnlineMatch?(event: OnlineMatchEvent): void;
 }
 
 interface Seat {
@@ -22,24 +62,23 @@ interface Seat {
 interface Room {
   code: string;
   bestOf: number;
-  seats: [Seat | null, Seat | null];
+  variant: GameVariant;
+  playerCount: number;
+  seats: (Seat | null)[];
   match: Match | null;
-  /** When the last player left, null while somebody is connected. */
   emptySince: number | null;
-  /** No stroke or ruling is accepted before this time: the last stroke is still being watched. */
   busyUntil: number;
+  matchSeq: number;
+  potStreak: number[];
+  frameFouls: number[];
+  recordedFrames: Set<string>;
+  recordedMatches: Set<number>;
 }
 
-/** Letters and digits that cannot be mistaken for one another when read out. */
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const CODE_LENGTH = 5;
 const MAX_ROOMS = 2000;
-/** An abandoned room is kept this long so that players can come back to it. */
 export const ROOM_TTL_MS = 20 * 60 * 1000;
-/**
- * Share of a stroke's running time during which the room takes no further stroke or ruling. Clients play
- * the stroke back in real time, so an honest one cannot be ready sooner.
- */
 export const WATCH_FRACTION = 0.5;
 
 const POSE_KEYS = ['m', 'ex', 'ey', 'ez', 'cx', 'cz', 'dx', 'dz', 'el', 'oa', 'ob', 'pull'] as const;
@@ -65,16 +104,17 @@ export class Lobby {
   private readonly rooms = new Map<string, Room>();
   private readonly where = new Map<Conn, { room: Room; seat: number }>();
   private readonly now: () => number;
+  private readonly hooks: LobbyHooks;
 
-  constructor(now: () => number = Date.now) {
+  constructor(now: () => number = Date.now, hooks: LobbyHooks = {}) {
     this.now = now;
+    this.hooks = hooks;
   }
 
   get roomCount(): number {
     return this.rooms.size;
   }
 
-  /** Handles one message from a connection. */
   handle(conn: Conn, raw: string): void {
     let msg: Record<string, unknown>;
     try {
@@ -109,11 +149,14 @@ export class Lobby {
       return;
     }
     const { room, seat } = at;
-    const other = room.seats[1 - seat];
 
     if (msg.t === 'pose') {
       const p = cleanPose(msg.p);
-      if (p) other?.conn?.send({ t: 'pose', p });
+      if (p) {
+        for (let i = 0; i < room.seats.length; i++) {
+          if (i !== seat) room.seats[i]?.conn?.send({ t: 'pose', seat, p });
+        }
+      }
       return;
     }
     const match = room.match;
@@ -125,13 +168,36 @@ export class Lobby {
     switch (msg.t) {
       case 'shoot': {
         const cmd = msg.cmd;
-        const result = isShotCmd(cmd) && this.now() >= room.busyUntil ? match.shoot(seat, cmd) : null;
-        if (!result || !isShotCmd(cmd)) {
+        const valid = isShotCmd(cmd, match.spec.numBalls);
+        const prev = match.state;
+        const result = valid && this.now() >= room.busyUntil ? match.shoot(seat, cmd) : null;
+        if (!result || !valid) {
           conn.send({ t: 'reject', state: match.state });
           return;
         }
         room.busyUntil = this.now() + result.duration * 1000 * WATCH_FRACTION;
         this.broadcast(room, { t: 'shot', seat, cmd, result });
+
+        const telemetry = summarizeShotTelemetry(room.variant, seat, prev.breakPts, result.state, result.calls);
+        if (telemetry.hadFoul) room.frameFouls[seat] += 1;
+        const nextStreak = telemetry.pots > 0 && !telemetry.hadFoul ? room.potStreak[seat] + telemetry.pots : 0;
+        room.potStreak[seat] = result.state.turn === seat ? nextStreak : 0;
+
+        const striker = room.seats[seat];
+        if (striker) {
+          this.hooks.onOnlineShot?.({
+            recordId: `online:${room.code}:m${room.matchSeq}:f${prev.frameNo}:s${result.state.shotNo}`,
+            variant: room.variant,
+            playerName: striker.name,
+            pots: telemetry.pots,
+            snookerBreak: telemetry.snookerBreak,
+            potStreak: nextStreak,
+          });
+        }
+        this.recordFrameAndMatch(room, match, prev.frameNo, result.state, {
+          conceded: false,
+          bigGold: telemetry.bigGold,
+        });
         return;
       }
       case 'decide': {
@@ -143,9 +209,17 @@ export class Lobby {
         return;
       }
       case 'concede': {
+        const prevFrameNo = match.state.frameNo;
         const ruling = match.concede(seat);
-        if (ruling) this.broadcast(room, { t: 'update', state: ruling.state, calls: ruling.calls });
-        else conn.send({ t: 'reject', state: match.state });
+        if (!ruling) {
+          conn.send({ t: 'reject', state: match.state });
+          return;
+        }
+        this.broadcast(room, { t: 'update', state: ruling.state, calls: ruling.calls });
+        this.recordFrameAndMatch(room, match, prevFrameNo, ruling.state, {
+          conceded: true,
+          bigGold: false,
+        });
         return;
       }
       case 'next': {
@@ -155,11 +229,19 @@ export class Lobby {
           return;
         }
         me.ready = true;
-        if (other?.ready) {
+        if (room.seats.every((s) => s !== null && s.ready)) {
+          const finishedMatch = match.winner >= 0;
           const state = match.next();
-          me.ready = false;
-          other.ready = false;
-          if (state) this.broadcast(room, { t: 'frame', state });
+          for (const s of room.seats) if (s) s.ready = false;
+          if (state) {
+            if (finishedMatch) {
+              room.matchSeq += 1;
+              room.recordedFrames.clear();
+            }
+            room.potStreak.fill(0);
+            room.frameFouls.fill(0);
+            this.broadcast(room, { t: 'frame', state });
+          }
         }
         this.broadcast(room, { t: 'players', players: this.players(room) });
         return;
@@ -169,7 +251,6 @@ export class Lobby {
     }
   }
 
-  /** A connection went away: its seat stays reserved for a rejoin. */
   drop(conn: Conn): void {
     const at = this.where.get(conn);
     if (!at) return;
@@ -180,11 +261,61 @@ export class Lobby {
     this.broadcast(at.room, { t: 'players', players: this.players(at.room) });
   }
 
-  /** Forgets rooms nobody has been connected to for a while. */
   sweep(): void {
     const limit = this.now() - ROOM_TTL_MS;
     for (const [code, room] of this.rooms) {
       if (room.emptySince !== null && room.emptySince <= limit) this.rooms.delete(code);
+    }
+  }
+
+  private recordFrameAndMatch(
+    room: Room,
+    match: Match,
+    frameNo: number,
+    state: GameState,
+    options: { conceded: boolean; bigGold: boolean },
+  ): void {
+    if (state.phase === 'over') {
+      const frameKey = `${room.matchSeq}:${frameNo}`;
+      if (!room.recordedFrames.has(frameKey)) {
+        room.recordedFrames.add(frameKey);
+        const seats: OnlineFrameSeatResult[] = [];
+        for (let i = 0; i < room.seats.length; i++) {
+          const s = room.seats[i];
+          if (!s) continue;
+          const won = i === state.winner;
+          seats.push({
+            name: s.name,
+            won,
+            cleanFrame: !options.conceded && won && room.frameFouls[i] === 0,
+            bigGold: won && options.bigGold,
+          });
+        }
+        this.hooks.onOnlineFrame?.({
+          recordId: `online:${room.code}:m${room.matchSeq}:f${frameNo}`,
+          variant: room.variant,
+          seats,
+        });
+      }
+    }
+
+    const matchWinner = match.winner;
+    if (matchWinner >= 0 && !room.recordedMatches.has(room.matchSeq)) {
+      room.recordedMatches.add(room.matchSeq);
+      const seats: OnlineMatchSeatResult[] = [];
+      for (let i = 0; i < room.seats.length; i++) {
+        const s = room.seats[i];
+        if (!s) continue;
+        seats.push({
+          name: s.name,
+          won: i === matchWinner,
+        });
+      }
+      this.hooks.onOnlineMatch?.({
+        recordId: `online:${room.code}:m${room.matchSeq}`,
+        variant: room.variant,
+        seats,
+      });
     }
   }
 
@@ -203,7 +334,14 @@ export class Lobby {
   private sendRoom(room: Room, seat: number): void {
     const s = room.seats[seat];
     s?.conn?.send({
-      t: 'room', code: room.code, seat, token: s.token, bestOf: room.bestOf, players: this.players(room),
+      t: 'room',
+      code: room.code,
+      seat,
+      token: s.token,
+      bestOf: room.bestOf,
+      variant: room.variant,
+      playerCount: room.playerCount,
+      players: this.players(room),
       state: room.match?.state ?? null,
     });
   }
@@ -232,6 +370,27 @@ export class Lobby {
       this.fail(conn, 'bad');
       return;
     }
+    let variant: GameVariant = 'snooker';
+    if (msg.variant !== undefined) {
+      if (!isGameVariant(msg.variant)) {
+        this.fail(conn, 'bad');
+        return;
+      }
+      variant = msg.variant;
+    }
+    const spec = VARIANTS[variant];
+    let playerCount = spec.defaultPlayers;
+    if (msg.playerCount !== undefined) {
+      if (
+        typeof msg.playerCount !== 'number' ||
+        !Number.isInteger(msg.playerCount) ||
+        !spec.supportedPlayers.includes(msg.playerCount)
+      ) {
+        this.fail(conn, 'bad');
+        return;
+      }
+      playerCount = msg.playerCount;
+    }
     this.sweep();
     if (this.rooms.size >= MAX_ROOMS) {
       this.fail(conn, 'full');
@@ -242,9 +401,22 @@ export class Lobby {
       code = '';
       for (let i = 0; i < CODE_LENGTH; i++) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
     } while (this.rooms.has(code));
+    const seats = new Array<Seat | null>(playerCount).fill(null);
+    seats[0] = { name: cleanName(msg.name, 0), token: randomBytes(16).toString('hex'), conn: null, ready: false };
     const room: Room = {
-      code, bestOf, match: null, emptySince: null, busyUntil: 0,
-      seats: [{ name: cleanName(msg.name, 0), token: randomBytes(16).toString('hex'), conn: null, ready: false }, null],
+      code,
+      bestOf,
+      variant,
+      playerCount,
+      seats,
+      match: null,
+      emptySince: null,
+      busyUntil: 0,
+      matchSeq: 1,
+      potStreak: new Array<number>(playerCount).fill(0),
+      frameFouls: new Array<number>(playerCount).fill(0),
+      recordedFrames: new Set<string>(),
+      recordedMatches: new Set<number>(),
     };
     this.rooms.set(code, room);
     this.seatConn(conn, room, 0);
@@ -261,15 +433,20 @@ export class Lobby {
       this.fail(conn, 'noRoom');
       return;
     }
-    if (room.seats[1]) {
+    const slot = room.seats.findIndex((s) => s === null);
+    if (slot < 0) {
       this.fail(conn, 'full');
       return;
     }
-    room.seats[1] = { name: cleanName(msg.name, 1), token: randomBytes(16).toString('hex'), conn: null, ready: false };
-    room.match = new Match(room.bestOf, randomInt(2 ** 32));
-    this.seatConn(conn, room, 1);
-    this.sendRoom(room, 0);
-    this.sendRoom(room, 1);
+    room.seats[slot] = { name: cleanName(msg.name, slot), token: randomBytes(16).toString('hex'), conn: null, ready: false };
+    this.seatConn(conn, room, slot);
+    if (room.seats.every((s) => s !== null)) {
+      room.match = new Match(room.bestOf, randomInt(2 ** 32), { variant: room.variant, playerCount: room.playerCount });
+      for (let i = 0; i < room.seats.length; i++) this.sendRoom(room, i);
+    } else {
+      this.sendRoom(room, slot);
+      this.broadcast(room, { t: 'players', players: this.players(room) });
+    }
   }
 
   private rejoin(conn: Conn, msg: Record<string, unknown>): void {
@@ -285,6 +462,9 @@ export class Lobby {
     }
     this.seatConn(conn, room, seat);
     this.sendRoom(room, seat);
-    room.seats[1 - seat]?.conn?.send({ t: 'players', players: this.players(room) });
+    const players = this.players(room);
+    for (let i = 0; i < room.seats.length; i++) {
+      if (i !== seat) room.seats[i]?.conn?.send({ t: 'players', players });
+    }
   }
 }

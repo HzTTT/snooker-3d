@@ -1,0 +1,223 @@
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+import {
+  INITIAL_RATING,
+  applyLoadoutPatch,
+  applyProgressEvent,
+  buildLeaderboard,
+  computeUnlockSnapshot,
+  createDefaultProfile,
+  normalizeUsername,
+  parseLoadoutPatch,
+  parseStoredProfile,
+  userKeyToFileSlug,
+} from '../shared/progression.ts';
+import type {
+  LeaderboardResponse,
+  LeaderboardScope,
+  ProgressApplyResult,
+  ProgressEvent,
+  UserKey,
+  UserProfile,
+  UserProfileView,
+} from '../shared/progression.ts';
+import type { GameVariant } from '../shared/variants.ts';
+
+const DEFAULT_PLAYER_NAME = /^Player [1-3]$/i;
+
+export type LoadoutUpdateResult =
+  | { ok: true; view: UserProfileView }
+  | { ok: false; status: 400 | 403 | 404; error: string; item?: string };
+
+export type ProgressRecordResult =
+  | { ok: true; result: ProgressApplyResult }
+  | { ok: false; status: 400 | 404; error: string };
+
+export interface OnlineMatchSeat {
+  readonly name: string;
+  readonly won: boolean;
+}
+
+function toView(profile: UserProfile): UserProfileView {
+  return {
+    profile,
+    unlocks: computeUnlockSnapshot(profile),
+  };
+}
+
+export class ProfileStore {
+  private readonly dataDir: string;
+  private readonly now: () => number;
+  private readonly profiles = new Map<UserKey, UserProfile>();
+
+  constructor(dataDir: string = resolve(process.cwd(), 'data', 'users'), now: () => number = Date.now) {
+    this.dataDir = dataDir;
+    this.now = now;
+    this.loadExisting();
+  }
+
+  isTrackableOnlinePlayer(rawUsername: unknown): boolean {
+    const normalized = normalizeUsername(rawUsername);
+    if (!normalized) return false;
+    return this.profiles.has(normalized.key) || !DEFAULT_PLAYER_NAME.test(normalized.username);
+  }
+
+  login(rawUsername: unknown): UserProfileView | null {
+    const normalized = normalizeUsername(rawUsername);
+    if (!normalized) return null;
+    const ts = this.now();
+    const existing = this.profiles.get(normalized.key);
+    const profile: UserProfile = existing
+      ? {
+          ...existing,
+          username: normalized.username,
+          updatedAt: ts,
+        }
+      : createDefaultProfile(normalized, ts);
+    this.profiles.set(profile.key, profile);
+    this.persist(profile);
+    return toView(profile);
+  }
+
+  getUser(rawUsername: unknown): UserProfileView | null {
+    const normalized = normalizeUsername(rawUsername);
+    if (!normalized) return null;
+    const profile = this.profiles.get(normalized.key);
+    return profile ? toView(profile) : null;
+  }
+
+  updateLoadout(rawUsername: unknown, rawPatch: unknown): LoadoutUpdateResult {
+    const normalized = normalizeUsername(rawUsername);
+    if (!normalized) return { ok: false, status: 404, error: 'not_found' };
+    const existing = this.profiles.get(normalized.key);
+    if (!existing) return { ok: false, status: 404, error: 'not_found' };
+
+    const patch = parseLoadoutPatch(rawPatch);
+    if (!patch) return { ok: false, status: 400, error: 'invalid_loadout' };
+
+    const applied = applyLoadoutPatch(existing, patch, this.now());
+    if (!applied.ok) {
+      return {
+        ok: false,
+        status: applied.error === 'locked' ? 403 : 400,
+        error: applied.error === 'locked' ? 'locked' : 'invalid_loadout',
+        item: applied.item,
+      };
+    }
+
+    this.profiles.set(applied.profile.key, applied.profile);
+    this.persist(applied.profile);
+    return {
+      ok: true,
+      view: {
+        profile: applied.profile,
+        unlocks: applied.unlocks,
+      },
+    };
+  }
+
+  recordProgress(rawUsername: unknown, event: ProgressEvent): ProgressRecordResult {
+    return this.recordProgressForExistingOrEnsure(rawUsername, event, false);
+  }
+
+  recordProgressForExistingOrEnsure(
+    rawUsername: unknown,
+    event: ProgressEvent,
+    createIfMissing: boolean,
+  ): ProgressRecordResult {
+    const normalized = normalizeUsername(rawUsername);
+    if (!normalized) return { ok: false, status: 400, error: 'invalid_username' };
+
+    const existing = this.profiles.get(normalized.key);
+    if (!existing && !createIfMissing) {
+      return { ok: false, status: 404, error: 'not_found' };
+    }
+
+    const base = existing ?? createDefaultProfile(normalized, this.now());
+    const result = applyProgressEvent(base, event, this.now());
+    if (!result.duplicate || !existing) {
+      this.profiles.set(result.profile.key, result.profile);
+      this.persist(result.profile);
+    }
+    return { ok: true, result };
+  }
+
+  recordOnlineMatch(seats: readonly OnlineMatchSeat[], variant: GameVariant, recordId: string): void {
+    const preRatings = seats.map((seat) => {
+      const normalized = normalizeUsername(seat.name);
+      const existing = normalized ? this.profiles.get(normalized.key) : undefined;
+      return existing ? existing.stats.rating : INITIAL_RATING;
+    });
+
+    for (let i = 0; i < seats.length; i++) {
+      const seat = seats[i];
+      if (!this.isTrackableOnlinePlayer(seat.name)) continue;
+
+      let opponentSum = 0;
+      let opponentCount = 0;
+      for (let j = 0; j < seats.length; j++) {
+        if (j === i) continue;
+        opponentSum += preRatings[j];
+        opponentCount += 1;
+      }
+      const opponentRating = opponentCount > 0 ? Math.round(opponentSum / opponentCount) : INITIAL_RATING;
+
+      this.recordProgressForExistingOrEnsure(
+        seat.name,
+        {
+          kind: 'match',
+          recordId,
+          variant,
+          mode: 'online',
+          won: seat.won,
+          opponentRating,
+        },
+        true,
+      );
+    }
+  }
+
+  getLeaderboard(scope: LeaderboardScope, rawViewer?: unknown, limit?: number): LeaderboardResponse {
+    const viewer = normalizeUsername(rawViewer);
+    return buildLeaderboard(this.profiles.values(), scope, viewer ? viewer.key : null, limit);
+  }
+
+  private loadExisting(): void {
+    if (!existsSync(this.dataDir)) return;
+    let entries: string[];
+    try {
+      entries = readdirSync(this.dataDir);
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.endsWith('.json')) continue;
+      try {
+        const text = readFileSync(join(this.dataDir, entry), 'utf8');
+        const parsed: unknown = JSON.parse(text);
+        const profile = parseStoredProfile(parsed);
+        if (profile) this.profiles.set(profile.key, profile);
+      } catch {
+        continue;
+      }
+    }
+  }
+
+  private persist(profile: UserProfile): void {
+    mkdirSync(this.dataDir, { recursive: true });
+    const filePath = join(this.dataDir, `${userKeyToFileSlug(profile.key)}.json`);
+    const tmpPath = `${filePath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+    try {
+      writeFileSync(tmpPath, JSON.stringify(profile, null, 2), 'utf8');
+      renameSync(tmpPath, filePath);
+    } catch (err) {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+      }
+      throw err;
+    }
+  }
+}
