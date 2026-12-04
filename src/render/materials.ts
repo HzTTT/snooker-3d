@@ -9,9 +9,10 @@ import * as THREE from 'three';
 import { BALL_COLOR, BALL_R } from '../../shared/constants.ts';
 import { MAX_BALLS, TABLE_SPECS, VARIANTS } from '../../shared/variants.ts';
 import type { ClothTheme, VariantSpec } from '../../shared/variants.ts';
+import { acquireCueSurfaceMaps, isSharedCueTexture } from './cueMaps.ts';
 import type { MaterialTier } from './engine.ts';
 import {
-  ballTexture, brushedGoldTextures, carpetTextures, clothTextures, cueTexture, joyBadgeTexture, lacquerTextures,
+  ballTexture, brushedGoldTextures, carpetTextures, clothTextures, joyBadgeTexture, lacquerTextures,
   leatherNormal, wallpaperTexture, woodTextures,
 } from './textures.ts';
 import type { SurfaceTextures } from './textures.ts';
@@ -424,6 +425,89 @@ function lit<T extends THREE.MeshStandardMaterial>(m: T, dampDown = false): T {
   return m;
 }
 
+export interface CueShaderOptions {
+  readonly attenuateRoomIbl: boolean;
+  readonly fiberSheen?: number;
+  readonly fiberSheenColor?: number;
+}
+
+export function applyCueShaderPatch<T extends THREE.MeshStandardMaterial>(
+  m: T,
+  opts: CueShaderOptions,
+): T {
+  const attenuate = opts.attenuateRoomIbl;
+  const fiberSheen = opts.fiberSheen ?? 0;
+  const hasFiber = fiberSheen > 0;
+  const fiberColor = hasFiber ? new THREE.Color(opts.fiberSheenColor ?? 0xffffff) : null;
+
+  m.onBeforeCompile = (shader) => {
+    if (attenuate) {
+      shader.uniforms.uAmbient = shared.uAmbient;
+    }
+    if (hasFiber && fiberColor) {
+      shader.uniforms.uFiberSheen = { value: fiberSheen };
+      shader.uniforms.uFiberSheenColor = { value: fiberColor };
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vCueAxisV;')
+        .replace(
+          '#include <project_vertex>',
+          '#include <project_vertex>\nvCueAxisV = normalize((modelViewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);',
+        );
+    }
+
+    const fragPars: string[] = [];
+    if (attenuate) fragPars.push('uniform float uAmbient;');
+    if (hasFiber) {
+      fragPars.push(
+        'uniform float uFiberSheen;',
+        'uniform vec3 uFiberSheenColor;',
+        'varying vec3 vCueAxisV;',
+      );
+    }
+    if (fragPars.length > 0) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <common>',
+        `#include <common>\n${fragPars.join('\n')}`,
+      );
+    }
+
+    if (attenuate) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <lights_fragment_maps>',
+        /* glsl */ `#include <lights_fragment_maps>
+        #ifdef USE_ENVMAP
+          iblIrradiance *= uAmbient;
+        #endif`,
+      );
+    }
+
+    if (hasFiber) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <lights_fragment_end>',
+        /* glsl */ `#include <lights_fragment_end>
+        {
+          vec3 axisV = normalize(vCueAxisV);
+          float tDotV = dot(axisV, geometryViewDir);
+          float fiberBand = pow(clamp(1.0 - tDotV * tDotV, 0.0, 1.0), 1.6);
+          float fresnelPen = 1.0 - pow(1.0 - clamp(dot(geometryNormal, geometryViewDir), 0.0, 1.0), 4.0);
+          float grazingLift = 0.35 + 0.65 * pow(clamp(1.0 - abs(dot(geometryNormal, geometryViewDir)), 0.0, 1.0), 1.5);
+          vec3 litEnergy = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
+          reflectedLight.directSpecular += litEnergy * uFiberSheenColor * (uFiberSheen * fiberBand * fresnelPen * grazingLift * 0.55);
+        }`,
+      );
+    }
+
+    if (attenuate) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <opaque_fragment>',
+        limitRadiance(12),
+      );
+    }
+  };
+  m.customProgramCacheKey = () => `cue_${attenuate ? 1 : 0}_${hasFiber ? 1 : 0}`;
+  return m;
+}
+
 export function createMaterials(
   tier: MaterialTier = 'physical',
   textureScale: 0.5 | 1 = 1,
@@ -450,7 +534,7 @@ export function createMaterials(
   carpet.normalMap?.repeat.set(1 / 0.3, 1 / 0.3);
   const paper = wallpaperTexture(textureScale);
   paper.repeat.set(1 / 0.7, 1 / 0.7);
-  const cueMap = cueTexture(textureScale);
+  const cueMaps = acquireCueSurfaceMaps('classic', textureScale, tier === 'physical');
   const glow = new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.96, 0.88).multiplyScalar(1.38) });
   const shade = new THREE.MeshBasicMaterial({
     color: new THREE.Color(1, 0.72, 0.36).multiplyScalar(1.22),
@@ -476,7 +560,13 @@ export function createMaterials(
       glow,
       shade,
       upholstery: new THREE.MeshPhongMaterial({ color: 0x5c191e, specular: 0x2a1416, shininess: 22 }),
-      cueWood: new THREE.MeshPhongMaterial({ map: cueMap, specular: 0x5a4636, shininess: 70 }),
+      cueWood: new THREE.MeshPhongMaterial({
+        map: cueMaps.shaftAlbedo,
+        normalMap: cueMaps.shaftNormal,
+        normalScale: new THREE.Vector2(0.6, 0.6),
+        specular: 0x5a4636,
+        shininess: 70,
+      }),
       cueTip: new THREE.MeshLambertMaterial({ color: 0x8a6a48 }),
       chalk: new THREE.MeshLambertMaterial({ color: 0x2f6fb8 }),
     };
@@ -518,7 +608,18 @@ export function createMaterials(
       glow,
       shade,
       upholstery: lit(new THREE.MeshStandardMaterial({ color: 0x5c191e, roughness: 0.48 })),
-      cueWood: lit(new THREE.MeshStandardMaterial({ map: cueMap, roughness: 0.3, envMapIntensity: 0.65 })),
+      cueWood: lit(new THREE.MeshStandardMaterial({
+        map: cueMaps.shaftAlbedo,
+        aoMap: cueMaps.shaftOrm,
+        aoMapIntensity: 0.9,
+        roughnessMap: cueMaps.shaftOrm,
+        roughness: 1.0,
+        metalnessMap: cueMaps.shaftOrm,
+        metalness: 1.0,
+        normalMap: cueMaps.shaftNormal,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        envMapIntensity: 0.72,
+      })),
       cueTip: lit(new THREE.MeshStandardMaterial({ color: 0x8a6a48, roughness: 0.9 })),
       chalk: lit(new THREE.MeshStandardMaterial({ color: 0x2f6fb8, roughness: 1 })),
     };
@@ -569,20 +670,50 @@ export function createMaterials(
       color: 0x5c191e, roughness: 0.48, normalMap: seatN, normalScale: new THREE.Vector2(0.5, 0.5),
     })),
     cueWood: lit(new THREE.MeshPhysicalMaterial({
-      map: cueMap, roughness: 0.35, clearcoat: 0.85, clearcoatRoughness: 0.2, envMapIntensity: 0.65,
+      map: cueMaps.shaftAlbedo,
+      aoMap: cueMaps.shaftOrm,
+      aoMapIntensity: 0.9,
+      roughnessMap: cueMaps.shaftOrm,
+      roughness: 1.0,
+      metalnessMap: cueMaps.shaftOrm,
+      metalness: 1.0,
+      normalMap: cueMaps.shaftNormal,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      clearcoat: 1.0,
+      clearcoatMap: cueMaps.shaftClearcoat,
+      clearcoatRoughness: 1.0,
+      clearcoatRoughnessMap: cueMaps.shaftClearcoat,
+      clearcoatNormalMap: cueMaps.shaftClearcoatNormal,
+      clearcoatNormalScale: new THREE.Vector2(0.55, 0.55),
+      anisotropy: 1.0,
+      anisotropyMap: cueMaps.shaftAnisotropy,
+      envMapIntensity: 0.78,
     })),
     cueTip: lit(new THREE.MeshStandardMaterial({ color: 0x8a6a48, roughness: 0.9 })),
     chalk: lit(new THREE.MeshStandardMaterial({ color: 0x2f6fb8, roughness: 1 })),
   };
 }
 
+const DISPOSABLE_TEXTURE_KEYS = [
+  'map',
+  'aoMap',
+  'normalMap',
+  'roughnessMap',
+  'metalnessMap',
+  'emissiveMap',
+  'clearcoatMap',
+  'clearcoatRoughnessMap',
+  'clearcoatNormalMap',
+  'anisotropyMap',
+] as const;
+
 export function disposeMaterials(m: Materials): void {
   const textures = new Set<THREE.Texture>();
   for (const mat of Object.values(m) as THREE.Material[]) {
     const rec = mat as unknown as Record<string, unknown>;
-    for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap']) {
+    for (const key of DISPOSABLE_TEXTURE_KEYS) {
       const tex = rec[key];
-      if (tex instanceof THREE.Texture) textures.add(tex);
+      if (tex instanceof THREE.Texture && !isSharedCueTexture(tex)) textures.add(tex);
     }
     mat.dispose();
   }

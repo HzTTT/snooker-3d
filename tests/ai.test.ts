@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { BALL_D, BLACK, CUE, NUM_BALLS, RED_FIRST } from '../shared/constants.ts';
+import { minElevation } from '../shared/cue.ts';
 import { Match } from '../shared/match.ts';
-import { makeRng, newFrame } from '../shared/rules.ts';
+import { defaultCuePlacement, makeRng, newFrame } from '../shared/rules.ts';
 import { POCKETS, getTableGeometry } from '../shared/table.ts';
 import { getVariant } from '../shared/variants.ts';
 import type { GameVariant } from '../shared/variants.ts';
@@ -151,6 +152,44 @@ test('Pro AI reliably pots an open target ball with ball-in-hand anywhere in chi
     assert.equal(res.state.on[1], false, 'lowest ball 1 should be potted');
     assert.equal(res.state.turn, seat, 'potting lowest ball keeps turn');
   }
+});
+
+test('AI places cue ball inside kitchen after a chinese8 break foul and Match accepts it', () => {
+  const spec = getVariant('chinese8');
+  const t = spec.table;
+  const match = new Match(3, 42, { variant: 'chinese8' });
+  const breakCue = defaultCuePlacement(match.state);
+  const dx = t.hl / 2 - breakCue[0];
+  const dz = -breakCue[1];
+  const xz = match.state.xz.slice();
+  const on = match.state.on.slice();
+  xz[0] = breakCue[0];
+  xz[1] = breakCue[1];
+  on[CUE] = true;
+  const el = minElevation(xz, on, dx, dz, 0, 0, t);
+
+  const breakRes = match.shoot(match.state.turn, {
+    shot: { dx, dz, ec: Math.cos(el), es: Math.sin(el), oa: 0, ob: 0, speed: 1.8 },
+    nominated: -1,
+    cue: breakCue,
+  });
+  assert.ok(breakRes !== null, 'soft break shot must be accepted');
+  assert.equal(breakRes.calls[0]?.k, 'foul');
+  assert.equal(match.state.shotNo, 1);
+  assert.equal(match.state.inHand, true);
+
+  const seat = match.state.turn;
+  const cmd = chooseAiShot(match.state, 'pro', makeRng(77));
+  assert.ok(cmd.cue !== null, 'AI must supply cue placement when inHand');
+  assert.ok(
+    cmd.cue[0] <= t.lineX,
+    `AI cue placement must be behind head string (x <= ${t.lineX}), got x=${cmd.cue[0]} (inHandZone=${match.state.inHandZone})`,
+  );
+  assert.equal(match.state.inHandZone, 'kitchen');
+
+  const res = match.shoot(seat, cmd);
+  assert.ok(res !== null, 'Match.shoot must accept AI kitchen placement after chinese8 break foul');
+  assert.equal(res.calls.some((c) => c.k === 'foul'), false, 'AI shot from kitchen after break foul should be legal');
 });
 
 test('createDrillState supports endgame across chinese8 and chase variants with non-overlapping balls', () => {

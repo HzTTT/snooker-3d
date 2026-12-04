@@ -790,6 +790,230 @@ function sculptHandAnatomy(subdiv, json) {
   return { maxDispMm: maxDisp * 1000 };
 }
 
+function buildPoseCorrectiveTargets(subdiv, json, baseNorm) {
+  const { weldCount, weldPos, weldSkin, rawToWeld } = subdiv;
+  const skinJoints = json.skins[0].joints;
+  const jointNameToIdx = new Map();
+  const jointPos = new Map();
+  const jointQuat = new Map();
+  const jointInvQuat = new Map();
+
+  for (let i = 0; i < skinJoints.length; i++) {
+    const node = json.nodes[skinJoints[i]];
+    jointNameToIdx.set(node.name, i);
+    const p = new THREE.Vector3(...(node.translation ?? [0, 0, 0]));
+    const q = new THREE.Quaternion(...(node.rotation ?? [0, 0, 0, 1])).normalize();
+    jointPos.set(node.name, p);
+    jointQuat.set(node.name, q);
+    jointInvQuat.set(node.name, q.clone().invert());
+  }
+
+  const wristPos = jointPos.get('wrist');
+  const invWristQ = jointInvQuat.get('wrist');
+  const toHandQ = WRIST_TO_HAND_QUAT.clone().multiply(invWristQ);
+  const fromHandQ = toHandQ.clone().invert();
+
+  const fingerSets = FINGER_SPECS.map((spec) => ({
+    ...spec,
+    allSet: new Set([
+      jointNameToIdx.get(spec.proximal),
+      jointNameToIdx.get(spec.intermediate),
+      jointNameToIdx.get(spec.distal),
+      jointNameToIdx.get(spec.tip),
+    ]),
+    distalSet: new Set([
+      jointNameToIdx.get(spec.distal),
+      jointNameToIdx.get(spec.tip),
+    ]),
+  }));
+
+  const thumbBaseSet = new Set([
+    jointNameToIdx.get(THUMB_SPEC.metacarpal),
+    jointNameToIdx.get(THUMB_SPEC.proximal),
+    jointNameToIdx.get('index-finger-metacarpal'),
+  ]);
+  const thumbDistalSet = new Set([
+    jointNameToIdx.get(THUMB_SPEC.distal),
+    jointNameToIdx.get(THUMB_SPEC.tip),
+  ]);
+  const hypothenarSet = new Set([
+    jointNameToIdx.get('wrist'),
+    jointNameToIdx.get('pinky-finger-metacarpal'),
+    jointNameToIdx.get('ring-finger-metacarpal'),
+  ]);
+
+  const pipWeld = new Float32Array(weldCount * 3);
+  const thumbWeld = new Float32Array(weldCount * 3);
+  const padWeld = new Float32Array(weldCount * 3);
+
+  const p = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  const hp = new THREE.Vector3();
+  const hn = new THREE.Vector3();
+  const lp = new THREE.Vector3();
+  const ln = new THREE.Vector3();
+  const dPip = new THREE.Vector3();
+  const dThumb = new THREE.Vector3();
+  const dPad = new THREE.Vector3();
+  const localDisp = new THREE.Vector3();
+
+  for (let w = 0; w < weldCount; w++) {
+    p.set(weldPos[w * 3], weldPos[w * 3 + 1], weldPos[w * 3 + 2]);
+    n.set(baseNorm[w * 3], baseNorm[w * 3 + 1], baseNorm[w * 3 + 2]);
+    hp.copy(p).sub(wristPos).applyQuaternion(toHandQ);
+    hn.copy(n).applyQuaternion(toHandQ).normalize();
+
+    const wristMask = smoothstep(0.012, 0.026, hp.x);
+    if (wristMask <= 1e-4) continue;
+
+    const skin = weldSkin[w];
+    dPip.set(0, 0, 0);
+    dThumb.set(0, 0, 0);
+    dPad.set(0, 0, 0);
+
+    for (const f of fingerSets) {
+      const fW = smoothstep(0.42, 0.84, weightSumForSet(skin, f.allSet));
+      if (fW > 0.01) {
+        const qInter = jointQuat.get(f.intermediate);
+        const invInter = jointInvQuat.get(f.intermediate);
+        lp.copy(p).sub(jointPos.get(f.intermediate)).applyQuaternion(invInter);
+        ln.copy(n).applyQuaternion(invInter).normalize();
+        const pipG = Math.exp(-Math.pow(lp.z / 0.0068, 2));
+        if (pipG > 0.02) {
+          const dorsal = smoothstep(0.15, 0.72, ln.y);
+          const volar = smoothstep(0.22, 0.78, -ln.y);
+          const lat = smoothstep(0.25, 0.82, Math.abs(ln.x));
+          const yDelta = (0.00058 * dorsal + 0.00042 * volar) * pipG * fW;
+          const xDelta = Math.sign(lp.x) * 0.00022 * lat * pipG * fW;
+          localDisp.set(xDelta, yDelta, 0).applyQuaternion(qInter);
+          dPip.add(localDisp);
+        }
+
+        const qDist = jointQuat.get(f.distal);
+        const invDist = jointInvQuat.get(f.distal);
+        lp.copy(p).sub(jointPos.get(f.distal)).applyQuaternion(invDist);
+        ln.copy(n).applyQuaternion(invDist).normalize();
+        const dipG = Math.exp(-Math.pow(lp.z / 0.0054, 2));
+        if (dipG > 0.02) {
+          const dorsal = smoothstep(0.18, 0.74, ln.y);
+          const volar = smoothstep(0.24, 0.78, -ln.y);
+          localDisp.set(0, (0.00032 * dorsal + 0.00024 * volar) * dipG * fW, 0).applyQuaternion(qDist);
+          dPip.add(localDisp);
+        }
+
+        const distW = smoothstep(0.35, 0.80, weightSumForSet(skin, f.distalSet));
+        if (distW > 0.01 && lp.z < -0.004) {
+          const uTip = clamp(-lp.z / f.tipLen, 0, 1);
+          const volar = smoothstep(0.18, 0.74, -ln.y);
+          const lat = smoothstep(0.25, 0.85, Math.abs(ln.x));
+          if (uTip > 0.30 && uTip < 0.96) {
+            const padEnv = Math.pow(Math.sin(((uTip - 0.30) / 0.66) * Math.PI), 1.2) * distW;
+            localDisp
+              .set(Math.sign(lp.x) * 0.00026 * lat * padEnv, 0.00048 * volar * padEnv, 0)
+              .applyQuaternion(qDist);
+            dPad.add(localDisp);
+          }
+        }
+      }
+    }
+
+    const thBaseW = smoothstep(0.30, 0.78, weightSumForSet(skin, thumbBaseSet));
+    if (thBaseW > 0.01) {
+      const qMeta = jointQuat.get(THUMB_SPEC.metacarpal);
+      const invMeta = jointInvQuat.get(THUMB_SPEC.metacarpal);
+      lp.copy(p).sub(jointPos.get(THUMB_SPEC.metacarpal)).applyQuaternion(invMeta);
+      ln.copy(n).applyQuaternion(invMeta).normalize();
+      const thenarG = Math.exp(-Math.pow((lp.z + 0.018) / 0.018, 2) - Math.pow(lp.x / 0.018, 2));
+      const volar = smoothstep(0.10, 0.72, -ln.y);
+      if (thenarG > 0.02 && volar > 0.01) {
+        localDisp.set(0, -0.00082 * thenarG * volar * thBaseW, 0).applyQuaternion(qMeta);
+        dThumb.add(localDisp);
+      }
+
+      const webZone =
+        smoothstep(0.028, 0.052, hp.x)
+        * (1 - smoothstep(0.080, 0.102, hp.x))
+        * smoothstep(0.006, 0.024, hp.z);
+      const dorsalWeb = smoothstep(0.18, 0.75, hn.y);
+      if (webZone > 0.02 && dorsalWeb > 0.01) {
+        localDisp.set(0, 0.00068 * webZone * dorsalWeb * thBaseW, 0.00022 * webZone * thBaseW).applyQuaternion(fromHandQ);
+        dThumb.add(localDisp);
+      }
+    }
+
+    const tDistW = smoothstep(0.35, 0.80, weightSumForSet(skin, thumbDistalSet));
+    if (tDistW > 0.01) {
+      const qTD = jointQuat.get(THUMB_SPEC.distal);
+      const invTD = jointInvQuat.get(THUMB_SPEC.distal);
+      lp.copy(p).sub(jointPos.get(THUMB_SPEC.distal)).applyQuaternion(invTD);
+      ln.copy(n).applyQuaternion(invTD).normalize();
+      if (lp.z < -0.004) {
+        const uTip = clamp(-lp.z / THUMB_SPEC.tipLen, 0, 1);
+        const volar = smoothstep(0.18, 0.74, -ln.y);
+        const lat = smoothstep(0.25, 0.85, Math.abs(ln.x));
+        if (uTip > 0.28 && uTip < 0.96) {
+          const padEnv = Math.pow(Math.sin(((uTip - 0.28) / 0.68) * Math.PI), 1.2) * tDistW;
+          localDisp
+            .set(Math.sign(lp.x) * 0.00024 * lat * padEnv, 0.00044 * volar * padEnv, 0)
+            .applyQuaternion(qTD);
+          dPad.add(localDisp);
+        }
+      }
+    }
+
+    const hypoW = smoothstep(0.35, 0.80, weightSumForSet(skin, hypothenarSet));
+    if (hypoW > 0.01) {
+      const hypoZone =
+        smoothstep(0.014, 0.032, hp.x)
+        * (1 - smoothstep(0.068, 0.090, hp.x))
+        * smoothstep(-0.004, -0.022, hp.z);
+      const bottomMask = smoothstep(0.25, 0.78, -hn.y);
+      if (hypoZone > 0.02 && bottomMask > 0.01) {
+        localDisp.set(0, 0.00055 * hypoZone * bottomMask * hypoW, -0.00022 * hypoZone * bottomMask * hypoW).applyQuaternion(fromHandQ);
+        dPad.add(localDisp);
+      }
+    }
+
+    const cap = (v) => {
+      v.multiplyScalar(wristMask);
+      const l = v.length();
+      if (l > 0.0012) v.multiplyScalar(0.0012 / l);
+    };
+    cap(dPip);
+    cap(dThumb);
+    cap(dPad);
+
+    pipWeld[w * 3] = dPip.x;
+    pipWeld[w * 3 + 1] = dPip.y;
+    pipWeld[w * 3 + 2] = dPip.z;
+
+    thumbWeld[w * 3] = dThumb.x;
+    thumbWeld[w * 3 + 1] = dThumb.y;
+    thumbWeld[w * 3 + 2] = dThumb.z;
+
+    padWeld[w * 3] = dPad.x;
+    padWeld[w * 3 + 1] = dPad.y;
+    padWeld[w * 3 + 2] = dPad.z;
+  }
+
+  const expand = (weldArr) => {
+    const out = new Float32Array(rawToWeld.length * 3);
+    for (let i = 0; i < rawToWeld.length; i++) {
+      const w = rawToWeld[i];
+      out[i * 3] = weldArr[w * 3];
+      out[i * 3 + 1] = weldArr[w * 3 + 1];
+      out[i * 3 + 2] = weldArr[w * 3 + 2];
+    }
+    return out;
+  };
+
+  return [
+    { name: 'pip_flex_corrective', positions: expand(pipWeld) },
+    { name: 'thumb_oppose_corrective', positions: expand(thumbWeld) },
+    { name: 'pad_contact_corrective', positions: expand(padWeld) },
+  ];
+}
+
 function pad4(buf, padByte) {
   const rem = buf.length % 4;
   if (rem === 0) return buf;
@@ -797,8 +1021,21 @@ function pad4(buf, padByte) {
   return Buffer.concat([buf, pad]);
 }
 
+function computeVec3MinMax(arr) {
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < arr.length; i += 3) {
+    for (let c = 0; c < 3; c++) {
+      const val = arr[i + c];
+      if (val < min[c]) min[c] = val;
+      if (val > max[c]) max[c] = val;
+    }
+  }
+  return { min, max };
+}
+
 function buildGLB(srcJson, srcBin, outArrays) {
-  const { positions, normals, uvs, joints, weights, indices } = outArrays;
+  const { positions, normals, uvs, joints, weights, indices, morphTargets = [] } = outArrays;
   const vCount = positions.length / 3;
 
   // Preserve original inverseBindMatrices bytes verbatim.
@@ -837,24 +1074,8 @@ function buildGLB(srcJson, srcBin, outArrays) {
   const bvIndices = appendView(indices, 34963);
   const bvIbm = appendView(ibmBytes, undefined);
 
-  const posMin = [Infinity, Infinity, Infinity];
-  const posMax = [-Infinity, -Infinity, -Infinity];
-  for (let i = 0; i < vCount; i++) {
-    for (let c = 0; c < 3; c++) {
-      const val = positions[i * 3 + c];
-      if (val < posMin[c]) posMin[c] = val;
-      if (val > posMax[c]) posMax[c] = val;
-    }
-  }
-
-  const outJson = structuredClone(srcJson);
-  outJson.asset = {
-    version: '2.0',
-    generator: 'tools/sculpt-hand.mjs (Loop subdivision + anatomical micro-sculpt)',
-  };
-  outJson.buffers = [{ byteLength: offset }];
-  outJson.bufferViews = bufferViews;
-  outJson.accessors = [
+  const { min: posMin, max: posMax } = computeVec3MinMax(positions);
+  const accessors = [
     { bufferView: bvPos, componentType: 5126, count: vCount, type: 'VEC3', min: posMin, max: posMax },
     { bufferView: bvNorm, componentType: 5126, count: vCount, type: 'VEC3' },
     { bufferView: bvUv, componentType: 5126, count: vCount, type: 'VEC2' },
@@ -864,6 +1085,26 @@ function buildGLB(srcJson, srcBin, outArrays) {
     { bufferView: bvIbm, componentType: 5126, count: ibmAcc.count, type: 'MAT4' },
   ];
 
+  const primTargets = [];
+  const targetNames = [];
+  for (const mt of morphTargets) {
+    const bvMt = appendView(mt.positions, 34962);
+    const { min, max } = computeVec3MinMax(mt.positions);
+    const accIdx = accessors.length;
+    accessors.push({ bufferView: bvMt, componentType: 5126, count: vCount, type: 'VEC3', min, max });
+    primTargets.push({ POSITION: accIdx });
+    targetNames.push(mt.name);
+  }
+
+  const outJson = structuredClone(srcJson);
+  outJson.asset = {
+    version: '2.0',
+    generator: 'tools/sculpt-hand.mjs (Loop subdivision + anatomical micro-sculpt + PSD morph targets)',
+  };
+  outJson.buffers = [{ byteLength: offset }];
+  outJson.bufferViews = bufferViews;
+  outJson.accessors = accessors;
+
   outJson.meshes[0].primitives[0].attributes = {
     POSITION: 0,
     NORMAL: 1,
@@ -872,6 +1113,11 @@ function buildGLB(srcJson, srcBin, outArrays) {
     WEIGHTS_0: 4,
   };
   outJson.meshes[0].primitives[0].indices = 5;
+  if (primTargets.length > 0) {
+    outJson.meshes[0].primitives[0].targets = primTargets;
+    outJson.meshes[0].weights = primTargets.map(() => 0);
+    outJson.meshes[0].extras = { ...(outJson.meshes[0].extras ?? {}), targetNames };
+  }
   outJson.skins[0].inverseBindMatrices = 6;
 
   const jsonBuf = pad4(Buffer.from(JSON.stringify(outJson), 'utf8'), 0x20);
@@ -1003,6 +1249,15 @@ function main() {
     }
   }
 
+  const morphTargets = buildPoseCorrectiveTargets(subdiv, json, finalWeldNorm);
+  for (const mt of morphTargets) {
+    for (let i = 0; i < mt.positions.length; i++) {
+      if (!Number.isFinite(mt.positions[i])) {
+        throw new Error(`Non-finite morph delta in ${mt.name} at ${i}`);
+      }
+    }
+  }
+
   const outArrays = {
     positions: outPositions,
     normals: outNormals,
@@ -1010,6 +1265,7 @@ function main() {
     joints: outJoints,
     weights: outWeights,
     indices: subdiv.indices,
+    morphTargets,
   };
 
   const stats = validateOutput(outArrays, subdiv);
@@ -1021,6 +1277,7 @@ function main() {
   console.log(
     `Sculpted hand GLB written: ${path.relative(REPO_ROOT, outPath)} `
       + `(${stats.tCount} tris, ${stats.vCount} verts / ${stats.weldedVerts} welded, `
+      + `${morphTargets.length} PSD morph targets, `
       + `${(glbBuf.length / 1024).toFixed(1)} KB, maxSculpt=${sculptStats.maxDispMm.toFixed(2)}mm, `
       + `maxWeightErr=${stats.maxWeightErr.toExponential(2)})`,
   );

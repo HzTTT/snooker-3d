@@ -4,89 +4,359 @@ import { BALL_R } from '../../shared/constants.ts';
 import { CUE_BUTT_R, CUE_LENGTH, CUE_TIP_R } from '../../shared/cue.ts';
 import { getCueStyle } from '../../shared/progression.ts';
 import type { CueStyleId } from '../../shared/progression.ts';
+import { acquireCueSurfaceMaps } from './cueMaps.ts';
 import type { MaterialTier } from './engine.ts';
-import { cueTexture } from './textures.ts';
+import { applyCueShaderPatch } from './materials.ts';
+
+export type CueLightingContext = 'room' | 'studio';
 
 const TIP_LEN = 0.007;
 const FERRULE_LEN = 0.012;
+const TIP_CROWN_S = 0.0026;
+const SHAFT_START = TIP_LEN + FERRULE_LEN;
+const SHAFT_SPAN = CUE_LENGTH - SHAFT_START;
+const RADIAL_SEGMENTS = 40;
 const UP = new THREE.Vector3(0, 1, 0);
 
+const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
 const radiusAt = (s: number): number => CUE_TIP_R + (CUE_BUTT_R - CUE_TIP_R) * (s / CUE_LENGTH);
+const sFromVNorm = (vNorm: number): number => SHAFT_START + vNorm * SHAFT_SPAN;
+
+function finalizeLatheTangents(geo: THREE.BufferGeometry): void {
+  geo.computeTangents();
+  const tan = geo.attributes.tangent;
+  const nrm = geo.attributes.normal;
+  const uv = geo.attributes.uv;
+  if (!tan || !nrm || !uv) return;
+
+  for (let i = 0; i < tan.count; i++) {
+    const tx = tan.getX(i);
+    const ty = tan.getY(i);
+    const tz = tan.getZ(i);
+    const tw = tan.getW(i);
+    if (
+      Number.isFinite(tx)
+      && Number.isFinite(ty)
+      && Number.isFinite(tz)
+      && Number.isFinite(tw)
+      && Math.hypot(tx, ty, tz) > 0.5
+    ) {
+      continue;
+    }
+    const phi = uv.getX(i) * Math.PI * 2;
+    const nx = nrm.getX(i);
+    const ny = nrm.getY(i);
+    const nz = nrm.getZ(i);
+    let fx = Math.cos(phi);
+    let fy = 0;
+    let fz = -Math.sin(phi);
+    const dot = fx * nx + fy * ny + fz * nz;
+    fx -= dot * nx;
+    fy -= dot * ny;
+    fz -= dot * nz;
+    const len = Math.hypot(fx, fy, fz);
+    if (len > 1e-6) {
+      tan.setXYZW(i, fx / len, fy / len, fz / len, 1);
+    } else {
+      tan.setXYZW(i, 1, 0, 0, 1);
+    }
+  }
+  tan.needsUpdate = true;
+}
+
+export interface CueGeometrySet {
+  readonly shaftGeo: THREE.BufferGeometry;
+  readonly ferruleGeo: THREE.BufferGeometry;
+  readonly tipGeo: THREE.BufferGeometry;
+  readonly domeGeo: THREE.BufferGeometry;
+}
+
+export function buildCueGeometries(radialScale = 1): CueGeometrySet {
+  const rAt = (s: number): number => radiusAt(s) * radialScale;
+  const rAtV = (vNorm: number, mult = 1): number => rAt(sFromVNorm(vNorm)) * mult;
+
+  const wood: THREE.Vector2[] = [
+    new THREE.Vector2(0, -CUE_LENGTH),
+    new THREE.Vector2(0.58 * rAt(CUE_LENGTH - 0.0005), -CUE_LENGTH + 0.0005),
+    new THREE.Vector2(0.86 * rAt(CUE_LENGTH - 0.0028), -CUE_LENGTH + 0.0028),
+    new THREE.Vector2(rAtV(0.992, 0.95), -sFromVNorm(0.992)),
+    new THREE.Vector2(rAtV(0.977, 0.955), -sFromVNorm(0.977)),
+    new THREE.Vector2(rAtV(0.9745, 0.935), -sFromVNorm(0.9745)),
+    new THREE.Vector2(rAtV(0.9725, 1.0), -sFromVNorm(0.9725)),
+  ];
+
+  const buttSamples = 16;
+  for (let i = 1; i <= buttSamples; i++) {
+    const vNorm = 0.9725 + ((0.506 - 0.9725) * i) / buttSamples;
+    wood.push(new THREE.Vector2(rAtV(vNorm), -sFromVNorm(vNorm)));
+  }
+
+  wood.push(
+    new THREE.Vector2(rAtV(0.505, 0.992), -sFromVNorm(0.505)),
+    new THREE.Vector2(rAtV(0.502, 1.016), -sFromVNorm(0.502)),
+    new THREE.Vector2(rAtV(0.495, 1.016), -sFromVNorm(0.495)),
+    new THREE.Vector2(rAtV(0.490, 1.016), -sFromVNorm(0.490)),
+    new THREE.Vector2(rAtV(0.487, 0.992), -sFromVNorm(0.487)),
+    new THREE.Vector2(rAtV(0.485, 1.0), -sFromVNorm(0.485)),
+  );
+
+  const shaftSamples = 16;
+  for (let i = 1; i <= shaftSamples; i++) {
+    const vNorm = 0.485 + ((0.004 - 0.485) * i) / shaftSamples;
+    wood.push(new THREE.Vector2(rAtV(vNorm), -sFromVNorm(vNorm)));
+  }
+
+  wood.push(new THREE.Vector2(0.985 * rAt(SHAFT_START), -SHAFT_START));
+
+  const shaftGeo = new THREE.LatheGeometry(wood, RADIAL_SEGMENTS);
+  const shaftPos = shaftGeo.attributes.position;
+  const shaftUv = shaftGeo.attributes.uv;
+  for (let i = 0; i < shaftPos.count; i++) {
+    const s = -shaftPos.getY(i);
+    shaftUv.setY(i, 1 - clamp01((s - SHAFT_START) / SHAFT_SPAN));
+  }
+  shaftUv.needsUpdate = true;
+  finalizeLatheTangents(shaftGeo);
+
+  const ferrulePts: THREE.Vector2[] = [
+    new THREE.Vector2(0.985 * rAt(SHAFT_START), -SHAFT_START),
+    new THREE.Vector2(1.004 * rAt(SHAFT_START - 0.0005), -(SHAFT_START - 0.0005)),
+    new THREE.Vector2(1.004 * rAt(SHAFT_START - 0.0035), -(SHAFT_START - 0.0035)),
+    new THREE.Vector2(1.004 * rAt(TIP_LEN + 0.0035), -(TIP_LEN + 0.0035)),
+    new THREE.Vector2(1.004 * rAt(TIP_LEN + 0.0006), -(TIP_LEN + 0.0006)),
+    new THREE.Vector2(0.985 * rAt(TIP_LEN), -TIP_LEN),
+  ];
+  const ferruleGeo = new THREE.LatheGeometry(ferrulePts, RADIAL_SEGMENTS);
+  const ferrulePos = ferruleGeo.attributes.position;
+  const ferruleUv = ferruleGeo.attributes.uv;
+  for (let i = 0; i < ferrulePos.count; i++) {
+    const s = -ferrulePos.getY(i);
+    ferruleUv.setY(i, clamp01((SHAFT_START - s) / FERRULE_LEN));
+  }
+  ferruleUv.needsUpdate = true;
+  finalizeLatheTangents(ferruleGeo);
+
+  const tipShoulderS = TIP_LEN - 0.0004;
+  const tipShoulderR = 1.005 * rAt(tipShoulderS);
+  const tipRimR = CUE_TIP_R * radialScale;
+  const tipPts: THREE.Vector2[] = [
+    new THREE.Vector2(0.985 * rAt(TIP_LEN), -TIP_LEN),
+    new THREE.Vector2(tipShoulderR, -tipShoulderS),
+    new THREE.Vector2(0.5 * (tipShoulderR + tipRimR), -0.5 * (tipShoulderS + TIP_CROWN_S)),
+    new THREE.Vector2(tipRimR, -TIP_CROWN_S),
+  ];
+  const tipGeo = new THREE.LatheGeometry(tipPts, RADIAL_SEGMENTS);
+  const tipPos = tipGeo.attributes.position;
+  const tipUv = tipGeo.attributes.uv;
+  const tipSpan = TIP_LEN - TIP_CROWN_S;
+  for (let i = 0; i < tipPos.count; i++) {
+    const s = -tipPos.getY(i);
+    tipUv.setY(i, clamp01((TIP_LEN - s) / tipSpan));
+  }
+  tipUv.needsUpdate = true;
+  finalizeLatheTangents(tipGeo);
+
+  const domePts: THREE.Vector2[] = [];
+  const domeSteps = 5;
+  for (let i = 0; i <= domeSteps; i++) {
+    const theta = (i / domeSteps) * (Math.PI * 0.5);
+    const r = i === domeSteps ? 0 : tipRimR * Math.cos(theta);
+    const y = i === domeSteps ? 0 : -TIP_CROWN_S * (1 - Math.sin(theta));
+    domePts.push(new THREE.Vector2(r, y));
+  }
+  const domeGeo = new THREE.LatheGeometry(domePts, RADIAL_SEGMENTS);
+  const domePos = domeGeo.attributes.position;
+  const domeUv = domeGeo.attributes.uv;
+  for (let i = 0; i < domePos.count; i++) {
+    const s = -domePos.getY(i);
+    domeUv.setY(i, clamp01((TIP_CROWN_S - s) / TIP_CROWN_S));
+  }
+  domeUv.needsUpdate = true;
+  finalizeLatheTangents(domeGeo);
+
+  return { shaftGeo, ferruleGeo, tipGeo, domeGeo };
+}
 
 interface CueMaterialSet {
   readonly shaft: THREE.Material;
   readonly ferrule: THREE.Material;
   readonly tip: THREE.Material;
   readonly chalk: THREE.Material;
-  readonly texture: THREE.Texture;
 }
 
 function createCueMaterials(
   tier: MaterialTier,
   textureScale: 0.5 | 1,
   styleId: CueStyleId,
+  lightingContext: CueLightingContext,
 ): CueMaterialSet {
   const visual = getCueStyle(styleId).visual;
-  const texture = cueTexture(textureScale, styleId);
+  const maps = acquireCueSurfaceMaps(styleId, textureScale, tier === 'physical');
   const isCarbon = visual.pattern === 'carbon';
   const metallicFerrule = visual.ferruleMetalness > 0.4;
+  const isStudio = lightingContext === 'studio';
+  const attenuateRoomIbl = !isStudio;
 
   if (tier === 'fast') {
     return {
       shaft: new THREE.MeshPhongMaterial({
-        map: texture,
+        map: maps.shaftAlbedo,
+        normalMap: maps.shaftNormal,
+        normalScale: new THREE.Vector2(0.6, 0.6),
         specular: isCarbon ? 0x3a404a : 0x5a4636,
         shininess: isCarbon ? 34 : 70,
       }),
       ferrule: new THREE.MeshPhongMaterial({
-        color: visual.ferruleColor,
+        map: maps.ferruleAlbedo,
+        normalMap: maps.ferruleNormal,
+        normalScale: new THREE.Vector2(0.45, 0.45),
         specular: metallicFerrule ? 0xffebb4 : 0xd8d4ca,
         shininess: Math.round(40 + (1 - visual.ferruleRoughness) * 90),
       }),
-      tip: new THREE.MeshLambertMaterial({ color: 0x8a6a48 }),
-      chalk: new THREE.MeshLambertMaterial({ color: visual.chalkColor }),
-      texture,
+      tip: new THREE.MeshLambertMaterial({ map: maps.tipAlbedo }),
+      chalk: new THREE.MeshLambertMaterial({ map: maps.chalkDomeAlbedo }),
     };
   }
 
   if (tier === 'standard') {
     return {
-      shaft: new THREE.MeshStandardMaterial({
-        map: texture,
-        roughness: isCarbon ? 0.56 : 0.3,
-        metalness: isCarbon ? 0.14 : 0,
-        envMapIntensity: isCarbon ? 0.38 : 0.58,
-      }),
-      ferrule: new THREE.MeshStandardMaterial({
-        color: visual.ferruleColor,
-        metalness: visual.ferruleMetalness,
-        roughness: visual.ferruleRoughness,
-        envMapIntensity: metallicFerrule ? 0.6 : 0.34,
-      }),
-      tip: new THREE.MeshStandardMaterial({ color: 0x8a6a48, roughness: 0.9 }),
-      chalk: new THREE.MeshStandardMaterial({ color: visual.chalkColor, roughness: 1 }),
-      texture,
+      shaft: applyCueShaderPatch(
+        new THREE.MeshStandardMaterial({
+          map: maps.shaftAlbedo,
+          aoMap: maps.shaftOrm,
+          aoMapIntensity: 0.9,
+          roughnessMap: maps.shaftOrm,
+          roughness: 1.0,
+          metalnessMap: maps.shaftOrm,
+          metalness: 1.0,
+          normalMap: maps.shaftNormal,
+          normalScale: new THREE.Vector2(0.85, 0.85),
+          envMapIntensity: isStudio ? 1.15 : 0.88,
+        }),
+        { attenuateRoomIbl },
+      ),
+      ferrule: applyCueShaderPatch(
+        new THREE.MeshStandardMaterial({
+          map: maps.ferruleAlbedo,
+          aoMap: maps.ferruleOrm,
+          aoMapIntensity: 0.85,
+          roughnessMap: maps.ferruleOrm,
+          roughness: 1.0,
+          metalnessMap: maps.ferruleOrm,
+          metalness: 1.0,
+          normalMap: maps.ferruleNormal,
+          normalScale: new THREE.Vector2(0.55, 0.55),
+          envMapIntensity: isStudio ? 1.2 : 0.86,
+        }),
+        { attenuateRoomIbl },
+      ),
+      tip: applyCueShaderPatch(
+        new THREE.MeshStandardMaterial({
+          map: maps.tipAlbedo,
+          aoMap: maps.tipOrm,
+          roughnessMap: maps.tipOrm,
+          roughness: 1.0,
+          metalness: 0,
+          normalMap: maps.tipNormal,
+          normalScale: new THREE.Vector2(0.8, 0.8),
+          envMapIntensity: isStudio ? 0.55 : 0.4,
+        }),
+        { attenuateRoomIbl },
+      ),
+      chalk: applyCueShaderPatch(
+        new THREE.MeshStandardMaterial({
+          map: maps.chalkDomeAlbedo,
+          aoMap: maps.chalkDomeOrm,
+          roughnessMap: maps.chalkDomeOrm,
+          roughness: 1.0,
+          metalness: 0,
+          normalMap: maps.chalkDomeNormal,
+          normalScale: new THREE.Vector2(0.85, 0.85),
+          envMapIntensity: isStudio ? 0.45 : 0.3,
+        }),
+        { attenuateRoomIbl },
+      ),
     };
   }
 
+  const ferrule = new THREE.MeshPhysicalMaterial({
+    map: maps.ferruleAlbedo,
+    aoMap: maps.ferruleOrm,
+    aoMapIntensity: 0.85,
+    roughnessMap: maps.ferruleOrm,
+    roughness: 1.0,
+    metalnessMap: maps.ferruleOrm,
+    metalness: 1.0,
+    normalMap: maps.ferruleNormal,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+    envMapIntensity: isStudio ? 1.25 : 0.9,
+  });
+  if (metallicFerrule) {
+    ferrule.anisotropy = 0.72;
+    ferrule.anisotropyRotation = 0;
+  } else {
+    ferrule.clearcoat = 0.42;
+    ferrule.clearcoatRoughness = 0.16;
+    ferrule.sheen = visual.ferruleSheen;
+    ferrule.sheenColor = new THREE.Color(0xfff3d8);
+    ferrule.sheenRoughness = 0.45;
+  }
+
   return {
-    shaft: new THREE.MeshPhysicalMaterial({
-      map: texture,
-      roughness: isCarbon ? 0.54 : 0.35,
-      metalness: isCarbon ? 0.16 : 0,
-      clearcoat: isCarbon ? 0.18 : 0.85,
-      clearcoatRoughness: isCarbon ? 0.52 : 0.2,
-      envMapIntensity: isCarbon ? 0.4 : 0.58,
-    }),
-    ferrule: new THREE.MeshStandardMaterial({
-      color: visual.ferruleColor,
-      metalness: visual.ferruleMetalness,
-      roughness: visual.ferruleRoughness,
-      envMapIntensity: metallicFerrule ? 0.6 : 0.34,
-    }),
-    tip: new THREE.MeshStandardMaterial({ color: 0x8a6a48, roughness: 0.9 }),
-    chalk: new THREE.MeshStandardMaterial({ color: visual.chalkColor, roughness: 1 }),
-    texture,
+    shaft: applyCueShaderPatch(
+      new THREE.MeshPhysicalMaterial({
+        map: maps.shaftAlbedo,
+        aoMap: maps.shaftOrm,
+        aoMapIntensity: 0.9,
+        roughnessMap: maps.shaftOrm,
+        roughness: 1.0,
+        metalnessMap: maps.shaftOrm,
+        metalness: 1.0,
+        normalMap: maps.shaftNormal,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        clearcoat: 1.0,
+        clearcoatMap: maps.shaftClearcoat,
+        clearcoatRoughness: 1.0,
+        clearcoatRoughnessMap: maps.shaftClearcoat,
+        clearcoatNormalMap: maps.shaftClearcoatNormal,
+        clearcoatNormalScale: new THREE.Vector2(0.55, 0.55),
+        anisotropy: 1.0,
+        anisotropyMap: maps.shaftAnisotropy,
+        envMapIntensity: isStudio ? 1.2 : 0.92,
+      }),
+      {
+        attenuateRoomIbl,
+        fiberSheen: visual.shaftFinish.fiberSheen,
+        fiberSheenColor: visual.shaftFinish.fiberSheenColor,
+      },
+    ),
+    ferrule: applyCueShaderPatch(ferrule, { attenuateRoomIbl }),
+    tip: applyCueShaderPatch(
+      new THREE.MeshStandardMaterial({
+        map: maps.tipAlbedo,
+        aoMap: maps.tipOrm,
+        roughnessMap: maps.tipOrm,
+        roughness: 1.0,
+        metalness: 0,
+        normalMap: maps.tipNormal,
+        normalScale: new THREE.Vector2(0.8, 0.8),
+        envMapIntensity: isStudio ? 0.55 : 0.4,
+      }),
+      { attenuateRoomIbl },
+    ),
+    chalk: applyCueShaderPatch(
+      new THREE.MeshStandardMaterial({
+        map: maps.chalkDomeAlbedo,
+        aoMap: maps.chalkDomeOrm,
+        roughnessMap: maps.chalkDomeOrm,
+        roughness: 1.0,
+        metalness: 0,
+        normalMap: maps.chalkDomeNormal,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        envMapIntensity: isStudio ? 0.45 : 0.3,
+      }),
+      { attenuateRoomIbl },
+    ),
   };
 }
 
@@ -95,7 +365,6 @@ function disposeCueMaterials(set: CueMaterialSet): void {
   set.ferrule.dispose();
   set.tip.dispose();
   set.chalk.dispose();
-  set.texture.dispose();
 }
 
 export interface CuePose {
@@ -129,13 +398,14 @@ export class CueView {
   private readonly blendedTip = new THREE.Vector3();
   private readonly blendedDir = new THREE.Vector3();
   private readonly rollQuat = new THREE.Quaternion();
-  private readonly bareTipColor = new THREE.Color(0x7e5f40);
-  private readonly fullChalkColor = new THREE.Color();
+  private readonly bareTipTint = new THREE.Color(0x9c8670);
+  private readonly fullChalkTint = new THREE.Color(0xffffff);
   private readonly shaftMesh: THREE.Mesh;
   private readonly ferruleMesh: THREE.Mesh;
   private readonly tipMesh: THREE.Mesh;
   private readonly domeMesh: THREE.Mesh;
   private readonly geometries: readonly THREE.BufferGeometry[];
+  private readonly lightingContext: CueLightingContext;
   private tier: MaterialTier;
   private textureScale: 0.5 | 1;
   private styleId: CueStyleId;
@@ -147,40 +417,16 @@ export class CueView {
     tier: MaterialTier = 'physical',
     textureScale: 0.5 | 1 = 1,
     styleId: CueStyleId = 'classic',
+    lightingContext: CueLightingContext = 'room',
+    radialScale = 1,
   ) {
     this.tier = tier;
     this.textureScale = textureScale;
     this.styleId = styleId;
-    this.ownedMaterials = createCueMaterials(tier, textureScale, styleId);
+    this.lightingContext = lightingContext;
+    this.ownedMaterials = createCueMaterials(tier, textureScale, styleId, lightingContext);
 
-    const wood: THREE.Vector2[] = [];
-    const start = TIP_LEN + FERRULE_LEN;
-    const n = 48;
-    // LatheGeometry assigns v=0 to the first point and CanvasTexture flipY maps canvas y=0 to v=1, so butt comes first.
-    wood.push(new THREE.Vector2(0, -CUE_LENGTH), new THREE.Vector2(CUE_BUTT_R * 0.8, -CUE_LENGTH));
-    for (let i = n; i >= 0; i--) {
-      const s = start + ((CUE_LENGTH - 0.004 - start) * i) / n;
-      wood.push(new THREE.Vector2(radiusAt(s), -s));
-    }
-    const shaftGeo = new THREE.LatheGeometry(wood, 24);
-    const ferruleGeo = new THREE.CylinderGeometry(
-      radiusAt(TIP_LEN),
-      radiusAt(start),
-      FERRULE_LEN,
-      24,
-      1,
-      true,
-    ).translate(0, -TIP_LEN - FERRULE_LEN / 2, 0);
-    const tipGeo = new THREE.LatheGeometry([
-      new THREE.Vector2(radiusAt(TIP_LEN), -TIP_LEN),
-      new THREE.Vector2(CUE_TIP_R, -0.0026),
-    ], 24);
-    const domeGeo = new THREE.LatheGeometry([
-      new THREE.Vector2(CUE_TIP_R, -0.0026),
-      new THREE.Vector2(CUE_TIP_R * 0.86, -0.0011),
-      new THREE.Vector2(CUE_TIP_R * 0.5, -0.0003),
-      new THREE.Vector2(0, 0),
-    ], 24);
+    const { shaftGeo, ferruleGeo, tipGeo, domeGeo } = buildCueGeometries(radialScale);
     this.geometries = [shaftGeo, ferruleGeo, tipGeo, domeGeo];
 
     this.shaftMesh = new THREE.Mesh(shaftGeo, this.ownedMaterials.shaft);
@@ -223,13 +469,19 @@ export class CueView {
     this.rebuildMaterials();
   }
 
+  refreshMaterials(): void {
+    this.rebuildMaterials();
+  }
+
   getEnvMaterials(): THREE.MeshStandardMaterial[] {
     const out: THREE.MeshStandardMaterial[] = [];
-    if (this.ownedMaterials.shaft instanceof THREE.MeshStandardMaterial) {
-      out.push(this.ownedMaterials.shaft);
-    }
-    if (this.ownedMaterials.ferrule instanceof THREE.MeshStandardMaterial) {
-      out.push(this.ownedMaterials.ferrule);
+    for (const m of [
+      this.ownedMaterials.shaft,
+      this.ownedMaterials.ferrule,
+      this.ownedMaterials.tip,
+      this.ownedMaterials.chalk,
+    ]) {
+      if (m instanceof THREE.MeshStandardMaterial) out.push(m);
     }
     return out;
   }
@@ -332,19 +584,18 @@ export class CueView {
 
   private applyChalkAppearance(): void {
     const mat = this.ownedMaterials.chalk;
-    this.fullChalkColor.setHex(getCueStyle(this.styleId).visual.chalkColor);
     const t = Math.pow(this.chalkLevel, 0.75);
     if (mat instanceof THREE.MeshStandardMaterial || mat instanceof THREE.MeshLambertMaterial) {
-      mat.color.copy(this.bareTipColor).lerp(this.fullChalkColor, t);
+      mat.color.copy(this.bareTipTint).lerp(this.fullChalkTint, t);
     }
     if (mat instanceof THREE.MeshStandardMaterial) {
-      mat.roughness = 0.82 + 0.18 * t;
+      mat.roughness = 0.8 + 0.2 * t;
     }
   }
 
   private rebuildMaterials(): void {
     const prev = this.ownedMaterials;
-    const next = createCueMaterials(this.tier, this.textureScale, this.styleId);
+    const next = createCueMaterials(this.tier, this.textureScale, this.styleId, this.lightingContext);
     this.ownedMaterials = next;
     this.shaftMesh.material = next.shaft;
     this.ferruleMesh.material = next.ferrule;

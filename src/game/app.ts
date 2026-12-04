@@ -217,6 +217,7 @@ export class SnookerApp {
   private restPreference: RestPreference = 'auto';
   private strokeRestPreference: RestPreference = 'auto';
   private currentBridgePosture: BridgePosture = 'open';
+  private currentBridgeRailSide: -1 | 0 | 1 = 0;
   private currentUsingRest = false;
   private hashMismatches = 0;
 
@@ -271,9 +272,13 @@ export class SnookerApp {
     this.uiRoot.classList.toggle('low-fx', !this.engine.quality.backdropBlur);
     this.cameraRig = new CameraRig(this.stage);
     this.applyViewportProfile(false);
-    this.engine.setContextListener((lost) =>
-      this.hud.showToast(lost ? '图形上下文中断，正在恢复...' : '画面已恢复', 2600),
-    );
+    this.engine.setContextListener((lost) => {
+      if (!lost) {
+        this.stage.invalidateCuePreviews();
+        this.syncHud();
+      }
+      this.hud.showToast(lost ? '图形上下文中断，正在恢复...' : '画面已恢复', 2600);
+    });
 
     this.sound.setVolume(this.settings.volume);
     this.sound.setAmbience(this.settings.ambience);
@@ -311,6 +316,7 @@ export class SnookerApp {
         onSelectHandGesture: (id) => this.selectHandGesture(id),
         onSelectBridgeAccessory: (id) => this.selectBridgeAccessory(id),
         onCycleCueStyle: () => this.cycleCueStyle(),
+        onOpenArmory: () => this.syncHud(),
         onFetchLeaderboard: (scope: LeaderboardScope) => this.account.fetchLeaderboard(scope),
         onStartAi: (name, bestOf, diff, variant, playerCount) =>
           this.startLocal('ai', name, bestOf, diff, 'standard', variant, playerCount),
@@ -629,6 +635,7 @@ export class SnookerApp {
     this.restPreference = 'auto';
     this.strokeRestPreference = 'auto';
     this.currentBridgePosture = 'open';
+    this.currentBridgeRailSide = 0;
     this.currentUsingRest = false;
     this.simAccum = 0;
     this.rivalPose = null;
@@ -1020,6 +1027,7 @@ export class SnookerApp {
     this.aim.el = Math.max(0.04, this.aim.minEl + 0.008);
     this.restPreference = 'auto';
     this.currentBridgePosture = 'open';
+    this.currentBridgeRailSide = 0;
     this.currentUsingRest = false;
     this.phase = { kind: 'aim', stance: 'down', drawing: false, pull: 0.02 };
     this.cameraRig.resetDownView();
@@ -1468,7 +1476,7 @@ export class SnookerApp {
   }
 
   private addressBridgeHand(placement: BridgePlacement, liftOffset: number, tension: number): void {
-    this.stage.bridgeHand.address(placement, liftOffset, tension);
+    this.stage.bridgeHand.address(placement, liftOffset, tension, this.currentSpec().table);
     const acc = this.stage.bridgeHand.getAccessory();
     const accCode = acc === 'none' ? 0 : acc === 'cigarette' ? 1 : acc === 'glove' ? 2 : acc === 'watch' ? 3 : 4;
     const postureCode = BRIDGE_POSTURE_CODE.get(placement.posture) ?? 0;
@@ -1570,8 +1578,14 @@ export class SnookerApp {
       on: preOn,
       spec,
       restPreference: seat === this.seat ? this.strokeRestPreference : 'auto',
+      previousPosture: {
+        posture: this.currentBridgePosture,
+        railSide: this.currentBridgeRailSide,
+        usingRest: this.currentUsingRest,
+      },
     });
     this.currentBridgePosture = this.strokeBridgePlacement.posture;
+    this.currentBridgeRailSide = this.strokeBridgePlacement.railSide;
     this.currentUsingRest = this.strokeBridgePlacement.usingRest;
     this.stage.setHandGesture(seat === this.seat ? this.settings.handGesture : 'classic-open');
     this.stage.bridgeHand.setAccessory(seat === this.seat ? this.settings.bridgeAccessory : 'none');
@@ -1710,7 +1724,14 @@ export class SnookerApp {
         const miss = calls.some((x) => x.k === 'miss');
         const free = calls.some((x) => x.k === 'freeBall');
         const warn = calls.some((x) => x.k === 'warn');
-        const inHand = calls.some((x) => x.k === 'inHand');
+        const inHandCall = calls.find((x): x is Extract<Call, { k: 'inHand' }> => x.k === 'inHand');
+        const inHandText = inHandCall
+          ? inHandCall.zone === 'kitchen'
+            ? '对手获开球线后自由球'
+            : inHandCall.zone === 'd'
+              ? '对手获 D 区自由球'
+              : '对手获全台自由球'
+          : '';
         const title =
           c.pts > 0
             ? miss
@@ -1720,7 +1741,7 @@ export class SnookerApp {
         const extra = [
           FOUL_TEXT_ZH[c.reason],
           free ? '自由球' : '',
-          inHand ? '对手获得手中自由球' : '',
+          inHandText,
           warn ? '警告：连续两次空杆' : '',
         ]
           .filter(Boolean)
@@ -1864,6 +1885,7 @@ export class SnookerApp {
       recentUsers: this.account.getRecentUsers(),
       accountOnline: this.account.isOnlineMode(),
       lastMatchSummary: this.lastMatchSummary,
+      cuePreviews: this.hud.isArmoryOpen() ? this.stage.ensureCuePreviews() : this.stage.getCuePreviews(),
     });
     this.syncChalkHud();
   }
@@ -2768,9 +2790,15 @@ export class SnookerApp {
           on: layout?.on,
           spec: this.currentSpec().table,
           restPreference: this.restPreference,
+          previousPosture: {
+            posture: this.currentBridgePosture,
+            railSide: this.currentBridgeRailSide,
+            usingRest: this.currentUsingRest,
+          },
         });
         const tension = this.phase.drawing ? THREE.MathUtils.clamp((this.phase.pull - 0.02) / 0.34, 0, 1) : 0;
         this.addressBridgeHand(bridgePlacement, 0, tension);
+        this.currentBridgeRailSide = bridgePlacement.railSide;
         if (
           bridgePlacement.posture !== this.currentBridgePosture ||
           bridgePlacement.usingRest !== this.currentUsingRest

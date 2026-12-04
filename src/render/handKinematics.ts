@@ -169,12 +169,6 @@ export function buildHandRestRigFromBones(
 
 export const DEFAULT_LEFT_HAND_REST_RIG: HandRestRig = buildHandRestRigFromTransforms(DEFAULT_REST_TRANSFORMS);
 
-/**
- * Pure det=+1 basis mapping WebXR wrist axes into `handRoot`:
- *   +X_wrist (radial / thumb side) -> +Z_handRoot (player's right)
- *   +Y_wrist (dorsal / back of hand) -> +Y_handRoot (up off baize)
- *   +Z_wrist (proximal / toward arm) -> -X_handRoot (back toward player)
- */
 const WRIST_BASE_QUAT = new THREE.Quaternion().setFromRotationMatrix(
   new THREE.Matrix4().makeBasis(
     new THREE.Vector3(0, 0, 1),
@@ -191,29 +185,148 @@ export const NON_THUMB_FINGERS: readonly NonThumbFingerId[] = ['index', 'middle'
 
 export type HandPostureKey =
   | 'open'
+  | 'closed-loop'
   | 'rail-over'
   | 'rail-frozen'
   | 'rail-side-left'
   | 'rail-side-right'
   | 'elevated';
 
-export interface JointDelta {
-  readonly flex: number;
-  readonly splay: number;
-  readonly roll: number;
+export type LocalSurfaceHeightFn = (localX: number, localZ: number) => number;
+
+export interface FingerAnatomicalDOF {
+  archFlex: number;
+  mcpFlex: number;
+  mcpSplay: number;
+  pipFlex: number;
+  dipOffset: number;
 }
 
-export interface FingerPoseRecipe {
-  readonly metacarpal: JointDelta;
-  readonly proximal: JointDelta;
-  readonly intermediate: JointDelta;
-  readonly distal: JointDelta;
+export interface ThumbAnatomicalDOF {
+  cmcFlex: number;
+  cmcAbd: number;
+  cmcPronTrim: number;
+  mcpFlex: number;
+  mcpAbd: number;
+  ipFlex: number;
 }
 
-export interface ThumbPoseRecipe {
-  readonly metacarpal: JointDelta;
-  readonly proximal: JointDelta;
-  readonly distal: JointDelta;
+export interface AnatomicalHandDOF {
+  wristPos: [number, number, number];
+  wristPitch: number;
+  wristYaw: number;
+  wristRoll: number;
+  thumb: ThumbAnatomicalDOF;
+  fingers: Record<NonThumbFingerId, FingerAnatomicalDOF>;
+}
+
+export const PIP_DIP_COUPLING = 0.62;
+
+export const HAND_ROM_LIMITS = {
+  wristPitch: [-0.72, 0.44] as const,
+  wristYaw: [-0.62, 0.36] as const,
+  wristRoll: [-0.56, 0.78] as const,
+  finger: {
+    archFlex: {
+      index: [0, 0] as const,
+      middle: [0, 0] as const,
+      ring: [-0.26, 0] as const,
+      pinky: [-0.46, 0] as const,
+    },
+    mcpFlex: [-1.48, 0.255] as const,
+    mcpSplay: [-0.34, 0.34] as const,
+    pipFlex: [-1.62, 0] as const,
+    dipFlex: [-1.26, 0.12] as const,
+    dipOffset: [-0.16, 0.18] as const,
+  },
+  thumb: {
+    cmcFlex: [-1.05, 0.72] as const,
+    cmcAbd: [-0.42, 1.12] as const,
+    cmcPronTrim: [-0.34, 0.42] as const,
+    mcpFlex: [-1.02, 0.25] as const,
+    mcpAbd: [-0.15, 0.15] as const,
+    ipFlex: [-1.26, 0.32] as const,
+  },
+} as const;
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function effectiveMcpSplay(mcpFlex: number, mcpSplay: number): number {
+  const flexRatio = clamp(-mcpFlex / 1.48, 0, 1);
+  const camMax = HAND_ROM_LIMITS.finger.mcpSplay[1] * (1 - 0.36 * flexRatio);
+  return clamp(mcpSplay, -camMax, camMax);
+}
+
+function coupledDipFlex(pipFlex: number, dipOffset: number): number {
+  const clampedOff = clamp(dipOffset, HAND_ROM_LIMITS.finger.dipOffset[0], HAND_ROM_LIMITS.finger.dipOffset[1]);
+  return clamp(
+    pipFlex * PIP_DIP_COUPLING + clampedOff,
+    HAND_ROM_LIMITS.finger.dipFlex[0],
+    HAND_ROM_LIMITS.finger.dipFlex[1],
+  );
+}
+
+function clampAnatomicalDOF(dof: AnatomicalHandDOF): void {
+  dof.wristPitch = clamp(dof.wristPitch, HAND_ROM_LIMITS.wristPitch[0], HAND_ROM_LIMITS.wristPitch[1]);
+  dof.wristYaw = clamp(dof.wristYaw, HAND_ROM_LIMITS.wristYaw[0], HAND_ROM_LIMITS.wristYaw[1]);
+  dof.wristRoll = clamp(dof.wristRoll, HAND_ROM_LIMITS.wristRoll[0], HAND_ROM_LIMITS.wristRoll[1]);
+
+  const th = dof.thumb;
+  th.cmcFlex = clamp(th.cmcFlex, HAND_ROM_LIMITS.thumb.cmcFlex[0], HAND_ROM_LIMITS.thumb.cmcFlex[1]);
+  th.cmcAbd = clamp(th.cmcAbd, HAND_ROM_LIMITS.thumb.cmcAbd[0], HAND_ROM_LIMITS.thumb.cmcAbd[1]);
+  th.cmcPronTrim = clamp(th.cmcPronTrim, HAND_ROM_LIMITS.thumb.cmcPronTrim[0], HAND_ROM_LIMITS.thumb.cmcPronTrim[1]);
+  th.mcpFlex = clamp(th.mcpFlex, HAND_ROM_LIMITS.thumb.mcpFlex[0], HAND_ROM_LIMITS.thumb.mcpFlex[1]);
+  th.mcpAbd = clamp(th.mcpAbd, HAND_ROM_LIMITS.thumb.mcpAbd[0], HAND_ROM_LIMITS.thumb.mcpAbd[1]);
+  th.ipFlex = clamp(th.ipFlex, HAND_ROM_LIMITS.thumb.ipFlex[0], HAND_ROM_LIMITS.thumb.ipFlex[1]);
+
+  for (const id of NON_THUMB_FINGERS) {
+    const f = dof.fingers[id];
+    const [aLo, aHi] = HAND_ROM_LIMITS.finger.archFlex[id];
+    f.archFlex = clamp(f.archFlex, aLo, aHi);
+    f.mcpFlex = clamp(f.mcpFlex, HAND_ROM_LIMITS.finger.mcpFlex[0], HAND_ROM_LIMITS.finger.mcpFlex[1]);
+    f.mcpSplay = effectiveMcpSplay(f.mcpFlex, f.mcpSplay);
+    f.pipFlex = clamp(f.pipFlex, HAND_ROM_LIMITS.finger.pipFlex[0], HAND_ROM_LIMITS.finger.pipFlex[1]);
+    f.dipOffset = clamp(f.dipOffset, HAND_ROM_LIMITS.finger.dipOffset[0], HAND_ROM_LIMITS.finger.dipOffset[1]);
+  }
+}
+
+function cloneDOF(src: AnatomicalHandDOF): AnatomicalHandDOF {
+  return {
+    wristPos: [src.wristPos[0], src.wristPos[1], src.wristPos[2]],
+    wristPitch: src.wristPitch,
+    wristYaw: src.wristYaw,
+    wristRoll: src.wristRoll,
+    thumb: { ...src.thumb },
+    fingers: {
+      index: { ...src.fingers.index },
+      middle: { ...src.fingers.middle },
+      ring: { ...src.fingers.ring },
+      pinky: { ...src.fingers.pinky },
+    },
+  };
+}
+
+function makeFinger(
+  mcpFlex: number,
+  mcpSplay: number,
+  pipFlex: number,
+  dipOffset = 0,
+  archFlex = 0,
+): FingerAnatomicalDOF {
+  return { archFlex, mcpFlex, mcpSplay, pipFlex, dipOffset };
+}
+
+interface CanonicalPosturePrior {
+  readonly base: AnatomicalHandDOF;
+  readonly archGainY: number;
+  readonly archSynergy: number;
+  readonly spreadSynergy: number;
+  readonly loopIndexOverCue: boolean;
+  readonly groundPalmHeel: boolean;
+  readonly allowedTapPatterns: readonly TapPatternId[];
+  readonly tapAmplitudeScale: number;
 }
 
 export type TapPatternId =
@@ -223,282 +336,249 @@ export type TapPatternId =
   | 'outer-finger-tap'
   | 'thumb-settle';
 
-export interface PosturePoseRecipe {
-  readonly wristOffsetLow: readonly [number, number, number];
-  readonly wristOffsetHigh: readonly [number, number, number];
-  readonly wristOrientLow: JointDelta;
-  readonly wristOrientHigh: JointDelta;
-  readonly archWristGain: number;
-  readonly thumb: ThumbPoseRecipe;
-  readonly thumbHigh: ThumbPoseRecipe;
-  readonly fingers: Readonly<Record<NonThumbFingerId, FingerPoseRecipe>>;
-  readonly indexLoopsOverCue: boolean;
-  readonly allowedTapPatterns: readonly TapPatternId[];
-  readonly tapAmplitudeScale: number;
-}
-
-const ZERO_DELTA: JointDelta = { flex: 0, splay: 0, roll: 0 };
-
-function delta(flex: number, splay = 0, roll = 0): JointDelta {
-  return { flex, splay, roll };
-}
-
-const OPEN_FINGERS: Readonly<Record<NonThumbFingerId, FingerPoseRecipe>> = {
-  index: {
-    metacarpal: delta(0.06, 0.02, 0.0),
-    proximal: delta(0.43, 0.08, -0.02),
-    intermediate: delta(-1.24, 0.0, 0.0),
-    distal: delta(-0.28, 0.0, 0.0),
-  },
-  middle: {
-    metacarpal: delta(0.05, 0.06, 0.0),
-    proximal: delta(0.46, 0.24, 0.0),
-    intermediate: delta(-1.28, 0.0, 0.0),
-    distal: delta(-0.28, 0.0, 0.0),
-  },
-  ring: {
-    metacarpal: delta(0.03, 0.10, -0.02),
-    proximal: delta(0.30, 0.38, 0.02),
-    intermediate: delta(-1.10, 0.0, 0.0),
-    distal: delta(-0.28, 0.0, 0.0),
-  },
-  pinky: {
-    metacarpal: delta(0.0, 0.14, -0.04),
-    proximal: delta(0.20, 0.50, 0.04),
-    intermediate: delta(-0.96, 0.0, 0.0),
-    distal: delta(-0.26, 0.0, 0.0),
-  },
-};
-
-const RAIL_OVER_FINGERS: Readonly<Record<NonThumbFingerId, FingerPoseRecipe>> = {
-  index: {
-    metacarpal: delta(0.05, 0.02, 0.0),
-    proximal: delta(0.28, 0.08, -0.02),
-    intermediate: delta(-1.02, 0.0, 0.0),
-    distal: delta(-0.28, 0.0, 0.0),
-  },
-  middle: {
-    metacarpal: delta(0.04, 0.06, 0.0),
-    proximal: delta(0.30, 0.24, 0.0),
-    intermediate: delta(-1.06, 0.0, 0.0),
-    distal: delta(-0.28, 0.0, 0.0),
-  },
-  ring: {
-    metacarpal: delta(0.02, 0.10, -0.02),
-    proximal: delta(0.22, 0.36, 0.02),
-    intermediate: delta(-0.96, 0.0, 0.0),
-    distal: delta(-0.24, 0.0, 0.0),
-  },
-  pinky: {
-    metacarpal: delta(0.0, 0.14, -0.04),
-    proximal: delta(0.14, 0.46, 0.04),
-    intermediate: delta(-0.82, 0.0, 0.0),
-    distal: delta(-0.22, 0.0, 0.0),
-  },
-};
-
-const RAIL_FROZEN_FINGERS: Readonly<Record<NonThumbFingerId, FingerPoseRecipe>> = {
-  index: {
-    metacarpal: delta(0.18, -0.06, -0.14),
-    proximal: delta(0.32, -0.82, -0.36),
-    intermediate: delta(-1.14, -0.16, -0.06),
-    distal: delta(-0.74, -0.06, 0.0),
-  },
-  middle: {
-    metacarpal: delta(0.05, 0.08, 0.0),
-    proximal: delta(0.32, 0.28, 0.02),
-    intermediate: delta(-1.12, 0.0, 0.0),
-    distal: delta(-0.30, 0.0, 0.0),
-  },
-  ring: {
-    metacarpal: delta(0.03, 0.12, -0.02),
-    proximal: delta(0.24, 0.40, 0.04),
-    intermediate: delta(-1.04, 0.0, 0.0),
-    distal: delta(-0.28, 0.0, 0.0),
-  },
-  pinky: {
-    metacarpal: delta(0.0, 0.16, -0.04),
-    proximal: delta(0.18, 0.52, 0.05),
-    intermediate: delta(-0.92, 0.0, 0.0),
-    distal: delta(-0.24, 0.0, 0.0),
-  },
-};
-
-const ELEVATED_FINGERS: Readonly<Record<NonThumbFingerId, FingerPoseRecipe>> = {
-  index: {
-    metacarpal: delta(0.0, 0.02, 0.0),
-    proximal: delta(-0.18, 0.10, -0.02),
-    intermediate: delta(-0.76, 0.0, 0.0),
-    distal: delta(-0.26, 0.0, 0.0),
-  },
-  middle: {
-    metacarpal: delta(-0.02, 0.06, 0.0),
-    proximal: delta(-0.20, 0.22, 0.0),
-    intermediate: delta(-0.78, 0.0, 0.0),
-    distal: delta(-0.26, 0.0, 0.0),
-  },
-  ring: {
-    metacarpal: delta(-0.04, 0.10, -0.02),
-    proximal: delta(-0.24, 0.34, 0.02),
-    intermediate: delta(-0.72, 0.0, 0.0),
-    distal: delta(-0.24, 0.0, 0.0),
-  },
-  pinky: {
-    metacarpal: delta(-0.06, 0.14, -0.04),
-    proximal: delta(-0.28, 0.44, 0.04),
-    intermediate: delta(-0.62, 0.0, 0.0),
-    distal: delta(-0.20, 0.0, 0.0),
-  },
-};
-
-const OPEN_THUMB_LOW: ThumbPoseRecipe = {
-  metacarpal: delta(0.20, -0.08, -0.28),
-  proximal: delta(-0.14, 0.26, 0.28),
-  distal: delta(-0.62, 0.62, 0.0),
-};
-
-const OPEN_THUMB_HIGH: ThumbPoseRecipe = {
-  metacarpal: delta(0.32, 0.72, -0.22),
-  proximal: delta(-0.18, -0.10, 0.28),
-  distal: delta(-0.60, 0.52, 0.0),
-};
-
-export const POSTURE_RECIPES: Readonly<Record<HandPostureKey, PosturePoseRecipe>> = {
+const CANONICAL_POSTURES: Readonly<Record<HandPostureKey, CanonicalPosturePrior>> = {
   open: {
-    wristOffsetLow: [-0.075, 0.026, -0.072],
-    wristOffsetHigh: [-0.066, 0.078, -0.067],
-    wristOrientLow: delta(0.11, -0.20, 0.08),
-    wristOrientHigh: delta(-0.08, -0.18, 0.06),
-    archWristGain: 0.86,
-    thumb: OPEN_THUMB_LOW,
-    thumbHigh: OPEN_THUMB_HIGH,
-    fingers: OPEN_FINGERS,
-    indexLoopsOverCue: false,
+    base: {
+      wristPos: [-0.100, 0.029, -0.060],
+      wristPitch: 0.15,
+      wristYaw: -0.24,
+      wristRoll: 0.18,
+      thumb: {
+        cmcFlex: -0.08,
+        cmcAbd: 0.34,
+        cmcPronTrim: -0.10,
+        mcpFlex: -0.14,
+        mcpAbd: 0.04,
+        ipFlex: 0.10,
+      },
+      fingers: {
+        index: makeFinger(-0.14, -0.04, -0.44, 0.05, 0),
+        middle: makeFinger(-0.10, 0.05, -0.48, 0.05, 0),
+        ring: makeFinger(-0.08, 0.12, -0.44, 0.04, -0.06),
+        pinky: makeFinger(-0.06, 0.18, -0.36, 0.04, -0.12),
+      },
+    },
+    archGainY: 0.86,
+    archSynergy: 1.0,
+    spreadSynergy: 0.0,
+    loopIndexOverCue: false,
+    groundPalmHeel: true,
     allowedTapPatterns: ['index-double-tap', 'three-finger-ripple', 'middle-ring-flick', 'outer-finger-tap'],
     tapAmplitudeScale: 1.0,
   },
-  'rail-over': {
-    wristOffsetLow: [-0.075, 0.025, -0.072],
-    wristOffsetHigh: [-0.068, 0.054, -0.068],
-    wristOrientLow: delta(0.10, -0.20, 0.08),
-    wristOrientHigh: delta(0.0, -0.18, 0.06),
-    archWristGain: 0.84,
-    thumb: OPEN_THUMB_LOW,
-    thumbHigh: {
-      metacarpal: delta(0.26, 0.34, -0.25),
-      proximal: delta(-0.16, 0.08, 0.28),
-      distal: delta(-0.60, 0.56, 0.0),
+  'closed-loop': {
+    base: {
+      wristPos: [-0.104, 0.030, -0.062],
+      wristPitch: 0.24,
+      wristYaw: -0.22,
+      wristRoll: 0.28,
+      thumb: {
+        cmcFlex: -0.32,
+        cmcAbd: 0.20,
+        cmcPronTrim: -0.16,
+        mcpFlex: -0.16,
+        mcpAbd: 0.04,
+        ipFlex: -0.14,
+      },
+      fingers: {
+        index: makeFinger(-0.12, -0.24, -1.40, -0.06, 0),
+        middle: makeFinger(-0.14, 0.08, -0.52, 0.05, 0),
+        ring: makeFinger(-0.10, 0.15, -0.46, 0.05, -0.08),
+        pinky: makeFinger(-0.06, 0.20, -0.38, 0.04, -0.14),
+      },
     },
-    fingers: RAIL_OVER_FINGERS,
-    indexLoopsOverCue: false,
-    allowedTapPatterns: ['index-double-tap', 'middle-ring-flick', 'three-finger-ripple', 'outer-finger-tap'],
-    tapAmplitudeScale: 0.88,
-  },
-  'rail-frozen': {
-    wristOffsetLow: [-0.075, 0.026, -0.072],
-    wristOffsetHigh: [-0.068, 0.054, -0.068],
-    wristOrientLow: delta(0.12, -0.21, 0.08),
-    wristOrientHigh: delta(0.02, -0.19, 0.06),
-    archWristGain: 0.84,
-    thumb: {
-      metacarpal: delta(0.22, -0.10, -0.28),
-      proximal: delta(-0.12, 0.26, 0.28),
-      distal: delta(-0.60, 0.58, 0.0),
-    },
-    thumbHigh: {
-      metacarpal: delta(0.28, 0.32, -0.25),
-      proximal: delta(-0.16, 0.08, 0.28),
-      distal: delta(-0.58, 0.54, 0.0),
-    },
-    fingers: RAIL_FROZEN_FINGERS,
-    indexLoopsOverCue: true,
+    archGainY: 0.80,
+    archSynergy: 0.72,
+    spreadSynergy: 0.15,
+    loopIndexOverCue: true,
+    groundPalmHeel: true,
     allowedTapPatterns: ['outer-finger-tap'],
     tapAmplitudeScale: 0.85,
   },
-  'rail-side-left': {
-    wristOffsetLow: [-0.078, 0.030, -0.072],
-    wristOffsetHigh: [-0.068, 0.076, -0.067],
-    wristOrientLow: delta(0.10, -0.20, 0.02),
-    wristOrientHigh: delta(-0.04, -0.18, 0.02),
-    archWristGain: 0.86,
-    thumb: {
-      metacarpal: delta(0.20, -0.22, -0.28),
-      proximal: delta(-0.14, 0.22, 0.28),
-      distal: delta(-0.60, 0.58, 0.0),
-    },
-    thumbHigh: OPEN_THUMB_HIGH,
-    fingers: {
-      index: {
-        metacarpal: delta(0.06, 0.02, 0.0),
-        proximal: delta(0.32, 0.08, -0.02),
-        intermediate: delta(-1.10, 0.0, 0.0),
-        distal: delta(-0.30, 0.0, 0.0),
+  'rail-over': {
+    base: {
+      wristPos: [-0.100, 0.029, -0.060],
+      wristPitch: 0.15,
+      wristYaw: -0.24,
+      wristRoll: 0.18,
+      thumb: {
+        cmcFlex: -0.08,
+        cmcAbd: 0.32,
+        cmcPronTrim: -0.10,
+        mcpFlex: -0.14,
+        mcpAbd: 0.04,
+        ipFlex: 0.10,
       },
-      middle: {
-        metacarpal: delta(0.04, 0.05, 0.0),
-        proximal: delta(0.28, 0.20, 0.0),
-        intermediate: delta(-1.04, 0.0, 0.0),
-        distal: delta(-0.28, 0.0, 0.0),
-      },
-      ring: {
-        metacarpal: delta(0.02, 0.08, 0.0),
-        proximal: delta(0.20, 0.30, 0.02),
-        intermediate: delta(-0.92, 0.0, 0.0),
-        distal: delta(-0.24, 0.0, 0.0),
-      },
-      pinky: {
-        metacarpal: delta(0.0, 0.10, -0.02),
-        proximal: delta(0.14, 0.38, 0.04),
-        intermediate: delta(-0.78, 0.0, 0.0),
-        distal: delta(-0.20, 0.0, 0.0),
+      fingers: {
+        index: makeFinger(-0.14, -0.04, -0.44, 0.05, 0),
+        middle: makeFinger(-0.10, 0.05, -0.48, 0.05, 0),
+        ring: makeFinger(-0.08, 0.12, -0.44, 0.04, -0.06),
+        pinky: makeFinger(-0.06, 0.18, -0.36, 0.04, -0.12),
       },
     },
-    indexLoopsOverCue: false,
+    archGainY: 0.80,
+    archSynergy: 0.70,
+    spreadSynergy: 0.0,
+    loopIndexOverCue: false,
+    groundPalmHeel: true,
     allowedTapPatterns: ['index-double-tap', 'middle-ring-flick', 'three-finger-ripple', 'outer-finger-tap'],
-    tapAmplitudeScale: 0.88,
+    tapAmplitudeScale: 0.86,
+  },
+  'rail-frozen': {
+    base: {
+      wristPos: [-0.104, 0.029, -0.062],
+      wristPitch: 0.23,
+      wristYaw: -0.22,
+      wristRoll: 0.28,
+      thumb: {
+        cmcFlex: -0.32,
+        cmcAbd: 0.18,
+        cmcPronTrim: -0.16,
+        mcpFlex: -0.16,
+        mcpAbd: 0.04,
+        ipFlex: -0.14,
+      },
+      fingers: {
+        index: makeFinger(-0.12, -0.24, -1.40, -0.06, 0),
+        middle: makeFinger(-0.14, 0.08, -0.50, 0.05, 0),
+        ring: makeFinger(-0.10, 0.15, -0.44, 0.05, -0.08),
+        pinky: makeFinger(-0.06, 0.20, -0.36, 0.04, -0.14),
+      },
+    },
+    archGainY: 0.78,
+    archSynergy: 0.64,
+    spreadSynergy: 0.12,
+    loopIndexOverCue: true,
+    groundPalmHeel: true,
+    allowedTapPatterns: ['outer-finger-tap'],
+    tapAmplitudeScale: 0.82,
+  },
+  'rail-side-left': {
+    base: {
+      wristPos: [-0.102, 0.035, -0.068],
+      wristPitch: 0.08,
+      wristYaw: -0.22,
+      wristRoll: -0.10,
+      thumb: {
+        cmcFlex: 0.04,
+        cmcAbd: 0.42,
+        cmcPronTrim: -0.12,
+        mcpFlex: -0.14,
+        mcpAbd: 0.05,
+        ipFlex: 0.10,
+      },
+      fingers: {
+        index: makeFinger(-0.12, -0.06, -0.46, 0.05, 0),
+        middle: makeFinger(-0.04, 0.04, -0.42, 0.05, 0),
+        ring: makeFinger(-0.02, 0.10, -0.36, 0.05, -0.06),
+        pinky: makeFinger(-0.02, 0.16, -0.30, 0.04, -0.12),
+      },
+    },
+    archGainY: 0.86,
+    archSynergy: 0.90,
+    spreadSynergy: -0.12,
+    loopIndexOverCue: false,
+    groundPalmHeel: false,
+    allowedTapPatterns: ['index-double-tap', 'middle-ring-flick', 'three-finger-ripple', 'outer-finger-tap'],
+    tapAmplitudeScale: 0.85,
   },
   'rail-side-right': {
-    wristOffsetLow: [-0.078, 0.026, -0.072],
-    wristOffsetHigh: [-0.068, 0.076, -0.067],
-    wristOrientLow: delta(0.11, -0.20, 0.08),
-    wristOrientHigh: delta(-0.08, -0.18, 0.06),
-    archWristGain: 0.86,
-    thumb: {
-      metacarpal: delta(0.16, -0.04, -0.28),
-      proximal: delta(-0.16, 0.28, 0.28),
-      distal: delta(-0.58, 0.56, 0.0),
+    base: {
+      wristPos: [-0.100, 0.027, -0.060],
+      wristPitch: 0.14,
+      wristYaw: -0.24,
+      wristRoll: 0.18,
+      thumb: {
+        cmcFlex: -0.06,
+        cmcAbd: 0.40,
+        cmcPronTrim: -0.14,
+        mcpFlex: -0.16,
+        mcpAbd: 0.02,
+        ipFlex: 0.08,
+      },
+      fingers: {
+        index: makeFinger(-0.14, -0.04, -0.44, 0.05, 0),
+        middle: makeFinger(-0.10, 0.05, -0.48, 0.05, 0),
+        ring: makeFinger(-0.08, 0.12, -0.44, 0.04, -0.06),
+        pinky: makeFinger(-0.06, 0.18, -0.36, 0.04, -0.12),
+      },
     },
-    thumbHigh: {
-      metacarpal: delta(0.28, 0.70, -0.22),
-      proximal: delta(-0.20, -0.08, 0.28),
-      distal: delta(-0.58, 0.48, 0.0),
-    },
-    fingers: OPEN_FINGERS,
-    indexLoopsOverCue: false,
+    archGainY: 0.86,
+    archSynergy: 1.0,
+    spreadSynergy: 0.0,
+    loopIndexOverCue: false,
+    groundPalmHeel: true,
     allowedTapPatterns: ['index-double-tap', 'three-finger-ripple', 'middle-ring-flick', 'outer-finger-tap'],
-    tapAmplitudeScale: 0.94,
+    tapAmplitudeScale: 0.92,
   },
   elevated: {
-    wristOffsetLow: [-0.074, 0.048, -0.069],
-    wristOffsetHigh: [-0.066, 0.088, -0.067],
-    wristOrientLow: delta(0.0, -0.19, 0.08),
-    wristOrientHigh: delta(-0.10, -0.18, 0.06),
-    archWristGain: 0.88,
-    thumb: OPEN_THUMB_LOW,
-    thumbHigh: OPEN_THUMB_HIGH,
-    fingers: ELEVATED_FINGERS,
-    indexLoopsOverCue: false,
+    base: {
+      wristPos: [-0.096, 0.068, -0.058],
+      wristPitch: -0.14,
+      wristYaw: -0.22,
+      wristRoll: 0.24,
+      thumb: {
+        cmcFlex: 0.02,
+        cmcAbd: 0.62,
+        cmcPronTrim: -0.10,
+        mcpFlex: -0.14,
+        mcpAbd: 0.04,
+        ipFlex: 0.08,
+      },
+      fingers: {
+        index: makeFinger(-0.60, -0.04, -0.18, 0.04, 0),
+        middle: makeFinger(-0.62, 0.06, -0.16, 0.04, 0),
+        ring: makeFinger(-0.56, 0.14, -0.16, 0.04, -0.08),
+        pinky: makeFinger(-0.44, 0.22, -0.14, 0.03, -0.12),
+      },
+    },
+    archGainY: 0.96,
+    archSynergy: 1.0,
+    spreadSynergy: 0.24,
+    loopIndexOverCue: false,
+    groundPalmHeel: false,
     allowedTapPatterns: ['outer-finger-tap', 'thumb-settle'],
-    tapAmplitudeScale: 0.62,
+    tapAmplitudeScale: 0.55,
   },
 };
 
-const CLOSED_LOOP_INDEX: FingerPoseRecipe = {
-  metacarpal: delta(0.18, -0.06, -0.14),
-  proximal: delta(0.32, -0.82, -0.36),
-  intermediate: delta(-1.14, -0.16, -0.06),
-  distal: delta(-0.74, -0.06, 0.0),
-};
+function applyPosturalSynergies(
+  dof: AnatomicalHandDOF,
+  archElevation: number,
+  tripodSpread: number,
+  fingerCurl: number,
+  thumbOpposition: number,
+  isLoop: boolean,
+): void {
+  dof.wristPos[1] += archElevation * (isLoop ? 0.064 : 0.046);
+  dof.wristPos[0] += archElevation * 0.014;
+  dof.wristPitch -= archElevation * (isLoop ? 0.08 : 0.24);
+  dof.thumb.cmcAbd += archElevation * (isLoop ? 0.12 : 0.28);
+  dof.thumb.cmcFlex += archElevation * 0.06;
+
+  for (const id of NON_THUMB_FINGERS) {
+    const f = dof.fingers[id];
+    if (!(isLoop && id === 'index')) {
+      f.mcpFlex -= archElevation * 0.44;
+      f.pipFlex += archElevation * 0.24;
+    }
+    const spreadW = id === 'index' ? -0.04 : id === 'middle' ? 0.05 : id === 'ring' ? 0.09 : 0.12;
+    f.mcpSplay += tripodSpread * spreadW;
+    if (id === 'ring') f.archFlex -= tripodSpread * 0.05;
+    if (id === 'pinky') f.archFlex -= tripodSpread * 0.09;
+
+    if (!(isLoop && id === 'index')) {
+      f.mcpFlex -= fingerCurl * 0.18;
+      f.pipFlex -= fingerCurl * 0.34;
+    }
+  }
+
+  dof.thumb.cmcFlex -= thumbOpposition * 0.28;
+  dof.thumb.cmcAbd += thumbOpposition * 0.18;
+  dof.thumb.mcpFlex -= thumbOpposition * 0.14;
+  dof.thumb.ipFlex -= thumbOpposition * 0.20;
+  clampAnatomicalDOF(dof);
+}
 
 interface GestureTapCadence {
   readonly initialCooldown: number;
@@ -513,21 +593,14 @@ interface GesturePoseModifier {
   readonly loopIndexOnOpen: boolean;
   readonly wristLiftY: number;
   readonly wristPitchDelta: number;
-  readonly tripodSplay: Readonly<Record<'middle' | 'ring' | 'pinky', number>>;
-  readonly thumbTargetYOffset: number;
-  readonly thumbTargetZOffset: number;
+  readonly spreadSynergy: number;
+  readonly archLiftSynergy: number;
 }
 
 interface GestureProfile {
   readonly tap: GestureTapCadence;
   readonly pose: GesturePoseModifier;
 }
-
-const ZERO_TRIPOD_SPLAY: Readonly<Record<'middle' | 'ring' | 'pinky', number>> = {
-  middle: 0,
-  ring: 0,
-  pinky: 0,
-};
 
 const GESTURE_PROFILES: Readonly<Record<HandGestureId, GestureProfile>> = {
   'classic-open': {
@@ -536,16 +609,15 @@ const GESTURE_PROFILES: Readonly<Record<HandGestureId, GestureProfile>> = {
       unbraceCooldown: 0.85,
       cooldownMin: 1.6,
       cooldownSpan: 1.4,
-      amplitudeScale: 1,
-      maxAmplitude: 1.25,
+      amplitudeScale: 1.0,
+      maxAmplitude: 0.21,
     },
     pose: {
       loopIndexOnOpen: false,
       wristLiftY: 0,
       wristPitchDelta: 0,
-      tripodSplay: ZERO_TRIPOD_SPLAY,
-      thumbTargetYOffset: 0,
-      thumbTargetZOffset: 0,
+      spreadSynergy: 0,
+      archLiftSynergy: 0,
     },
   },
   'closed-loop': {
@@ -554,34 +626,32 @@ const GESTURE_PROFILES: Readonly<Record<HandGestureId, GestureProfile>> = {
       unbraceCooldown: 0.85,
       cooldownMin: 1.6,
       cooldownSpan: 1.4,
-      amplitudeScale: 0.95,
-      maxAmplitude: 1.25,
+      amplitudeScale: 0.94,
+      maxAmplitude: 0.20,
     },
     pose: {
       loopIndexOnOpen: true,
       wristLiftY: 0,
       wristPitchDelta: 0,
-      tripodSplay: { middle: 0.04, ring: 0.04, pinky: 0.04 },
-      thumbTargetYOffset: 0.0002,
-      thumbTargetZOffset: 0.0016,
+      spreadSynergy: 0.25,
+      archLiftSynergy: 0,
     },
   },
   'rhythm-tap': {
     tap: {
-      initialCooldown: 0.65,
-      unbraceCooldown: 0.65,
-      cooldownMin: 1,
-      cooldownSpan: 0.85,
-      amplitudeScale: 1.22,
-      maxAmplitude: 1.28,
+      initialCooldown: 0.58,
+      unbraceCooldown: 0.62,
+      cooldownMin: 1.0,
+      cooldownSpan: 0.82,
+      amplitudeScale: 1.18,
+      maxAmplitude: 0.23,
     },
     pose: {
       loopIndexOnOpen: false,
       wristLiftY: 0,
       wristPitchDelta: 0,
-      tripodSplay: ZERO_TRIPOD_SPLAY,
-      thumbTargetYOffset: 0,
-      thumbTargetZOffset: 0,
+      spreadSynergy: 0,
+      archLiftSynergy: 0,
     },
   },
   'master-arch': {
@@ -590,21 +660,28 @@ const GESTURE_PROFILES: Readonly<Record<HandGestureId, GestureProfile>> = {
       unbraceCooldown: 0.85,
       cooldownMin: 1.6,
       cooldownSpan: 1.4,
-      amplitudeScale: 0.92,
-      maxAmplitude: 1.25,
+      amplitudeScale: 0.90,
+      maxAmplitude: 0.19,
     },
     pose: {
       loopIndexOnOpen: false,
-      wristLiftY: 0.008,
-      wristPitchDelta: -0.055,
-      tripodSplay: { middle: 0.045, ring: 0.085, pinky: 0.115 },
-      thumbTargetYOffset: -0.0032,
-      thumbTargetZOffset: 0.0028,
+      wristLiftY: 0.0088,
+      wristPitchDelta: -0.06,
+      spreadSynergy: 0.68,
+      archLiftSynergy: 0.14,
     },
   },
 };
 
-export function resolveHandPostureKey(posture: BridgePosture, railSide: -1 | 0 | 1): HandPostureKey {
+export function resolveHandPostureKey(
+  posture: BridgePosture,
+  railSide: -1 | 0 | 1,
+  gesture: HandGestureId = 'classic-open',
+  accessory: BridgeAccessoryId = 'none',
+): HandPostureKey {
+  if (posture === 'open' && gesture === 'closed-loop' && accessory !== 'cigarette') {
+    return 'closed-loop';
+  }
   switch (posture) {
     case 'rail-over':
       return 'rail-over';
@@ -688,16 +765,59 @@ const TAP_DURATIONS: Readonly<Record<TapPatternId, number>> = {
 
 const SAFE_RESTRICTED_PATTERNS: readonly TapPatternId[] = ['outer-finger-tap'];
 
-function tapPulse(t: number, start: number, dur: number): number {
+const ENSLAVING_MATRIX: Readonly<Record<NonThumbFingerId, Readonly<Record<NonThumbFingerId, number>>>> = {
+  index: { index: 1.0, middle: 0.22, ring: 0.06, pinky: 0.02 },
+  middle: { index: 0.18, middle: 1.0, ring: 0.30, pinky: 0.09 },
+  ring: { index: 0.05, middle: 0.26, ring: 1.0, pinky: 0.36 },
+  pinky: { index: 0.02, middle: 0.08, ring: 0.30, pinky: 1.0 },
+};
+
+function tapImpulseEnvelope(t: number, start: number, dur: number): number {
   if (t <= start || t >= start + dur) return 0;
   const u = (t - start) / dur;
-  if (u < 0.38) {
-    const k = u / 0.38;
-    return Math.sin(k * Math.PI * 0.5);
+  if (u < 0.36) {
+    const k = u / 0.36;
+    return k * k * (3 - 2 * k);
   }
-  const k = (u - 0.38) / 0.62;
+  const k = (u - 0.36) / 0.64;
   const s = 1 - k;
-  return s * s * (3 - 2 * s);
+  return s * s * s;
+}
+
+interface SpringScalar {
+  pos: number;
+  vel: number;
+}
+
+function stepCriticalSpring(state: SpringScalar, target: number, halfLife: number, dt: number): void {
+  if (dt <= 0) return;
+  const y = (4 * 0.6931471805599453) / Math.max(1e-4, halfLife);
+  const j0 = state.pos - target;
+  const j1 = state.vel + j0 * y;
+  const eydt = Math.exp(-y * dt);
+  state.pos = eydt * (j0 + j1 * dt) + target;
+  state.vel = eydt * (state.vel - j1 * y * dt);
+  if (Math.abs(state.pos - target) < 1e-5 && Math.abs(state.vel) < 1e-4) {
+    state.pos = target;
+    state.vel = 0;
+  }
+}
+
+interface MutableFingerSpring {
+  mcp: SpringScalar;
+  pip: SpringScalar;
+  dip: SpringScalar;
+  splay: SpringScalar;
+}
+
+function createSpringMap(): Record<FingerId, MutableFingerSpring> {
+  const make = (): MutableFingerSpring => ({
+    mcp: { pos: 0, vel: 0 },
+    pip: { pos: 0, vel: 0 },
+    dip: { pos: 0, vel: 0 },
+    splay: { pos: 0, vel: 0 },
+  });
+  return { thumb: make(), index: make(), middle: make(), ring: make(), pinky: make() };
 }
 
 interface MutableFingerOffsets {
@@ -723,88 +843,60 @@ function evaluateTapPattern(
   intensity: number,
   out: Record<FingerId, MutableFingerOffsets>,
 ): void {
-  for (const id of FINGER_IDS) {
-    const f = out[id];
-    f.mcpFlex = 0;
-    f.pipFlex = 0;
-    f.dipFlex = 0;
-    f.splay = 0;
-  }
+  const rawDrive: Record<NonThumbFingerId, number> = { index: 0, middle: 0, ring: 0, pinky: 0 };
+  let thumbDrive = 0;
 
   switch (pattern) {
     case 'index-double-tap': {
-      const p1 = tapPulse(elapsed, 0.0, 0.38);
-      const p2 = tapPulse(elapsed, 0.42, 0.40) * 0.84;
-      const env = Math.max(p1, p2) * intensity;
-      out.index.mcpFlex = 0.42 * env;
-      out.index.pipFlex = 0.32 * env;
-      out.index.dipFlex = -0.06 * env;
-      out.index.splay = 0.03 * env;
-      out.middle.mcpFlex = 0.07 * env;
-      out.middle.pipFlex = 0.05 * env;
+      const p1 = tapImpulseEnvelope(elapsed, 0.0, 0.36);
+      const p2 = tapImpulseEnvelope(elapsed, 0.40, 0.38) * 0.84;
+      rawDrive.index = Math.max(p1, p2) * intensity;
       break;
     }
     case 'middle-ring-flick': {
-      const pm = tapPulse(elapsed, 0.0, 0.42) * intensity;
-      const pr = tapPulse(elapsed, 0.14, 0.44) * intensity;
-      const pp = tapPulse(elapsed, 0.26, 0.38) * intensity;
-      out.middle.mcpFlex = 0.42 * pm;
-      out.middle.pipFlex = 0.32 * pm;
-      out.middle.dipFlex = -0.06 * pm;
-      out.ring.mcpFlex = 0.39 * pr;
-      out.ring.pipFlex = 0.24 * pr;
-      out.ring.dipFlex = -0.06 * pr;
-      out.pinky.mcpFlex = 0.22 * pp;
-      out.pinky.pipFlex = 0.12 * pp;
+      rawDrive.middle = tapImpulseEnvelope(elapsed, 0.0, 0.40) * intensity;
+      rawDrive.ring = tapImpulseEnvelope(elapsed, 0.14, 0.42) * intensity * 0.88;
+      rawDrive.pinky = tapImpulseEnvelope(elapsed, 0.28, 0.36) * intensity * 0.52;
       break;
     }
     case 'three-finger-ripple': {
-      const pPinky = tapPulse(elapsed, 0.0, 0.42) * intensity;
-      const pRing = tapPulse(elapsed, 0.13, 0.44) * intensity;
-      const pMid = tapPulse(elapsed, 0.27, 0.44) * intensity;
-      const pIdx = tapPulse(elapsed, 0.42, 0.44) * intensity;
-      out.pinky.mcpFlex = 0.44 * pPinky;
-      out.pinky.pipFlex = 0.24 * pPinky;
-      out.pinky.dipFlex = -0.06 * pPinky;
-      out.ring.mcpFlex = 0.41 * pRing;
-      out.ring.pipFlex = 0.26 * pRing;
-      out.ring.dipFlex = -0.06 * pRing;
-      out.middle.mcpFlex = 0.40 * pMid;
-      out.middle.pipFlex = 0.30 * pMid;
-      out.middle.dipFlex = -0.06 * pMid;
-      out.index.mcpFlex = 0.40 * pIdx;
-      out.index.pipFlex = 0.30 * pIdx;
-      out.index.dipFlex = -0.06 * pIdx;
+      rawDrive.pinky = tapImpulseEnvelope(elapsed, 0.0, 0.40) * intensity;
+      rawDrive.ring = tapImpulseEnvelope(elapsed, 0.13, 0.42) * intensity * 0.94;
+      rawDrive.middle = tapImpulseEnvelope(elapsed, 0.27, 0.42) * intensity * 0.90;
+      rawDrive.index = tapImpulseEnvelope(elapsed, 0.41, 0.42) * intensity * 0.88;
       break;
     }
     case 'outer-finger-tap': {
-      const pRing1 = tapPulse(elapsed, 0.0, 0.36) * intensity;
-      const pPinky1 = tapPulse(elapsed, 0.10, 0.38) * intensity;
-      const pPinky2 = tapPulse(elapsed, 0.44, 0.34) * intensity * 0.80;
-      const pRing2 = tapPulse(elapsed, 0.40, 0.34) * intensity * 0.74;
-      const rEnv = Math.max(pRing1, pRing2);
-      const pEnv = Math.max(pPinky1, pPinky2);
-      out.ring.mcpFlex = 0.38 * rEnv;
-      out.ring.pipFlex = 0.24 * rEnv;
-      out.ring.dipFlex = -0.06 * rEnv;
-      out.pinky.mcpFlex = 0.44 * pEnv;
-      out.pinky.pipFlex = 0.24 * pEnv;
-      out.pinky.dipFlex = -0.07 * pEnv;
-      out.pinky.splay = 0.04 * pEnv;
+      const r1 = tapImpulseEnvelope(elapsed, 0.0, 0.34);
+      const p1 = tapImpulseEnvelope(elapsed, 0.10, 0.36);
+      const r2 = tapImpulseEnvelope(elapsed, 0.40, 0.32) * 0.74;
+      const p2 = tapImpulseEnvelope(elapsed, 0.44, 0.32) * 0.82;
+      rawDrive.ring = Math.max(r1, r2) * intensity * 0.92;
+      rawDrive.pinky = Math.max(p1, p2) * intensity;
       break;
     }
     case 'thumb-settle': {
-      const pt = tapPulse(elapsed, 0.0, 0.50) * intensity;
-      const pp = tapPulse(elapsed, 0.14, 0.44) * intensity;
-      out.thumb.mcpFlex = 0.05 * pt;
-      out.thumb.pipFlex = 0.04 * pt;
-      out.thumb.splay = 0.04 * pt;
-      out.ring.mcpFlex = 0.20 * pp;
-      out.ring.pipFlex = 0.08 * pp;
-      out.pinky.mcpFlex = 0.24 * pp;
-      out.pinky.pipFlex = 0.09 * pp;
+      thumbDrive = tapImpulseEnvelope(elapsed, 0.0, 0.48) * intensity;
+      rawDrive.pinky = tapImpulseEnvelope(elapsed, 0.14, 0.42) * intensity * 0.65;
       break;
     }
+  }
+
+  out.thumb.mcpFlex = 0.22 * thumbDrive;
+  out.thumb.pipFlex = 0.16 * thumbDrive;
+  out.thumb.dipFlex = 0;
+  out.thumb.splay = 0.14 * thumbDrive;
+
+  for (const dst of NON_THUMB_FINGERS) {
+    let enslaved = 0;
+    for (const src of NON_THUMB_FINGERS) {
+      enslaved = Math.max(enslaved, rawDrive[src] * ENSLAVING_MATRIX[src][dst]);
+    }
+    const clamped = Math.min(0.24, enslaved);
+    out[dst].mcpFlex = clamped;
+    out[dst].pipFlex = clamped * 0.85;
+    out[dst].dipFlex = clamped * 0.85 * PIP_DIP_COUPLING;
+    out[dst].splay = dst === 'pinky' ? clamped * 0.12 : dst === 'index' ? clamped * 0.06 : 0;
   }
 }
 
@@ -815,7 +907,7 @@ export class FingerTapMotion {
   private cycleIndex = 0;
   private lastGesture: HandGestureId = 'classic-open';
   private hasStepped = false;
-  private readonly current = createMutableFingerMap();
+  private readonly springs = createSpringMap();
   private readonly target = createMutableFingerMap();
 
   reset(): void {
@@ -826,11 +918,11 @@ export class FingerTapMotion {
     this.lastGesture = 'classic-open';
     this.hasStepped = false;
     for (const id of FINGER_IDS) {
-      const c = this.current[id];
-      c.mcpFlex = 0;
-      c.pipFlex = 0;
-      c.dipFlex = 0;
-      c.splay = 0;
+      const s = this.springs[id];
+      s.mcp.pos = s.mcp.vel = 0;
+      s.pip.pos = s.pip.vel = 0;
+      s.dip.pos = s.dip.vel = 0;
+      s.splay.pos = s.splay.vel = 0;
     }
   }
 
@@ -839,16 +931,15 @@ export class FingerTapMotion {
   }
 
   step(dt: number, input: FingerTapInput): FingerTapSample {
-    const safeDt = THREE.MathUtils.clamp(Number.isFinite(dt) ? dt : 0, 0, 0.1);
+    const safeDt = clamp(Number.isFinite(dt) ? dt : 0, 0, 0.1);
     const gesture = input.gesture ?? 'classic-open';
     const gestureProfile = GESTURE_PROFILES[gesture];
     const tapCadence = gestureProfile.tap;
-    const postureKey = resolveHandPostureKey(input.posture, input.railSide ?? 0);
-    const recipe = POSTURE_RECIPES[postureKey];
-    const isClosedLoop =
-      gestureProfile.pose.loopIndexOnOpen && input.posture === 'open' && input.accessory !== 'cigarette';
+    const postureKey = resolveHandPostureKey(input.posture, input.railSide ?? 0, gesture, input.accessory);
+    const prior = CANONICAL_POSTURES[postureKey];
+    const isClosedLoop = postureKey === 'closed-loop';
     const isRestricted = input.posture === 'rail-frozen' || input.accessory === 'cigarette' || isClosedLoop;
-    const allowedPatterns = isRestricted ? SAFE_RESTRICTED_PATTERNS : recipe.allowedTapPatterns;
+    const allowedPatterns = isRestricted ? SAFE_RESTRICTED_PATTERNS : prior.allowedTapPatterns;
 
     if (!this.hasStepped || gesture !== this.lastGesture) {
       if (this.phase.kind === 'idle') {
@@ -876,7 +967,7 @@ export class FingerTapMotion {
         const nextCooldown = this.phase.cooldown - safeDt;
         if (nextCooldown <= 0) {
           const pattern = this.pickPattern(allowedPatterns);
-          const rawIntensity = (0.88 + this.nextRand() * 0.22) * recipe.tapAmplitudeScale * tapCadence.amplitudeScale;
+          const rawIntensity = (0.18 + this.nextRand() * 0.025) * prior.tapAmplitudeScale * tapCadence.amplitudeScale;
           const intensity = Math.min(tapCadence.maxAmplitude, rawIntensity);
           const duration = TAP_DURATIONS[pattern];
           this.phase = {
@@ -916,55 +1007,85 @@ export class FingerTapMotion {
     }
 
     if (input.posture === 'rail-frozen' || isClosedLoop) {
-      this.clearFinger(this.target.index);
+      this.clearFingerTarget(this.target.index);
     }
     if (input.accessory === 'cigarette') {
-      this.clearFinger(this.target.index);
-      this.clearFinger(this.target.middle);
+      this.clearFingerTarget(this.target.index);
+      this.clearFingerTarget(this.target.middle);
     }
 
-    const rate = braced ? 32 : 28;
-    const blend = safeDt > 0 ? 1 - Math.exp(-rate * safeDt) : 1;
+    const halfLife = braced ? 0.042 : 0.055;
     let maxMag = 0;
 
     for (const id of FINGER_IDS) {
-      const c = this.current[id];
+      const s = this.springs[id];
       const t = this.target[id];
-      c.mcpFlex = THREE.MathUtils.lerp(c.mcpFlex, t.mcpFlex, blend);
-      c.pipFlex = THREE.MathUtils.lerp(c.pipFlex, t.pipFlex, blend);
-      c.dipFlex = THREE.MathUtils.lerp(c.dipFlex, t.dipFlex, blend);
-      c.splay = THREE.MathUtils.lerp(c.splay, t.splay, blend);
-      if (Math.abs(c.mcpFlex) < 1e-4) c.mcpFlex = 0;
-      if (Math.abs(c.pipFlex) < 1e-4) c.pipFlex = 0;
-      if (Math.abs(c.dipFlex) < 1e-4) c.dipFlex = 0;
-      if (Math.abs(c.splay) < 1e-4) c.splay = 0;
-      maxMag = Math.max(maxMag, Math.abs(c.mcpFlex), Math.abs(c.pipFlex), Math.abs(c.splay));
+      stepCriticalSpring(s.mcp, t.mcpFlex, halfLife, safeDt);
+      stepCriticalSpring(s.pip, t.pipFlex, halfLife, safeDt);
+      stepCriticalSpring(s.dip, t.dipFlex, halfLife, safeDt);
+      stepCriticalSpring(s.splay, t.splay, halfLife, safeDt);
+
+      if (s.mcp.pos < 0) {
+        s.mcp.pos = 0;
+        s.mcp.vel = 0;
+      }
+      if (s.pip.pos < 0) {
+        s.pip.pos = 0;
+        s.pip.vel = 0;
+      }
+      if (s.dip.pos < 0) {
+        s.dip.pos = 0;
+        s.dip.vel = 0;
+      }
+
+      if (Math.abs(s.mcp.pos) < 1e-4 && Math.abs(s.mcp.vel) < 1e-3) s.mcp.pos = 0;
+      if (Math.abs(s.pip.pos) < 1e-4 && Math.abs(s.pip.vel) < 1e-3) s.pip.pos = 0;
+      if (Math.abs(s.dip.pos) < 1e-4 && Math.abs(s.dip.vel) < 1e-3) s.dip.pos = 0;
+      if (Math.abs(s.splay.pos) < 1e-4 && Math.abs(s.splay.vel) < 1e-3) s.splay.pos = 0;
+
+      maxMag = Math.max(maxMag, Math.abs(s.mcp.pos), Math.abs(s.pip.pos), Math.abs(s.splay.pos));
     }
 
     if (input.posture === 'rail-frozen' || isClosedLoop) {
-      this.clearFinger(this.current.index);
+      this.zeroSpring(this.springs.index);
     }
     if (input.accessory === 'cigarette') {
-      this.clearFinger(this.current.index);
-      this.clearFinger(this.current.middle);
+      this.zeroSpring(this.springs.index);
+      this.zeroSpring(this.springs.middle);
     }
 
-    const breathScale = braced ? 0 : 1 - THREE.MathUtils.clamp(input.tension / 0.06, 0, 1);
+    const breathScale = braced ? 0 : 1 - clamp(input.tension / 0.06, 0, 1);
     const breathWave = Math.sin(this.breathPhase);
 
     return {
       fingers: {
-        thumb: { ...this.current.thumb },
-        index: { ...this.current.index },
-        middle: { ...this.current.middle },
-        ring: { ...this.current.ring },
-        pinky: { ...this.current.pinky },
+        thumb: this.readSpring(this.springs.thumb),
+        index: this.readSpring(this.springs.index),
+        middle: this.readSpring(this.springs.middle),
+        ring: this.readSpring(this.springs.ring),
+        pinky: this.readSpring(this.springs.pinky),
       },
       breathPhase: this.breathPhase,
-      wristBreathY: breathWave * 0.00038 * breathScale,
-      wristBreathPitch: Math.sin(this.breathPhase * 0.7 + 0.6) * 0.0032 * breathScale,
-      activeAmount: THREE.MathUtils.clamp(maxMag / 0.25, 0, 1),
+      wristBreathY: breathWave * 0.00032 * breathScale,
+      wristBreathPitch: Math.sin(this.breathPhase * 0.7 + 0.6) * 0.0026 * breathScale,
+      activeAmount: clamp(maxMag / 0.16, 0, 1),
     };
+  }
+
+  private readSpring(s: MutableFingerSpring): FingerTapOffsets {
+    return {
+      mcpFlex: s.mcp.pos,
+      pipFlex: s.pip.pos,
+      dipFlex: s.dip.pos,
+      splay: s.splay.pos,
+    };
+  }
+
+  private zeroSpring(s: MutableFingerSpring): void {
+    s.mcp.pos = s.mcp.vel = 0;
+    s.pip.pos = s.pip.vel = 0;
+    s.dip.pos = s.dip.vel = 0;
+    s.splay.pos = s.splay.vel = 0;
   }
 
   private pickPattern(allowed: readonly TapPatternId[]): TapPatternId {
@@ -985,11 +1106,11 @@ export class FingerTapMotion {
 
   private zeroTarget(): void {
     for (const id of FINGER_IDS) {
-      this.clearFinger(this.target[id]);
+      this.clearFingerTarget(this.target[id]);
     }
   }
 
-  private clearFinger(f: MutableFingerOffsets): void {
+  private clearFingerTarget(f: MutableFingerOffsets): void {
     f.mcpFlex = 0;
     f.pipFlex = 0;
     f.dipFlex = 0;
@@ -1019,8 +1140,8 @@ export interface ArmChainPose {
 
 export function solveBentArmIK(input: ArmIKInput): ArmChainPose {
   const wrist = input.wrist.clone();
-  const reachT = THREE.MathUtils.clamp(((input.reachDist ?? 0.28) - 0.15) / (0.54 - 0.15), 0, 1);
-  const archT = THREE.MathUtils.clamp(
+  const reachT = clamp(((input.reachDist ?? 0.28) - 0.15) / (0.54 - 0.15), 0, 1);
+  const archT = clamp(
     (input.archHeight - MIN_ARCH_HEIGHT) / (MAX_ARCH_HEIGHT - MIN_ARCH_HEIGHT),
     0,
     1,
@@ -1053,18 +1174,18 @@ export function solveBentArmIK(input: ArmIKInput): ArmChainPose {
   } else {
     toShoulder.divideScalar(dist);
   }
-  const clampedDist = THREE.MathUtils.clamp(dist, MIN_ARM_REACH_LEN, MAX_ARM_REACH_LEN);
+  const clampedDist = clamp(dist, MIN_ARM_REACH_LEN, MAX_ARM_REACH_LEN);
   shoulder.copy(wrist).addScaledVector(toShoulder, clampedDist);
 
   const l1 = FOREARM_LEN;
   const l2 = UPPER_ARM_LEN;
-  const cosAlpha = THREE.MathUtils.clamp(
+  const cosAlpha = clamp(
     (l1 * l1 + clampedDist * clampedDist - l2 * l2) / (2 * l1 * clampedDist),
     -1,
     1,
   );
   const sinAlpha = Math.sqrt(Math.max(0, 1 - cosAlpha * cosAlpha));
-  const cosElbow = THREE.MathUtils.clamp(
+  const cosElbow = clamp(
     (l1 * l1 + l2 * l2 - clampedDist * clampedDist) / (2 * l1 * l2),
     -1,
     1,
@@ -1100,7 +1221,7 @@ export function solveBentArmIK(input: ArmIKInput): ArmChainPose {
       if (sidePerp.z > 0) sidePerp.negate();
       const baseY = wrist.y + toShoulder.y * (l1 * cosAlpha);
       const radius = Math.max(1e-5, l1 * sinAlpha);
-      const reqUp = THREE.MathUtils.clamp((minElbowY - baseY) / (radius * Math.max(0.15, upPerp.y)), -0.95, 0.985);
+      const reqUp = clamp((minElbowY - baseY) / (radius * Math.max(0.15, upPerp.y)), -0.95, 0.985);
       const remSide = Math.sqrt(Math.max(0, 1 - reqUp * reqUp));
       elbowOutward
         .copy(sidePerp)
@@ -1144,10 +1265,13 @@ export interface HandSolveInput {
   readonly armFloorY?: number;
   readonly gesture?: HandGestureId;
   readonly accessory?: BridgeAccessoryId;
+  readonly localSurfaceY?: LocalSurfaceHeightFn;
 }
 
 export interface SolvedHandPose {
   readonly postureKey: HandPostureKey;
+  readonly dof: AnatomicalHandDOF;
+  readonly psdWeights: readonly [number, number, number];
   readonly positions: Readonly<Record<HandJointName, THREE.Vector3>>;
   readonly quaternions: Readonly<Record<HandJointName, THREE.Quaternion>>;
   readonly arm: ArmChainPose;
@@ -1163,10 +1287,11 @@ interface FingerJointChain {
   readonly intermediate: HandJointName;
   readonly distal: HandJointName;
   readonly tip: HandJointName;
-  /** Local-space pad contact point on the distal phalanx mesh (measured from left-hand.glb). */
   readonly tipPadLocal: readonly [number, number, number];
-  /** Local-space dorsal nail anchor on the distal phalanx mesh (measured from left-hand.glb). */
   readonly nailLocal: readonly [number, number, number];
+  readonly proxRadius: number;
+  readonly interRadius: number;
+  readonly distalRadius: number;
 }
 
 const FINGER_CHAINS: Readonly<Record<NonThumbFingerId, FingerJointChain>> = {
@@ -1177,7 +1302,10 @@ const FINGER_CHAINS: Readonly<Record<NonThumbFingerId, FingerJointChain>> = {
     distal: 'index-finger-phalanx-distal',
     tip: 'index-finger-tip',
     tipPadLocal: [0, -0.0062, -0.0175],
-    nailLocal: [-0.0001, 0.00440, -0.0146],
+    nailLocal: [-0.0001, 0.00405, -0.0138],
+    proxRadius: 0.0082,
+    interRadius: 0.0070,
+    distalRadius: 0.0060,
   },
   middle: {
     metacarpal: 'middle-finger-metacarpal',
@@ -1186,7 +1314,10 @@ const FINGER_CHAINS: Readonly<Record<NonThumbFingerId, FingerJointChain>> = {
     distal: 'middle-finger-phalanx-distal',
     tip: 'middle-finger-tip',
     tipPadLocal: [0, -0.0066, -0.0185],
-    nailLocal: [0.0003, 0.00456, -0.0156],
+    nailLocal: [0.0003, 0.00420, -0.0148],
+    proxRadius: 0.0084,
+    interRadius: 0.0072,
+    distalRadius: 0.0062,
   },
   ring: {
     metacarpal: 'ring-finger-metacarpal',
@@ -1195,7 +1326,10 @@ const FINGER_CHAINS: Readonly<Record<NonThumbFingerId, FingerJointChain>> = {
     distal: 'ring-finger-phalanx-distal',
     tip: 'ring-finger-tip',
     tipPadLocal: [0, -0.0064, -0.0175],
-    nailLocal: [0.0001, 0.00498, -0.0150],
+    nailLocal: [0.0001, 0.00462, -0.0142],
+    proxRadius: 0.0078,
+    interRadius: 0.0066,
+    distalRadius: 0.0058,
   },
   pinky: {
     metacarpal: 'pinky-finger-metacarpal',
@@ -1204,27 +1338,31 @@ const FINGER_CHAINS: Readonly<Record<NonThumbFingerId, FingerJointChain>> = {
     distal: 'pinky-finger-phalanx-distal',
     tip: 'pinky-finger-tip',
     tipPadLocal: [0, -0.0055, -0.0155],
-    nailLocal: [-0.0001, 0.00440, -0.0132],
+    nailLocal: [-0.0001, 0.00405, -0.0124],
+    proxRadius: 0.0070,
+    interRadius: 0.0060,
+    distalRadius: 0.0052,
   },
 };
 
-const THUMB_NAIL_LOCAL: readonly [number, number, number] = [0.0002, 0.00418, -0.0168];
+const THUMB_NAIL_LOCAL: readonly [number, number, number] = [0.0002, 0.00388, -0.0160];
+const THUMB_PAD_LOCAL: readonly [number, number, number] = [0, -0.0072, -0.0155];
+const THUMB_GROOVE_LOCAL: readonly [number, number, number] = [-0.002, -0.002, -0.012];
+const INDEX_GROOVE_LOCAL: readonly [number, number, number] = [0.0085, 0.001, -0.016];
+const PALM_HEEL_ULNAR_LOCAL: readonly [number, number, number] = [-0.014, -0.030, -0.026];
+const PALM_HEEL_BASE_LOCAL: readonly [number, number, number] = [0.020, -0.032, -0.030];
+const THENAR_PAD_LOCAL: readonly [number, number, number] = [0.0, -0.028, -0.018];
 
 const _tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _tmpQ = new THREE.Quaternion();
-const _tmpV = new THREE.Vector3();
 const _tmpX = new THREE.Vector3();
 const _tmpY = new THREE.Vector3();
 const _tmpZ = new THREE.Vector3();
 const _tmpMat = new THREE.Matrix4();
-
-function lerpDelta(a: JointDelta, b: JointDelta, t: number): JointDelta {
-  return {
-    flex: THREE.MathUtils.lerp(a.flex, b.flex, t),
-    splay: THREE.MathUtils.lerp(a.splay, b.splay, t),
-    roll: THREE.MathUtils.lerp(a.roll, b.roll, t),
-  };
-}
+const _tmpA = new THREE.Vector3();
+const _tmpB = new THREE.Vector3();
+const _tmpC = new THREE.Vector3();
+const _tmpD = new THREE.Vector3();
 
 function deltaToQuat(flex: number, splay: number, roll: number, out: THREE.Quaternion): THREE.Quaternion {
   _tmpEuler.set(flex, splay, roll, 'YXZ');
@@ -1232,46 +1370,809 @@ function deltaToQuat(flex: number, splay: number, roll: number, out: THREE.Quate
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
 }
 
-function propagateChain(
+function defaultLocalSurfaceY(input: HandSolveInput): LocalSurfaceHeightFn {
+  if (input.localSurfaceY) return input.localSurfaceY;
+  if (input.posture === 'rail-side' && Number.isFinite(input.sideRailDist)) {
+    const wall = Math.max(0.022, input.sideRailDist);
+    const side = input.railSide;
+    return (_lx: number, lz: number): number => {
+      const penetration = side === -1 ? -lz - wall : side === 1 ? lz - wall : -1;
+      if (penetration <= -0.020) return 0;
+      const ramp = smoothstep(-0.020, 0.036, penetration);
+      return SIDE_RAIL_LEDGE_H * ramp;
+    };
+  }
+  return () => 0;
+}
+
+function createZeroPoseBuffers(): {
+  positions: Record<HandJointName, THREE.Vector3>;
+  quaternions: Record<HandJointName, THREE.Quaternion>;
+} {
+  const positions = {} as Record<HandJointName, THREE.Vector3>;
+  const quaternions = {} as Record<HandJointName, THREE.Quaternion>;
+  for (const name of HAND_JOINT_NAMES) {
+    positions[name] = new THREE.Vector3();
+    quaternions[name] = new THREE.Quaternion();
+  }
+  return { positions, quaternions };
+}
+
+function propagateStep(
   rig: HandRestRig,
   parentPos: THREE.Vector3,
   parentQuat: THREE.Quaternion,
-  joints: readonly HandJointName[],
-  deltas: readonly JointDelta[],
+  name: HandJointName,
+  flex: number,
+  splay: number,
+  roll: number,
   outPos: Record<HandJointName, THREE.Vector3>,
   outQuat: Record<HandJointName, THREE.Quaternion>,
 ): void {
-  let pPos = parentPos;
-  let pQuat = parentQuat;
-  for (let i = 0; i < joints.length; i++) {
-    const name = joints[i];
-    const d = deltas[i];
-    const pos = outPos[name] ?? new THREE.Vector3();
-    const quat = outQuat[name] ?? new THREE.Quaternion();
-    pos.copy(rig.localOffsets[name]).applyQuaternion(pQuat).add(pPos);
-    deltaToQuat(d.flex, d.splay, d.roll, _tmpQ);
-    quat.copy(pQuat).multiply(rig.localQuats[name]).multiply(_tmpQ).normalize();
-    outPos[name] = pos;
-    outQuat[name] = quat;
-    pPos = pos;
-    pQuat = quat;
+  const pos = outPos[name];
+  const quat = outQuat[name];
+  pos.copy(rig.localOffsets[name]).applyQuaternion(parentQuat).add(parentPos);
+  deltaToQuat(flex, splay, roll, _tmpQ);
+  quat.copy(parentQuat).multiply(rig.localQuats[name]).multiply(_tmpQ).normalize();
+}
+
+function evaluateWristFK(
+  dof: AnatomicalHandDOF,
+  outPos: Record<HandJointName, THREE.Vector3>,
+  outQuat: Record<HandJointName, THREE.Quaternion>,
+): void {
+  outPos['wrist'].set(dof.wristPos[0], dof.wristPos[1], dof.wristPos[2]);
+  deltaToQuat(dof.wristPitch, dof.wristYaw, dof.wristRoll, _tmpQ);
+  outQuat['wrist'].copy(WRIST_BASE_QUAT).multiply(_tmpQ).normalize();
+}
+
+function evaluateThumbFK(
+  rig: HandRestRig,
+  dof: AnatomicalHandDOF,
+  outPos: Record<HandJointName, THREE.Vector3>,
+  outQuat: Record<HandJointName, THREE.Quaternion>,
+): void {
+  const th = dof.thumb;
+  const cmcPron = -0.32 * th.cmcFlex + th.cmcPronTrim;
+  propagateStep(rig, outPos['wrist'], outQuat['wrist'], 'thumb-metacarpal', th.cmcFlex, th.cmcAbd, cmcPron, outPos, outQuat);
+  propagateStep(rig, outPos['thumb-metacarpal'], outQuat['thumb-metacarpal'], 'thumb-phalanx-proximal', th.mcpFlex, th.mcpAbd, 0, outPos, outQuat);
+  propagateStep(rig, outPos['thumb-phalanx-proximal'], outQuat['thumb-phalanx-proximal'], 'thumb-phalanx-distal', th.ipFlex, 0, 0, outPos, outQuat);
+  propagateStep(rig, outPos['thumb-phalanx-distal'], outQuat['thumb-phalanx-distal'], 'thumb-tip', 0, 0, 0, outPos, outQuat);
+}
+
+function evaluateFingerFK(
+  rig: HandRestRig,
+  dof: AnatomicalHandDOF,
+  fingerId: NonThumbFingerId,
+  outPos: Record<HandJointName, THREE.Vector3>,
+  outQuat: Record<HandJointName, THREE.Quaternion>,
+): void {
+  const chain = FINGER_CHAINS[fingerId];
+  const f = dof.fingers[fingerId];
+  const effSplay = effectiveMcpSplay(f.mcpFlex, f.mcpSplay);
+  const dipFlex = coupledDipFlex(f.pipFlex, f.dipOffset);
+  propagateStep(rig, outPos['wrist'], outQuat['wrist'], chain.metacarpal, f.archFlex, 0, f.archFlex * 0.25, outPos, outQuat);
+  propagateStep(rig, outPos[chain.metacarpal], outQuat[chain.metacarpal], chain.proximal, f.mcpFlex, effSplay, 0, outPos, outQuat);
+  propagateStep(rig, outPos[chain.proximal], outQuat[chain.proximal], chain.intermediate, f.pipFlex, 0, 0, outPos, outQuat);
+  propagateStep(rig, outPos[chain.intermediate], outQuat[chain.intermediate], chain.distal, dipFlex, 0, 0, outPos, outQuat);
+  propagateStep(rig, outPos[chain.distal], outQuat[chain.distal], chain.tip, 0, 0, 0, outPos, outQuat);
+}
+
+function evaluateFullFK(
+  rig: HandRestRig,
+  dof: AnatomicalHandDOF,
+  outPos: Record<HandJointName, THREE.Vector3>,
+  outQuat: Record<HandJointName, THREE.Quaternion>,
+): void {
+  evaluateWristFK(dof, outPos, outQuat);
+  evaluateThumbFK(rig, dof, outPos, outQuat);
+  for (const id of NON_THUMB_FINGERS) {
+    evaluateFingerFK(rig, dof, id, outPos, outQuat);
   }
 }
 
-function sampleDistalPadPoint(
-  distalPos: THREE.Vector3,
-  distalQuat: THREE.Quaternion,
+function transformLocalPoint(
+  origin: THREE.Vector3,
+  quat: THREE.Quaternion,
   localOffset: readonly [number, number, number],
   out: THREE.Vector3,
 ): THREE.Vector3 {
   return out
     .set(localOffset[0], localOffset[1], localOffset[2])
-    .applyQuaternion(distalQuat)
-    .add(distalPos);
+    .applyQuaternion(quat)
+    .add(origin);
+}
+
+function segToShaftAxisDist(a: THREE.Vector3, b: THREE.Vector3, shaftCenterY: number): number {
+  const ay = a.y - shaftCenterY;
+  const az = a.z;
+  const dy = b.y - a.y;
+  const dz = b.z - a.z;
+  const lenSq = dy * dy + dz * dz;
+  const t = lenSq > 1e-10 ? clamp(-(ay * dy + az * dz) / lenSq, 0, 1) : 0;
+  return Math.hypot(ay + dy * t, az + dz * t);
+}
+
+function segmentToSegmentDist(a0: THREE.Vector3, a1: THREE.Vector3, b0: THREE.Vector3, b1: THREE.Vector3): number {
+  const ux = a1.x - a0.x;
+  const uy = a1.y - a0.y;
+  const uz = a1.z - a0.z;
+  const vx = b1.x - b0.x;
+  const vy = b1.y - b0.y;
+  const vz = b1.z - b0.z;
+  const wx = a0.x - b0.x;
+  const wy = a0.y - b0.y;
+  const wz = a0.z - b0.z;
+  const a = ux * ux + uy * uy + uz * uz;
+  const b = ux * vx + uy * vy + uz * vz;
+  const c = vx * vx + vy * vy + vz * vz;
+  const d = ux * wx + uy * wy + uz * wz;
+  const e = vx * wx + vy * wy + vz * wz;
+  const D = a * c - b * b;
+
+  let sN: number;
+  let sD = D;
+  let tN: number;
+  let tD = D;
+
+  if (D < 1e-10) {
+    sN = 0;
+    sD = 1;
+    tN = e;
+    tD = c;
+  } else {
+    sN = b * e - c * d;
+    tN = a * e - b * d;
+    if (sN < 0) {
+      sN = 0;
+      tN = e;
+      tD = c;
+    } else if (sN > sD) {
+      sN = sD;
+      tN = e + b;
+      tD = c;
+    }
+  }
+
+  if (tN < 0) {
+    tN = 0;
+    if (-d < 0) sN = 0;
+    else if (-d > a) sN = sD;
+    else {
+      sN = -d;
+      sD = a;
+    }
+  } else if (tN > tD) {
+    tN = tD;
+    if (-d + b < 0) sN = 0;
+    else if (-d + b > a) sN = sD;
+    else {
+      sN = -d + b;
+      sD = a;
+    }
+  }
+
+  const sc = Math.abs(sN) < 1e-10 ? 0 : sN / sD;
+  const tc = Math.abs(tN) < 1e-10 ? 0 : tN / tD;
+  const dx = wx + sc * ux - tc * vx;
+  const dy = wy + sc * uy - tc * vy;
+  const dz = wz + sc * uz - tc * vz;
+  return Math.hypot(dx, dy, dz);
+}
+
+const _lmM = new Float64Array(16 * 16);
+const _lmRhs = new Float64Array(16);
+
+function solveLinearSPD(A: Float64Array, b: Float64Array, n: number, out: Float64Array): boolean {
+  const M = _lmM;
+  const rhs = _lmRhs;
+  for (let i = 0; i < n * n; i++) M[i] = A[i];
+  for (let i = 0; i < n; i++) rhs[i] = b[i];
+
+  for (let i = 0; i < n; i++) {
+    let pivot = i;
+    let maxVal = Math.abs(M[i * n + i]);
+    for (let r = i + 1; r < n; r++) {
+      const v = Math.abs(M[r * n + i]);
+      if (v > maxVal) {
+        maxVal = v;
+        pivot = r;
+      }
+    }
+    if (maxVal < 1e-12) return false;
+    if (pivot !== i) {
+      for (let c = i; c < n; c++) {
+        const tmp = M[i * n + c];
+        M[i * n + c] = M[pivot * n + c];
+        M[pivot * n + c] = tmp;
+      }
+      const tr = rhs[i];
+      rhs[i] = rhs[pivot];
+      rhs[pivot] = tr;
+    }
+
+    const diag = M[i * n + i];
+    for (let r = i + 1; r < n; r++) {
+      const factor = M[r * n + i] / diag;
+      if (Math.abs(factor) < 1e-14) continue;
+      for (let c = i + 1; c < n; c++) {
+        M[r * n + c] -= factor * M[i * n + c];
+      }
+      rhs[r] -= factor * rhs[i];
+    }
+  }
+
+  for (let i = n - 1; i >= 0; i--) {
+    let sum = rhs[i];
+    for (let c = i + 1; c < n; c++) {
+      sum -= M[i * n + c] * out[c];
+    }
+    out[i] = sum / M[i * n + i];
+    if (!Number.isFinite(out[i])) return false;
+  }
+  return true;
+}
+
+const _lmR0 = new Float64Array(48);
+const _lmR1 = new Float64Array(48);
+const _lmQTry = new Float64Array(16);
+const _lmJ = new Float64Array(48 * 16);
+const _lmH = new Float64Array(16 * 16);
+const _lmG = new Float64Array(16);
+const _lmStep = new Float64Array(16);
+
+function runProjectedLM(
+  q: Float64Array,
+  lo: Float64Array,
+  hi: Float64Array,
+  evalResiduals: (vars: Float64Array, out: Float64Array, dirtyCol: number) => number,
+  restoreCol: (vars: Float64Array, col: number) => void,
+  groupLastCols: readonly number[],
+  iterations: number,
+  eps: number,
+  initialLambda = 1e-2,
+): void {
+  const n = q.length;
+  const r0 = _lmR0;
+  const r1 = _lmR1;
+  const qTry = _lmQTry;
+  const J = _lmJ;
+  const H = _lmH;
+  const g = _lmG;
+  const step = _lmStep;
+
+  let lambda = initialLambda;
+  let m = evalResiduals(q, r0, -1);
+  let cost = 0;
+  for (let k = 0; k < m; k++) cost += r0[k] * r0[k];
+
+  for (let iter = 0; iter < iterations; iter++) {
+    if (cost < 1e-8) break;
+
+    let grpIdx = 0;
+    for (let j = 0; j < n; j++) {
+      const orig = q[j];
+      const delta = orig + eps <= hi[j] ? eps : -eps;
+      q[j] = clamp(orig + delta, lo[j], hi[j]);
+      const actual = q[j] - orig;
+      if (Math.abs(actual) < 1e-9) {
+        for (let k = 0; k < m; k++) J[k * n + j] = 0;
+      } else {
+        evalResiduals(q, r1, j);
+        const inv = 1 / actual;
+        for (let k = 0; k < m; k++) {
+          J[k * n + j] = (r1[k] - r0[k]) * inv;
+        }
+      }
+      q[j] = orig;
+      if (grpIdx < groupLastCols.length && j === groupLastCols[grpIdx]) {
+        restoreCol(q, j);
+        grpIdx++;
+      }
+    }
+
+    for (let i = 0; i < n * n; i++) H[i] = 0;
+    for (let i = 0; i < n; i++) g[i] = 0;
+    for (let k = 0; k < m; k++) {
+      const rk = r0[k];
+      const row = k * n;
+      for (let i = 0; i < n; i++) {
+        const ji = J[row + i];
+        if (ji === 0) continue;
+        g[i] -= ji * rk;
+        for (let j = i; j < n; j++) {
+          H[i * n + j] += ji * J[row + j];
+        }
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < i; j++) {
+        H[i * n + j] = H[j * n + i];
+      }
+      H[i * n + i] += lambda * (1 + H[i * n + i]);
+    }
+
+    if (!solveLinearSPD(H, g, n, step)) {
+      lambda *= 10;
+      continue;
+    }
+
+    let accepted = false;
+    let bestGain = 0;
+    for (const alpha of [1.0, 0.5, 0.25]) {
+      for (let i = 0; i < n; i++) {
+        qTry[i] = clamp(q[i] + step[i] * alpha, lo[i], hi[i]);
+      }
+      const mTry = evalResiduals(qTry, r1, -1);
+      let nextCost = 0;
+      for (let k = 0; k < mTry; k++) nextCost += r1[k] * r1[k];
+      if (nextCost < cost) {
+        bestGain = (cost - nextCost) / Math.max(cost, 1e-9);
+        for (let i = 0; i < n; i++) q[i] = qTry[i];
+        for (let k = 0; k < mTry; k++) r0[k] = r1[k];
+        m = mTry;
+        cost = nextCost;
+        lambda = Math.max(1e-5, lambda * 0.45);
+        accepted = true;
+        break;
+      }
+    }
+    if (!accepted) {
+      restoreCol(q, -1);
+      lambda = Math.min(1e4, lambda * 6);
+    } else if (bestGain < 1.5e-3 && iter >= 2) {
+      break;
+    }
+  }
+}
+
+function solveBridgeCoreIK(
+  rig: HandRestRig,
+  dof: AnatomicalHandDOF,
+  prior: AnatomicalHandDOF,
+  postureKey: HandPostureKey,
+  archHeight: number,
+  shaftRadius: number,
+  isLoop: boolean,
+  groundPalmHeel: boolean,
+  palmLiftY: number,
+  rightWallDist: number,
+  surfaceY: LocalSurfaceHeightFn,
+  posBuf: Record<HandJointName, THREE.Vector3>,
+  quatBuf: Record<HandJointName, THREE.Quaternion>,
+): void {
+  const n = 16;
+  const q = new Float64Array(n);
+  const qPrior = new Float64Array(n);
+  const lo = new Float64Array(n);
+  const hi = new Float64Array(n);
+
+  const pack = (src: AnatomicalHandDOF, dst: Float64Array): void => {
+    dst[0] = src.wristPos[0];
+    dst[1] = src.wristPos[1];
+    dst[2] = src.wristPos[2];
+    dst[3] = src.wristPitch;
+    dst[4] = src.wristYaw;
+    dst[5] = src.wristRoll;
+    dst[6] = src.thumb.cmcFlex;
+    dst[7] = src.thumb.cmcAbd;
+    dst[8] = src.thumb.cmcPronTrim;
+    dst[9] = src.thumb.mcpFlex;
+    dst[10] = src.thumb.mcpAbd;
+    dst[11] = src.thumb.ipFlex;
+    dst[12] = src.fingers.index.mcpFlex;
+    dst[13] = src.fingers.index.mcpSplay;
+    dst[14] = src.fingers.index.pipFlex;
+    dst[15] = src.fingers.index.dipOffset;
+  };
+
+  const unpack = (src: Float64Array, dst: AnatomicalHandDOF): void => {
+    dst.wristPos[0] = src[0];
+    dst.wristPos[1] = src[1];
+    dst.wristPos[2] = src[2];
+    dst.wristPitch = src[3];
+    dst.wristYaw = src[4];
+    dst.wristRoll = src[5];
+    dst.thumb.cmcFlex = src[6];
+    dst.thumb.cmcAbd = src[7];
+    dst.thumb.cmcPronTrim = src[8];
+    dst.thumb.mcpFlex = src[9];
+    dst.thumb.mcpAbd = src[10];
+    dst.thumb.ipFlex = src[11];
+    dst.fingers.index.mcpFlex = src[12];
+    dst.fingers.index.mcpSplay = src[13];
+    dst.fingers.index.pipFlex = src[14];
+    dst.fingers.index.dipOffset = src[15];
+  };
+
+  pack(dof, q);
+  pack(prior, qPrior);
+
+  lo[0] = prior.wristPos[0] - 0.028; hi[0] = prior.wristPos[0] + 0.028;
+  lo[1] = Math.max(0.027, prior.wristPos[1] - 0.026); hi[1] = prior.wristPos[1] + 0.036;
+  lo[2] = prior.wristPos[2] - 0.028; hi[2] = prior.wristPos[2] + 0.024;
+  lo[3] = HAND_ROM_LIMITS.wristPitch[0]; hi[3] = HAND_ROM_LIMITS.wristPitch[1];
+  lo[4] = HAND_ROM_LIMITS.wristYaw[0]; hi[4] = HAND_ROM_LIMITS.wristYaw[1];
+  lo[5] = isLoop ? 0.08 : HAND_ROM_LIMITS.wristRoll[0];
+  hi[5] = isLoop ? 0.36 : 0.34;
+  lo[6] = HAND_ROM_LIMITS.thumb.cmcFlex[0]; hi[6] = HAND_ROM_LIMITS.thumb.cmcFlex[1];
+  lo[7] = HAND_ROM_LIMITS.thumb.cmcAbd[0]; hi[7] = HAND_ROM_LIMITS.thumb.cmcAbd[1];
+  lo[8] = HAND_ROM_LIMITS.thumb.cmcPronTrim[0]; hi[8] = HAND_ROM_LIMITS.thumb.cmcPronTrim[1];
+  lo[9] = HAND_ROM_LIMITS.thumb.mcpFlex[0]; hi[9] = HAND_ROM_LIMITS.thumb.mcpFlex[1];
+  lo[10] = HAND_ROM_LIMITS.thumb.mcpAbd[0]; hi[10] = HAND_ROM_LIMITS.thumb.mcpAbd[1];
+  lo[11] = HAND_ROM_LIMITS.thumb.ipFlex[0]; hi[11] = HAND_ROM_LIMITS.thumb.ipFlex[1];
+  lo[12] = HAND_ROM_LIMITS.finger.mcpFlex[0]; hi[12] = HAND_ROM_LIMITS.finger.mcpFlex[1];
+  lo[13] = HAND_ROM_LIMITS.finger.mcpSplay[0]; hi[13] = HAND_ROM_LIMITS.finger.mcpSplay[1];
+  lo[14] = HAND_ROM_LIMITS.finger.pipFlex[0]; hi[14] = HAND_ROM_LIMITS.finger.pipFlex[1];
+  lo[15] = HAND_ROM_LIMITS.finger.dipOffset[0]; hi[15] = HAND_ROM_LIMITS.finger.dipOffset[1];
+
+  const shaftCenterY = archHeight + shaftRadius;
+  const idxChain = FINGER_CHAINS.index;
+  const idxR = idxChain.proxRadius;
+  const thR = 0.0114;
+  const priorWeights = [
+    10, 6, 8,
+    0.55, 0.55, 0.65,
+    0.22, 0.16, 0.45, 0.28, 0.90, 0.30,
+    0.26, 0.45, 0.18, 0.80,
+  ];
+  const rightRailLimitZ = Number.isFinite(rightWallDist) ? rightWallDist - 0.008 : Infinity;
+
+  const evalResiduals = (vars: Float64Array, out: Float64Array, dirtyCol: number): number => {
+    unpack(vars, dof);
+    if (dirtyCol < 0 || dirtyCol < 6) {
+      evaluateWristFK(dof, posBuf, quatBuf);
+      evaluateThumbFK(rig, dof, posBuf, quatBuf);
+      evaluateFingerFK(rig, dof, 'index', posBuf, quatBuf);
+    } else if (dirtyCol < 12) {
+      evaluateThumbFK(rig, dof, posBuf, quatBuf);
+    } else {
+      evaluateFingerFK(rig, dof, 'index', posBuf, quatBuf);
+    }
+
+    let k = 0;
+
+    for (let i = 0; i < n; i++) {
+      out[k++] = (vars[i] - qPrior[i]) * priorWeights[i];
+    }
+
+    const heelUlnar = transformLocalPoint(posBuf['wrist'], quatBuf['wrist'], PALM_HEEL_ULNAR_LOCAL, _tmpA);
+    const heelUlnarFloor = surfaceY(heelUlnar.x, heelUlnar.z);
+    if (heelUlnar.y < heelUlnarFloor) {
+      out[k++] = (heelUlnarFloor - heelUlnar.y) * 95;
+    } else if (groundPalmHeel && archHeight < 0.044) {
+      const targetClear = Math.max(0.0005, (archHeight - 0.022) * 0.42) + palmLiftY;
+      out[k++] = (heelUlnar.y - (heelUlnarFloor + targetClear)) * (palmLiftY > 0.002 ? 42 : 18);
+    } else {
+      out[k++] = 0;
+    }
+
+    const heelBase = transformLocalPoint(posBuf['wrist'], quatBuf['wrist'], PALM_HEEL_BASE_LOCAL, _tmpB);
+    const heelBaseFloor = surfaceY(heelBase.x, heelBase.z);
+    out[k++] = heelBase.y < heelBaseFloor ? (heelBaseFloor - heelBase.y) * 95 : 0;
+
+    const thenarPad = transformLocalPoint(posBuf['thumb-metacarpal'], quatBuf['thumb-metacarpal'], THENAR_PAD_LOCAL, _tmpC);
+    const thenarFloor = surfaceY(thenarPad.x, thenarPad.z);
+    out[k++] = thenarPad.y < thenarFloor ? (thenarFloor - thenarPad.y) * 95 : 0;
+
+    const wristPos = posBuf['wrist'];
+    const thMeta = posBuf['thumb-metacarpal'];
+    const idxMeta = posBuf['index-finger-metacarpal'];
+    const idxProx = posBuf['index-finger-phalanx-proximal'];
+    const idxInt = posBuf['index-finger-phalanx-intermediate'];
+    const idxDist = posBuf['index-finger-phalanx-distal'];
+    const idxTip = posBuf['index-finger-tip'];
+    const thProx = posBuf['thumb-phalanx-proximal'];
+    const thDist = posBuf['thumb-phalanx-distal'];
+    const thTip = posBuf['thumb-tip'];
+
+    const dWristShaft = segToShaftAxisDist(wristPos, idxMeta, shaftCenterY);
+    const minWristShaft = shaftRadius + 0.022;
+    out[k++] = dWristShaft < minWristShaft ? (minWristShaft - dWristShaft) * 165 : 0;
+
+    const dIdxMetaShaft = segToShaftAxisDist(idxMeta, idxProx, shaftCenterY);
+    const minIdxMetaShaft = shaftRadius + (isLoop ? 0.0170 : 0.0190);
+    out[k++] = dIdxMetaShaft < minIdxMetaShaft ? (minIdxMetaShaft - dIdxMetaShaft) * 185 : 0;
+
+    const dThMetaShaft = segToShaftAxisDist(thMeta, thProx, shaftCenterY);
+    const minThMetaShaft = shaftRadius + (isLoop ? 0.0185 : 0.0180);
+    out[k++] = dThMetaShaft < minThMetaShaft ? (minThMetaShaft - dThMetaShaft) * 210 : 0;
+
+    const idxPad = transformLocalPoint(idxDist, quatBuf['index-finger-phalanx-distal'], idxChain.tipPadLocal, _tmpA);
+    const thPad = transformLocalPoint(thDist, quatBuf['thumb-phalanx-distal'], THUMB_PAD_LOCAL, _tmpB);
+    const idxFloor = surfaceY(idxPad.x, idxPad.z);
+    const thFloor = surfaceY(thPad.x, thPad.z);
+
+    if (isLoop) {
+      out[k++] = (idxPad.x - thPad.x) * 195;
+      out[k++] = (idxPad.y - thPad.y) * 195;
+      out[k++] = (idxPad.z - thPad.z) * 195;
+
+      const desiredArchY = shaftCenterY + shaftRadius + idxChain.interRadius + 0.0055;
+      out[k++] = idxInt.y < desiredArchY ? (desiredArchY - idxInt.y) * 150 : (idxInt.y - desiredArchY) * 14;
+      out[k++] = (idxInt.z - 0.002) * 52;
+      out[k++] = idxInt.x * 18;
+
+      const dIdxProxShaft = segToShaftAxisDist(idxProx, idxInt, shaftCenterY);
+      const minProxClear = shaftRadius + idxR + 0.0018;
+      out[k++] = dIdxProxShaft < minProxClear ? (minProxClear - dIdxProxShaft) * 185 : 0;
+
+      const dIdxIntShaft = segToShaftAxisDist(idxInt, idxDist, shaftCenterY);
+      const minIntClear = shaftRadius + idxChain.interRadius + 0.0018;
+      out[k++] = dIdxIntShaft < minIntClear ? (minIntClear - dIdxIntShaft) * 185 : 0;
+
+      const dIdxDistShaft = segToShaftAxisDist(idxDist, idxTip, shaftCenterY);
+      const minDistClear = shaftRadius + idxChain.distalRadius + 0.0018;
+      out[k++] = dIdxDistShaft < minDistClear ? (minDistClear - dIdxDistShaft) * 185 : 0;
+
+      const dThShaft = segToShaftAxisDist(thProx, thTip, shaftCenterY);
+      const minThClear = shaftRadius + thR + 0.0032;
+      out[k++] = dThShaft < minThClear ? (minThClear - dThShaft) * 220 : (dThShaft - (minThClear + 0.0025)) * 16;
+
+      const maxThProxY = Math.max(0.011, shaftCenterY - shaftRadius - 0.011);
+      out[k++] = thProx.y > maxThProxY ? (thProx.y - maxThProxY) * 175 : 0;
+
+      const targetThY = Math.max(thFloor + 0.018, archHeight + 0.0022);
+      out[k++] = (thDist.y - targetThY) * 76;
+      const targetThZ = shaftRadius + 0.0142;
+      out[k++] = (thDist.z - targetThZ) * 78;
+      out[k++] = idxTip.z < shaftRadius + 0.0025 ? (shaftRadius + 0.0025 - idxTip.z) * 150 : 0;
+      out[k++] = thPad.y < thFloor + 0.008 ? (thFloor + 0.008 - thPad.y) * 115 : 0;
+      out[k++] = thDist.x * 16;
+      out[k++] = idxTip.y < archHeight + 0.0014 ? (archHeight + 0.0014 - idxTip.y) * 135 : 0;
+    } else {
+      const idxContactY = Math.min(idxPad.y, idxTip.y - 0.0038);
+      const idxPadWeight = postureKey === 'elevated' ? 165 : 125;
+      out[k++] = (idxContactY - (idxFloor + 0.0005)) * idxPadWeight;
+
+      const idxGroove = transformLocalPoint(idxProx, quatBuf['index-finger-phalanx-proximal'], INDEX_GROOVE_LOCAL, _tmpC);
+      const targetIdxZ = -(shaftRadius + (postureKey === 'rail-side-left' ? 0.0032 : 0.0022));
+      const targetIdxY = archHeight + shaftRadius * (postureKey === 'elevated' ? -0.10 : 0.15);
+      out[k++] = (idxGroove.z - targetIdxZ) * 88;
+      out[k++] = (idxGroove.y - targetIdxY) * (postureKey === 'elevated' ? 38 : 52);
+      out[k++] = idxGroove.x * 24;
+
+      const thGroove = transformLocalPoint(thDist, quatBuf['thumb-phalanx-distal'], THUMB_GROOVE_LOCAL, _tmpD);
+      const desiredThZ = Math.min(shaftRadius + thR + 0.0010, rightRailLimitZ - 0.006);
+      const desiredThY = Math.max(thFloor + 0.009, archHeight + shaftRadius * 0.25);
+      out[k++] = (thGroove.z - desiredThZ) * 86;
+      out[k++] = (thGroove.y - desiredThY) * 76;
+      out[k++] = (thGroove.x - 0.002) * 32;
+
+      const dIdxShaft = Math.min(
+        segToShaftAxisDist(idxProx, idxInt, shaftCenterY) - (shaftRadius + idxR + 0.0014),
+        segToShaftAxisDist(idxInt, idxDist, shaftCenterY) - (shaftRadius + idxChain.interRadius + 0.0014),
+      );
+      out[k++] = dIdxShaft < 0 ? -dIdxShaft * 180 : 0;
+
+      const dThShaft = segToShaftAxisDist(thProx, thTip, shaftCenterY) - (shaftRadius + thR + 0.0010);
+      out[k++] = dThShaft < 0 ? -dThShaft * 185 : 0;
+
+      out[k++] = thPad.y < thFloor + 0.005 ? (thFloor + 0.005 - thPad.y) * 110 : 0;
+      out[k++] = thTip.y < thFloor + 0.006 ? (thFloor + 0.006 - thTip.y) * 110 : 0;
+
+      const thExcessZ = thTip.z - (shaftRadius + 0.022);
+      out[k++] = thExcessZ > 0 ? thExcessZ * 55 : 0;
+
+      const idxInterFloor = surfaceY(idxInt.x, idxInt.z) + idxChain.interRadius + 0.002;
+      out[k++] = idxInt.y < idxInterFloor ? (idxInterFloor - idxInt.y) * 95 : 0;
+
+      const thIdxDist = segmentToSegmentDist(thProx, thTip, idxProx, idxInt) - (thR + idxR - 0.0015);
+      out[k++] = thIdxDist < 0 ? -thIdxDist * 90 : 0;
+
+      if (postureKey === 'rail-side-right' && Number.isFinite(rightRailLimitZ)) {
+        out[k++] = thTip.z > rightRailLimitZ ? (thTip.z - rightRailLimitZ) * 130 : 0;
+      } else {
+        out[k++] = 0;
+      }
+      out[k++] = idxTip.z > -shaftRadius - 0.006 ? (idxTip.z - (-shaftRadius - 0.006)) * 85 : 0;
+    }
+
+    return k;
+  };
+
+  const restoreCoreCol = (vars: Float64Array, col: number): void => {
+    unpack(vars, dof);
+    if (col < 0 || col < 6) {
+      evaluateWristFK(dof, posBuf, quatBuf);
+      evaluateThumbFK(rig, dof, posBuf, quatBuf);
+      evaluateFingerFK(rig, dof, 'index', posBuf, quatBuf);
+    } else if (col < 12) {
+      evaluateThumbFK(rig, dof, posBuf, quatBuf);
+    } else {
+      evaluateFingerFK(rig, dof, 'index', posBuf, quatBuf);
+    }
+  };
+
+  runProjectedLM(q, lo, hi, evalResiduals, restoreCoreCol, [5, 11, 15], isLoop ? 11 : 9, 2e-4, 1.5e-2);
+  unpack(q, dof);
+  clampAnatomicalDOF(dof);
+  evaluateWristFK(dof, posBuf, quatBuf);
+  evaluateThumbFK(rig, dof, posBuf, quatBuf);
+  evaluateFingerFK(rig, dof, 'index', posBuf, quatBuf);
+}
+
+function solveTripodFingersIK(
+  rig: HandRestRig,
+  dof: AnatomicalHandDOF,
+  prior: AnatomicalHandDOF,
+  archHeight: number,
+  shaftRadius: number,
+  isLoop: boolean,
+  surfaceY: LocalSurfaceHeightFn,
+  posBuf: Record<HandJointName, THREE.Vector3>,
+  quatBuf: Record<HandJointName, THREE.Quaternion>,
+): void {
+  const n = 14;
+  const q = new Float64Array(n);
+  const qPrior = new Float64Array(n);
+  const lo = new Float64Array(n);
+  const hi = new Float64Array(n);
+
+  const pack = (src: AnatomicalHandDOF, dst: Float64Array): void => {
+    dst[0] = src.fingers.middle.mcpFlex;
+    dst[1] = src.fingers.middle.mcpSplay;
+    dst[2] = src.fingers.middle.pipFlex;
+    dst[3] = src.fingers.middle.dipOffset;
+    dst[4] = src.fingers.ring.archFlex;
+    dst[5] = src.fingers.ring.mcpFlex;
+    dst[6] = src.fingers.ring.mcpSplay;
+    dst[7] = src.fingers.ring.pipFlex;
+    dst[8] = src.fingers.ring.dipOffset;
+    dst[9] = src.fingers.pinky.archFlex;
+    dst[10] = src.fingers.pinky.mcpFlex;
+    dst[11] = src.fingers.pinky.mcpSplay;
+    dst[12] = src.fingers.pinky.pipFlex;
+    dst[13] = src.fingers.pinky.dipOffset;
+  };
+
+  const unpack = (src: Float64Array, dst: AnatomicalHandDOF): void => {
+    dst.fingers.middle.mcpFlex = src[0];
+    dst.fingers.middle.mcpSplay = src[1];
+    dst.fingers.middle.pipFlex = src[2];
+    dst.fingers.middle.dipOffset = src[3];
+    dst.fingers.ring.archFlex = src[4];
+    dst.fingers.ring.mcpFlex = src[5];
+    dst.fingers.ring.mcpSplay = src[6];
+    dst.fingers.ring.pipFlex = src[7];
+    dst.fingers.ring.dipOffset = src[8];
+    dst.fingers.pinky.archFlex = src[9];
+    dst.fingers.pinky.mcpFlex = src[10];
+    dst.fingers.pinky.mcpSplay = src[11];
+    dst.fingers.pinky.pipFlex = src[12];
+    dst.fingers.pinky.dipOffset = src[13];
+  };
+
+  pack(dof, q);
+  pack(prior, qPrior);
+
+  const fLim = HAND_ROM_LIMITS.finger;
+  const maxDownFlex = isLoop ? fLim.mcpFlex[0] : -1.16;
+  const mcpFlexBounds: readonly [number, number] = [maxDownFlex, fLim.mcpFlex[1]];
+  const pinkyFlexBounds: readonly [number, number] = [isLoop ? fLim.mcpFlex[0] : -0.96, fLim.mcpFlex[1]];
+  const bounds: readonly (readonly [number, number])[] = [
+    mcpFlexBounds, fLim.mcpSplay, fLim.pipFlex, fLim.dipOffset,
+    fLim.archFlex.ring, mcpFlexBounds, fLim.mcpSplay, fLim.pipFlex, fLim.dipOffset,
+    fLim.archFlex.pinky, pinkyFlexBounds, fLim.mcpSplay, fLim.pipFlex, fLim.dipOffset,
+  ];
+  for (let i = 0; i < n; i++) {
+    lo[i] = bounds[i][0];
+    hi[i] = bounds[i][1];
+  }
+
+  const priorWeights = [
+    0.35, 0.70, 0.22, 0.85,
+    0.90, 0.35, 0.70, 0.22, 0.85,
+    0.90, 0.35, 0.70, 0.22, 0.85,
+  ];
+
+  const shaftCenterY = archHeight + shaftRadius;
+  const tripodFingers: readonly ('middle' | 'ring' | 'pinky')[] = ['middle', 'ring', 'pinky'];
+  const idxProx = posBuf['index-finger-phalanx-proximal'];
+  const idxInt = posBuf['index-finger-phalanx-intermediate'];
+  const idxDist = posBuf['index-finger-phalanx-distal'];
+  const idxTip = posBuf['index-finger-tip'];
+
+  const evalResiduals = (vars: Float64Array, out: Float64Array, dirtyCol: number): number => {
+    unpack(vars, dof);
+    if (dirtyCol < 0) {
+      evaluateFingerFK(rig, dof, 'middle', posBuf, quatBuf);
+      evaluateFingerFK(rig, dof, 'ring', posBuf, quatBuf);
+      evaluateFingerFK(rig, dof, 'pinky', posBuf, quatBuf);
+    } else if (dirtyCol < 4) {
+      evaluateFingerFK(rig, dof, 'middle', posBuf, quatBuf);
+    } else if (dirtyCol < 9) {
+      evaluateFingerFK(rig, dof, 'ring', posBuf, quatBuf);
+    } else {
+      evaluateFingerFK(rig, dof, 'pinky', posBuf, quatBuf);
+    }
+
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+      out[k++] = (vars[i] - qPrior[i]) * priorWeights[i];
+    }
+
+    for (const id of tripodFingers) {
+      const chain = FINGER_CHAINS[id];
+      const pProx = posBuf[chain.proximal];
+      const pInt = posBuf[chain.intermediate];
+      const pDist = posBuf[chain.distal];
+      const pTip = posBuf[chain.tip];
+
+      const pad = transformLocalPoint(pDist, quatBuf[chain.distal], chain.tipPadLocal, _tmpA);
+      const padFloor = surfaceY(pad.x, pad.z);
+      const contactY = Math.min(pad.y, pTip.y - 0.0038);
+      out[k++] = (contactY - (padFloor + 0.0005)) * 125;
+
+      const intFloor = surfaceY(pInt.x, pInt.z) + chain.interRadius + 0.002;
+      out[k++] = pInt.y < intFloor ? (intFloor - pInt.y) * 95 : 0;
+
+      const dShaft = Math.min(
+        segToShaftAxisDist(pProx, pInt, shaftCenterY) - (shaftRadius + chain.proxRadius + 0.002),
+        segToShaftAxisDist(pInt, pDist, shaftCenterY) - (shaftRadius + chain.interRadius + 0.002),
+        segToShaftAxisDist(pDist, pTip, shaftCenterY) - (shaftRadius + chain.distalRadius + 0.002),
+      );
+      out[k++] = dShaft < 0 ? -dShaft * 130 : 0;
+    }
+
+    const pairs: readonly (readonly [NonThumbFingerId, NonThumbFingerId])[] = [
+      ['index', 'middle'],
+      ['middle', 'ring'],
+      ['ring', 'pinky'],
+    ];
+    for (const [fA, fB] of pairs) {
+      const cA = FINGER_CHAINS[fA];
+      const cB = FINGER_CHAINS[fB];
+      const aInt = fA === 'index' ? idxInt : posBuf[cA.intermediate];
+      const aDist = fA === 'index' ? idxDist : posBuf[cA.distal];
+      const aTip = fA === 'index' ? idxTip : posBuf[cA.tip];
+      const bInt = posBuf[cB.intermediate];
+      const bDist = posBuf[cB.distal];
+      const bTip = posBuf[cB.tip];
+
+      const clearInt = segmentToSegmentDist(aInt, aDist, bInt, bDist) - (cA.interRadius + cB.interRadius + 0.0015);
+      const clearDist = segmentToSegmentDist(aDist, aTip, bDist, bTip) - (cA.distalRadius + cB.distalRadius + 0.0015);
+      const minClear = Math.min(clearInt, clearDist);
+      out[k++] = minClear < 0 ? -minClear * 145 : 0;
+    }
+
+    if (!isLoop) {
+      out[k++] = (dof.fingers.middle.pipFlex - dof.fingers.index.pipFlex) * 0.14;
+    } else {
+      out[k++] = 0;
+    }
+    out[k++] = (dof.fingers.ring.pipFlex - dof.fingers.middle.pipFlex) * 0.18;
+    out[k++] = (dof.fingers.pinky.pipFlex - dof.fingers.ring.pipFlex) * 0.18;
+
+    void idxProx;
+    return k;
+  };
+
+  const restoreTripodCol = (vars: Float64Array, col: number): void => {
+    unpack(vars, dof);
+    if (col < 0) {
+      evaluateFingerFK(rig, dof, 'middle', posBuf, quatBuf);
+      evaluateFingerFK(rig, dof, 'ring', posBuf, quatBuf);
+      evaluateFingerFK(rig, dof, 'pinky', posBuf, quatBuf);
+    } else if (col < 4) {
+      evaluateFingerFK(rig, dof, 'middle', posBuf, quatBuf);
+    } else if (col < 9) {
+      evaluateFingerFK(rig, dof, 'ring', posBuf, quatBuf);
+    } else {
+      evaluateFingerFK(rig, dof, 'pinky', posBuf, quatBuf);
+    }
+  };
+
+  runProjectedLM(q, lo, hi, evalResiduals, restoreTripodCol, [3, 8, 13], 8, 2e-4, 2e-2);
+  unpack(q, dof);
+  clampAnatomicalDOF(dof);
+  evaluateFingerFK(rig, dof, 'middle', posBuf, quatBuf);
+  evaluateFingerFK(rig, dof, 'ring', posBuf, quatBuf);
+  evaluateFingerFK(rig, dof, 'pinky', posBuf, quatBuf);
 }
 
 function buildNailFrame(
@@ -1291,378 +2192,21 @@ function buildNailFrame(
   return { position, quaternion };
 }
 
-function minLoopClearanceToShaft(
+function deriveAccessoryAndArmFrames(
   positions: Readonly<Record<HandJointName, THREE.Vector3>>,
-  shaftCenterY: number,
-  shaftRadius: number,
-): number {
-  const segs: readonly [HandJointName, HandJointName][] = [
-    ['index-finger-phalanx-proximal', 'index-finger-phalanx-intermediate'],
-    ['index-finger-phalanx-intermediate', 'index-finger-phalanx-distal'],
-    ['index-finger-phalanx-distal', 'index-finger-tip'],
-  ];
-  let minClear = Infinity;
-  for (const [aName, bName] of segs) {
-    const a = positions[aName];
-    const b = positions[bName];
-    const ay = a.y - shaftCenterY;
-    const az = a.z;
-    const dy = b.y - a.y;
-    const dz = b.z - a.z;
-    const lenSq = dy * dy + dz * dz;
-    const t = lenSq > 1e-10 ? THREE.MathUtils.clamp(-(ay * dy + az * dz) / lenSq, 0, 1) : 0;
-    const cy = ay + dy * t;
-    const cz = az + dz * t;
-    const clear = Math.hypot(cy, cz) - shaftRadius;
-    if (clear < minClear) minClear = clear;
-  }
-  return minClear;
-}
-
-export function solveHandSkeleton(
-  rig: HandRestRig,
+  quaternions: Readonly<Record<HandJointName, THREE.Quaternion>>,
   input: HandSolveInput,
-  tap: FingerTapSample = EMPTY_FINGER_TAP_SAMPLE,
-): SolvedHandPose {
-  const h = THREE.MathUtils.clamp(input.archHeight, MIN_ARCH_HEIGHT, MAX_ARCH_HEIGHT);
-  const sr = input.shaftRadius;
-  const tension = THREE.MathUtils.clamp(input.tension, 0, 1);
-  const raiseT = (h - MIN_ARCH_HEIGHT) / (MAX_ARCH_HEIGHT - MIN_ARCH_HEIGHT);
-  const postureKey = resolveHandPostureKey(input.posture, input.railSide);
-  const recipe = POSTURE_RECIPES[postureKey];
-  const gesturePose = GESTURE_PROFILES[input.gesture ?? 'classic-open'].pose;
-  const closedLoopActive =
-    gesturePose.loopIndexOnOpen && input.posture === 'open' && input.accessory !== 'cigarette';
-  const isFreeHandPosture =
-    input.posture === 'open' || input.posture === 'elevated' || input.posture === 'rail-side';
-  const applyGesturePose = gesturePose.loopIndexOnOpen ? closedLoopActive : isFreeHandPosture;
-  const indexLoopsOverCue = recipe.indexLoopsOverCue || closedLoopActive;
-  const wallDist = Math.max(0.024, Number.isFinite(input.sideRailDist) ? input.sideRailDist : 1);
-  const braceDrop = tension * 0.0009;
-
-  let wristX = THREE.MathUtils.lerp(recipe.wristOffsetLow[0], recipe.wristOffsetHigh[0], raiseT);
-  let wristY = THREE.MathUtils.lerp(recipe.wristOffsetLow[1], recipe.wristOffsetHigh[1], raiseT);
-  let wristZ = THREE.MathUtils.lerp(recipe.wristOffsetLow[2], recipe.wristOffsetHigh[2], raiseT) - (sr - 0.0053);
-
-  const minWristY = postureKey === 'rail-over' ? 0.024 : 0.025;
-  const targetArchWristY = h * recipe.archWristGain + 0.008;
-  wristY = Math.max(wristY * 0.35 + targetArchWristY * 0.65, minWristY) - braceDrop + tap.wristBreathY;
-
-  let wristOrient = lerpDelta(recipe.wristOrientLow, recipe.wristOrientHigh, raiseT);
-
-  const isLeftRail = postureKey === 'rail-side-left';
-  const isRightRail = postureKey === 'rail-side-right';
-  if (isLeftRail) {
-    const wristClimb = smoothstep(0.088, 0.036, wallDist);
-    wristY = Math.max(wristY, THREE.MathUtils.lerp(0.034, SIDE_RAIL_LEDGE_H + 0.010, wristClimb));
-    wristOrient = {
-      flex: wristOrient.flex - 0.04 * wristClimb,
-      splay: wristOrient.splay + 0.02 * wristClimb,
-      roll: wristOrient.roll - 0.32 * wristClimb,
-    };
-  }
-
-  if (applyGesturePose && gesturePose.wristLiftY > 0) {
-    const lowArchLiftScale = 0.5 + 0.5 * smoothstep(0.014, 0.022, h);
-    wristY = Math.min(MAX_ARCH_HEIGHT + 0.012, wristY + gesturePose.wristLiftY * lowArchLiftScale);
-  }
-  if (applyGesturePose && gesturePose.wristPitchDelta !== 0) {
-    wristOrient = {
-      flex: wristOrient.flex + gesturePose.wristPitchDelta,
-      splay: wristOrient.splay,
-      roll: wristOrient.roll,
-    };
-  }
-
-  const positions = {} as Record<HandJointName, THREE.Vector3>;
-  const quaternions = {} as Record<HandJointName, THREE.Quaternion>;
-
-  const wristPos = new THREE.Vector3(wristX, wristY, wristZ);
-  deltaToQuat(wristOrient.flex + tap.wristBreathPitch, wristOrient.splay, wristOrient.roll, _tmpQ);
-  const wristQuat = WRIST_BASE_QUAT.clone().multiply(_tmpQ).normalize();
-
-  positions['wrist'] = wristPos;
-  quaternions['wrist'] = wristQuat;
-
-  for (const fingerId of NON_THUMB_FINGERS) {
-    const chain = FINGER_CHAINS[fingerId];
-    const isLoopIndex = indexLoopsOverCue && fingerId === 'index';
-    const rawRecipe = closedLoopActive && fingerId === 'index' ? CLOSED_LOOP_INDEX : recipe.fingers[fingerId];
-    const gestureSplay = applyGesturePose && fingerId !== 'index' ? gesturePose.tripodSplay[fingerId] : 0;
-    const baseRecipe: FingerPoseRecipe =
-      gestureSplay !== 0
-        ? {
-            metacarpal: rawRecipe.metacarpal,
-            proximal: delta(
-              rawRecipe.proximal.flex,
-              rawRecipe.proximal.splay + gestureSplay,
-              rawRecipe.proximal.roll,
-            ),
-            intermediate: rawRecipe.intermediate,
-            distal: rawRecipe.distal,
-          }
-        : rawRecipe;
-    const tapF = tap.fingers[fingerId];
-    const joints: readonly HandJointName[] = [
-      chain.metacarpal,
-      chain.proximal,
-      chain.intermediate,
-      chain.distal,
-      chain.tip,
-    ];
-
-    let floorY = 0;
-    let splayTrim = 0;
-    if (isLeftRail && !isLoopIndex) {
-      propagateChain(
-        rig,
-        wristPos,
-        wristQuat,
-        joints,
-        [baseRecipe.metacarpal, baseRecipe.proximal, baseRecipe.intermediate, baseRecipe.distal, ZERO_DELTA],
-        positions,
-        quaternions,
-      );
-      const probeTip = sampleDistalPadPoint(
-        positions[chain.distal],
-        quaternions[chain.distal],
-        chain.tipPadLocal,
-        _tmpV,
-      );
-      if (probeTip.z < -wallDist + 0.008) {
-        if (fingerId === 'index' && wallDist > sr + 0.024) {
-          splayTrim = -0.10;
-        } else {
-          floorY = SIDE_RAIL_LEDGE_H;
-        }
-      }
-    }
-
-    let groundAdjust = 0;
-    if (!isLoopIndex) {
-      let lo = -1.20;
-      let hi = 0.90;
-      for (let iter = 0; iter < 12; iter++) {
-        const mid = (lo + hi) * 0.5;
-        propagateChain(
-          rig,
-          wristPos,
-          wristQuat,
-          joints,
-          [
-            baseRecipe.metacarpal,
-            delta(baseRecipe.proximal.flex + mid * 0.30, baseRecipe.proximal.splay + splayTrim, baseRecipe.proximal.roll),
-            delta(baseRecipe.intermediate.flex + mid * 0.55, baseRecipe.intermediate.splay, baseRecipe.intermediate.roll),
-            delta(baseRecipe.distal.flex + mid * 0.15, baseRecipe.distal.splay, baseRecipe.distal.roll),
-            ZERO_DELTA,
-          ],
-          positions,
-          quaternions,
-        );
-        const padPt = sampleDistalPadPoint(
-          positions[chain.distal],
-          quaternions[chain.distal],
-          chain.tipPadLocal,
-          _tmpV,
-        );
-        if (padPt.y < floorY + 0.0006) {
-          lo = mid;
-        } else {
-          hi = mid;
-        }
-      }
-      groundAdjust = (lo + hi) * 0.5;
-    }
-
-    const finalProxFlex = baseRecipe.proximal.flex + groundAdjust * 0.30 + tapF.mcpFlex;
-    const finalInterFlex = baseRecipe.intermediate.flex + groundAdjust * 0.55 + tapF.pipFlex;
-    const finalDistFlex = baseRecipe.distal.flex + groundAdjust * 0.15 + tapF.dipFlex;
-
-    propagateChain(
-      rig,
-      wristPos,
-      wristQuat,
-      joints,
-      [
-        baseRecipe.metacarpal,
-        delta(finalProxFlex, baseRecipe.proximal.splay + splayTrim + tapF.splay, baseRecipe.proximal.roll),
-        delta(finalInterFlex, baseRecipe.intermediate.splay, baseRecipe.intermediate.roll),
-        delta(finalDistFlex, baseRecipe.distal.splay, baseRecipe.distal.roll),
-        ZERO_DELTA,
-      ],
-      positions,
-      quaternions,
-    );
-
-    if (closedLoopActive && isLoopIndex) {
-      const shaftCenterY = h + sr;
-      const minClearance = 0.009;
-      for (let liftStep = 1; liftStep <= 8; liftStep++) {
-        const clear = minLoopClearanceToShaft(positions, shaftCenterY, sr);
-        const archAbove = positions['index-finger-phalanx-intermediate'].y >= shaftCenterY + minClearance;
-        const tipAboveCloth = positions['index-finger-tip'].y >= 0.006;
-        if (clear >= minClearance && archAbove && tipAboveCloth) break;
-        const lift = liftStep * 0.06;
-        propagateChain(
-          rig,
-          wristPos,
-          wristQuat,
-          joints,
-          [
-            baseRecipe.metacarpal,
-            delta(finalProxFlex + lift, baseRecipe.proximal.splay + splayTrim + tapF.splay, baseRecipe.proximal.roll),
-            delta(finalInterFlex + lift * 0.25, baseRecipe.intermediate.splay, baseRecipe.intermediate.roll),
-            delta(finalDistFlex, baseRecipe.distal.splay, baseRecipe.distal.roll),
-            ZERO_DELTA,
-          ],
-          positions,
-          quaternions,
-        );
-      }
-    }
-
-    if (!isLoopIndex) {
-      const padPt = sampleDistalPadPoint(
-        positions[chain.distal],
-        quaternions[chain.distal],
-        chain.tipPadLocal,
-        _tmpV,
-      );
-      if (padPt.y < floorY) {
-        const deficit = floorY - padPt.y;
-        const liftFlex = THREE.MathUtils.clamp(deficit / 0.065, 0, 0.45);
-        propagateChain(
-          rig,
-          wristPos,
-          wristQuat,
-          joints,
-          [
-            baseRecipe.metacarpal,
-            delta(finalProxFlex + liftFlex, baseRecipe.proximal.splay + splayTrim + tapF.splay, baseRecipe.proximal.roll),
-            delta(finalInterFlex, baseRecipe.intermediate.splay, baseRecipe.intermediate.roll),
-            delta(finalDistFlex, baseRecipe.distal.splay, baseRecipe.distal.roll),
-            ZERO_DELTA,
-          ],
-          positions,
-          quaternions,
-        );
-      }
-    }
-  }
-
-  const thumbRecipe: ThumbPoseRecipe = {
-    metacarpal: lerpDelta(recipe.thumb.metacarpal, recipe.thumbHigh.metacarpal, raiseT),
-    proximal: lerpDelta(recipe.thumb.proximal, recipe.thumbHigh.proximal, raiseT),
-    distal: lerpDelta(recipe.thumb.distal, recipe.thumbHigh.distal, raiseT),
-  };
-
-  const tapThumb = tap.fingers.thumb;
-  const thumbJoints: readonly HandJointName[] = [
-    'thumb-metacarpal',
-    'thumb-phalanx-proximal',
-    'thumb-phalanx-distal',
-    'thumb-tip',
-  ];
-
-  const lowArchClearExtra = (1 - smoothstep(0.015, 0.025, h)) * 0.0028;
-  const targetThumbY = THREE.MathUtils.clamp(
-    h
-      - (
-        postureKey === 'elevated'
-          ? 0.0078
-          : postureKey === 'rail-side-left'
-            ? 0.0124
-            : postureKey === 'rail-frozen'
-              ? 0.0072 + lowArchClearExtra
-              : 0.0068 + lowArchClearExtra
-      )
-      + (applyGesturePose ? gesturePose.thumbTargetYOffset : 0),
-    0.0040,
-    h - 0.0045,
-  );
-  let targetThumbZ = sr + 0.0156 + (applyGesturePose ? gesturePose.thumbTargetZOffset : 0);
-  if (isRightRail) {
-    targetThumbZ = Math.max(sr + 0.0144, Math.min(targetThumbZ, wallDist - 0.0100));
-  } else if (indexLoopsOverCue) {
-    targetThumbZ = Math.max(targetThumbZ, sr + 0.0168);
-  }
-
-  let thumbSplayAdj = 0;
-  let thumbFlexAdj = 0;
-
-  const evalThumbAt = (flexAdj: number, splayAdj: number): void => {
-    propagateChain(
-      rig,
-      wristPos,
-      wristQuat,
-      thumbJoints,
-      [
-        delta(
-          thumbRecipe.metacarpal.flex + flexAdj * 0.68 + tapThumb.mcpFlex,
-          thumbRecipe.metacarpal.splay + splayAdj * 0.55 + tapThumb.splay,
-          thumbRecipe.metacarpal.roll,
-        ),
-        delta(
-          thumbRecipe.proximal.flex + flexAdj * 0.32 + tapThumb.pipFlex,
-          thumbRecipe.proximal.splay + splayAdj * 0.45,
-          thumbRecipe.proximal.roll,
-        ),
-        thumbRecipe.distal,
-        ZERO_DELTA,
-      ],
-      positions,
-      quaternions,
-    );
-  };
-
-  for (let outer = 0; outer < 3; outer++) {
-    let sLo = -0.78;
-    let sHi = 0.65;
-    for (let iter = 0; iter < 8; iter++) {
-      const mid = (sLo + sHi) * 0.5;
-      evalThumbAt(thumbFlexAdj, mid);
-      if (positions['thumb-phalanx-distal'].y < targetThumbY) {
-        sLo = mid;
-      } else {
-        sHi = mid;
-      }
-    }
-    thumbSplayAdj = (sLo + sHi) * 0.5;
-
-    let fLo = -0.45;
-    let fHi = 0.45;
-    for (let iter = 0; iter < 8; iter++) {
-      const mid = (fLo + fHi) * 0.5;
-      evalThumbAt(mid, thumbSplayAdj);
-      if (positions['thumb-phalanx-distal'].z < targetThumbZ) {
-        fLo = mid;
-      } else {
-        fHi = mid;
-      }
-    }
-    thumbFlexAdj = (fLo + fHi) * 0.5;
-  }
-
-  evalThumbAt(thumbFlexAdj, thumbSplayAdj);
-
-  // Guard against proximal thumb tissue rising into the cue shaft (e.g. high-wrist master-arch at low arch)
-  const shaftCenterY = h + sr;
-  const minThumbProxClear = sr + 0.0136;
-  for (let guard = 0; guard < 8; guard++) {
-    const a = positions['thumb-phalanx-proximal'];
-    const b = positions['thumb-phalanx-distal'];
-    const ay = a.y - shaftCenterY;
-    const az = a.z;
-    const dy = b.y - a.y;
-    const dz = b.z - a.z;
-    const lenSq = dy * dy + dz * dz;
-    const t = lenSq > 1e-10 ? THREE.MathUtils.clamp(-(ay * dy + az * dz) / lenSq, 0, 1) : 0;
-    const distToShaft = Math.hypot(ay + dy * t, az + dz * t);
-    if (distToShaft >= minThumbProxClear) break;
-    if (positions['thumb-tip'].y < 0.0075 || positions['thumb-phalanx-distal'].y < 0.0075) break;
-    thumbSplayAdj -= 0.035;
-    evalThumbAt(thumbFlexAdj, thumbSplayAdj);
-  }
+  indexLoopsOverCue: boolean,
+  isLeftRail: boolean,
+): {
+  arm: ArmChainPose;
+  wristFrame: TransformFrame;
+  ringFrame: TransformFrame;
+  cigaretteFrame: TransformFrame;
+  nailFrames: Record<FingerId, TransformFrame>;
+} {
+  const wristPos = positions['wrist'];
+  const wristQuat = quaternions['wrist'];
 
   const wristMountPos = new THREE.Vector3(-0.0011, -0.0008, 0.011)
     .applyQuaternion(wristQuat)
@@ -1673,7 +2217,7 @@ export function solveHandSkeleton(
     posture: input.posture,
     railSide: input.railSide,
     sideRailDist: input.sideRailDist,
-    archHeight: h,
+    archHeight: clamp(input.archHeight, MIN_ARCH_HEIGHT, MAX_ARCH_HEIGHT),
     reachDist: input.reachDist,
     armFloorY: input.armFloorY,
   });
@@ -1688,7 +2232,7 @@ export function solveHandSkeleton(
     .setFromRotationMatrix(_tmpMat.makeBasis(wristFwd, wristUp, wristRight))
     .normalize();
   const wristFrame: TransformFrame = {
-    position: wristMountPos.clone(),
+    position: wristMountPos,
     quaternion: wristFrameQuat,
   };
 
@@ -1731,41 +2275,423 @@ export function solveHandSkeleton(
   };
 
   const nailFrames: Record<FingerId, TransformFrame> = {
-    thumb: buildNailFrame(
-      positions['thumb-phalanx-distal'],
-      quaternions['thumb-phalanx-distal'],
-      THUMB_NAIL_LOCAL,
-    ),
-    index: buildNailFrame(
-      positions['index-finger-phalanx-distal'],
-      quaternions['index-finger-phalanx-distal'],
-      FINGER_CHAINS.index.nailLocal,
-    ),
-    middle: buildNailFrame(
-      positions['middle-finger-phalanx-distal'],
-      quaternions['middle-finger-phalanx-distal'],
-      FINGER_CHAINS.middle.nailLocal,
-    ),
-    ring: buildNailFrame(
-      positions['ring-finger-phalanx-distal'],
-      quaternions['ring-finger-phalanx-distal'],
-      FINGER_CHAINS.ring.nailLocal,
-    ),
-    pinky: buildNailFrame(
-      positions['pinky-finger-phalanx-distal'],
-      quaternions['pinky-finger-phalanx-distal'],
-      FINGER_CHAINS.pinky.nailLocal,
-    ),
+    thumb: buildNailFrame(positions['thumb-phalanx-distal'], quaternions['thumb-phalanx-distal'], THUMB_NAIL_LOCAL),
+    index: buildNailFrame(positions['index-finger-phalanx-distal'], quaternions['index-finger-phalanx-distal'], FINGER_CHAINS.index.nailLocal),
+    middle: buildNailFrame(positions['middle-finger-phalanx-distal'], quaternions['middle-finger-phalanx-distal'], FINGER_CHAINS.middle.nailLocal),
+    ring: buildNailFrame(positions['ring-finger-phalanx-distal'], quaternions['ring-finger-phalanx-distal'], FINGER_CHAINS.ring.nailLocal),
+    pinky: buildNailFrame(positions['pinky-finger-phalanx-distal'], quaternions['pinky-finger-phalanx-distal'], FINGER_CHAINS.pinky.nailLocal),
   };
+
+  return { arm, wristFrame, ringFrame, cigaretteFrame, nailFrames };
+}
+
+function computePsdWeights(dof: AnatomicalHandDOF, tension: number): readonly [number, number, number] {
+  const avgPip =
+    (-dof.fingers.index.pipFlex - dof.fingers.middle.pipFlex - dof.fingers.ring.pipFlex - dof.fingers.pinky.pipFlex)
+    * 0.25;
+  const pipWeight = clamp((avgPip - 0.28) / 1.05, 0, 1);
+  const thumbOppose = clamp((dof.thumb.cmcAbd - 0.15) * 0.8 + Math.max(0, -dof.thumb.cmcFlex) * 0.9, 0, 1);
+  const padContact = clamp(0.45 + tension * 0.55, 0, 1);
+  return [pipWeight, thumbOppose, padContact];
+}
+
+function applyTapAndFloorGuard(
+  rig: HandRestRig,
+  dof: AnatomicalHandDOF,
+  input: HandSolveInput,
+  tap: FingerTapSample,
+  postureKey: HandPostureKey,
+  isLoop: boolean,
+  isLeftRail: boolean,
+  surfaceY: LocalSurfaceHeightFn,
+  positions: Record<HandJointName, THREE.Vector3>,
+  quaternions: Record<HandJointName, THREE.Quaternion>,
+  forceFK: boolean,
+): SolvedHandPose {
+  const hasTap = tap.activeAmount > 1e-4 || tap.wristBreathY !== 0 || tap.wristBreathPitch !== 0;
+  if (hasTap) {
+    dof.wristPos[1] += tap.wristBreathY;
+    dof.wristPitch = clamp(
+      dof.wristPitch + tap.wristBreathPitch,
+      HAND_ROM_LIMITS.wristPitch[0],
+      HAND_ROM_LIMITS.wristPitch[1],
+    );
+    for (const id of NON_THUMB_FINGERS) {
+      if (isLoop && id === 'index') continue;
+      const tf = tap.fingers[id];
+      if (tf.mcpFlex === 0 && tf.pipFlex === 0 && tf.splay === 0) continue;
+      const f = dof.fingers[id];
+      f.mcpFlex = clamp(f.mcpFlex + tf.mcpFlex, HAND_ROM_LIMITS.finger.mcpFlex[0], HAND_ROM_LIMITS.finger.mcpFlex[1]);
+      f.pipFlex = clamp(f.pipFlex + tf.pipFlex, HAND_ROM_LIMITS.finger.pipFlex[0], HAND_ROM_LIMITS.finger.pipFlex[1]);
+      f.mcpSplay = effectiveMcpSplay(f.mcpFlex, f.mcpSplay + tf.splay);
+    }
+    const tt = tap.fingers.thumb;
+    if (tt.mcpFlex !== 0 || tt.splay !== 0) {
+      dof.thumb.cmcAbd = clamp(dof.thumb.cmcAbd + tt.splay * 0.4, HAND_ROM_LIMITS.thumb.cmcAbd[0], HAND_ROM_LIMITS.thumb.cmcAbd[1]);
+      dof.thumb.mcpFlex = clamp(dof.thumb.mcpFlex + tt.mcpFlex * 0.3, HAND_ROM_LIMITS.thumb.mcpFlex[0], HAND_ROM_LIMITS.thumb.mcpFlex[1]);
+    }
+    clampAnatomicalDOF(dof);
+    evaluateFullFK(rig, dof, positions, quaternions);
+  } else if (forceFK) {
+    evaluateFullFK(rig, dof, positions, quaternions);
+  }
+
+  for (const id of NON_THUMB_FINGERS) {
+    if (isLoop && id === 'index') continue;
+    const chain = FINGER_CHAINS[id];
+    const pad = transformLocalPoint(positions[chain.distal], quaternions[chain.distal], chain.tipPadLocal, _tmpA);
+    const tipP = positions[chain.tip];
+    const fl = surfaceY(pad.x, pad.z);
+    const contactY = Math.min(pad.y, tipP.y - 0.0035);
+    if (contactY < fl) {
+      const deficit = fl - contactY;
+      dof.fingers[id].mcpFlex = clamp(
+        dof.fingers[id].mcpFlex + clamp(deficit / 0.068, 0, 0.28),
+        HAND_ROM_LIMITS.finger.mcpFlex[0],
+        HAND_ROM_LIMITS.finger.mcpFlex[1],
+      );
+      evaluateFingerFK(rig, dof, id, positions, quaternions);
+    }
+  }
+
+  const tension = clamp(input.tension, 0, 1);
+  const derived = deriveAccessoryAndArmFrames(positions, quaternions, input, isLoop, isLeftRail);
+  const psdWeights = computePsdWeights(dof, tension);
 
   return {
     postureKey,
+    dof,
+    psdWeights,
     positions,
     quaternions,
-    arm,
-    wristFrame,
-    ringFrame,
-    cigaretteFrame,
-    nailFrames,
+    ...derived,
   };
+}
+
+export function applyTapOverlayToPose(
+  rig: HandRestRig,
+  basePose: SolvedHandPose,
+  input: HandSolveInput,
+  tap: FingerTapSample,
+): SolvedHandPose {
+  const dof = cloneDOF(basePose.dof);
+  const postureKey = basePose.postureKey;
+  const isLoop = CANONICAL_POSTURES[postureKey].loopIndexOverCue;
+  const isLeftRail = postureKey === 'rail-side-left';
+  const surfaceY = defaultLocalSurfaceY(input);
+  const { positions, quaternions } = createZeroPoseBuffers();
+  return applyTapAndFloorGuard(rig, dof, input, tap, postureKey, isLoop, isLeftRail, surfaceY, positions, quaternions, true);
+}
+
+export function solveHandSkeleton(
+  rig: HandRestRig,
+  input: HandSolveInput,
+  tap: FingerTapSample = EMPTY_FINGER_TAP_SAMPLE,
+): SolvedHandPose {
+  const h = clamp(input.archHeight, MIN_ARCH_HEIGHT, MAX_ARCH_HEIGHT);
+  const sr = input.shaftRadius;
+  const tension = clamp(input.tension, 0, 1);
+  const raiseT = (h - MIN_ARCH_HEIGHT) / (MAX_ARCH_HEIGHT - MIN_ARCH_HEIGHT);
+  const gesture = input.gesture ?? 'classic-open';
+  const accessory = input.accessory ?? 'none';
+  const postureKey = resolveHandPostureKey(input.posture, input.railSide, gesture, accessory);
+  const canonical = CANONICAL_POSTURES[postureKey];
+  const gesturePose = GESTURE_PROFILES[gesture].pose;
+  const isFreeHandPosture =
+    input.posture === 'open' || input.posture === 'elevated' || input.posture === 'rail-side';
+  const applyGesturePose = gesturePose.loopIndexOnOpen ? postureKey === 'closed-loop' : isFreeHandPosture;
+  const isLoop = canonical.loopIndexOverCue;
+  const surfaceY = defaultLocalSurfaceY(input);
+  const isLeftRail = postureKey === 'rail-side-left';
+  const isRightRail = postureKey === 'rail-side-right';
+
+  const prior = cloneDOF(canonical.base);
+  const archSynergyAmp = raiseT * canonical.archSynergy + (applyGesturePose ? gesturePose.archLiftSynergy : 0);
+  const spreadSynergyAmp = canonical.spreadSynergy + (applyGesturePose ? gesturePose.spreadSynergy : 0);
+  applyPosturalSynergies(prior, archSynergyAmp, spreadSynergyAmp, 0, isLoop ? 0.35 : 0.0, isLoop);
+
+  const braceDrop = tension * 0.0008;
+  if (isLoop) {
+    prior.wristPos[1] = Math.max(0.029, h + 0.004) - braceDrop;
+  } else if (postureKey === 'elevated') {
+    prior.wristPos[1] = clamp(h + 0.002, 0.046, 0.084) - braceDrop;
+  } else {
+    prior.wristPos[1] = Math.max(0.025, prior.wristPos[1] * 0.55 + (h * canonical.archGainY + 0.008) * 0.45) - braceDrop;
+  }
+  prior.wristPos[2] -= (sr - 0.0053);
+
+  if (isLeftRail && Number.isFinite(input.sideRailDist)) {
+    const climb = smoothstep(0.095, 0.036, Math.max(0.024, input.sideRailDist));
+    prior.wristPos[1] = Math.max(prior.wristPos[1], THREE.MathUtils.lerp(0.030, SIDE_RAIL_LEDGE_H + 0.004, climb));
+    prior.wristRoll -= 0.24 * climb;
+  }
+
+  if (applyGesturePose && gesturePose.wristLiftY > 0) {
+    const lowArchScale = 0.5 + 0.5 * smoothstep(0.014, 0.022, h);
+    prior.wristPos[1] = Math.min(MAX_ARCH_HEIGHT + 0.014, prior.wristPos[1] + gesturePose.wristLiftY * lowArchScale);
+  }
+  if (applyGesturePose && gesturePose.wristPitchDelta !== 0) {
+    prior.wristPitch += gesturePose.wristPitchDelta;
+  }
+  clampAnatomicalDOF(prior);
+
+  const dof = cloneDOF(prior);
+  const { positions, quaternions } = createZeroPoseBuffers();
+  const rightWallDist = isRightRail ? Math.max(0.024, input.sideRailDist) : Infinity;
+
+  const palmLiftY = applyGesturePose && gesturePose.wristLiftY > 0
+    ? gesturePose.wristLiftY * (0.5 + 0.5 * smoothstep(0.014, 0.022, h))
+    : 0;
+
+  solveBridgeCoreIK(
+    rig,
+    dof,
+    prior,
+    postureKey,
+    h,
+    sr,
+    isLoop,
+    canonical.groundPalmHeel,
+    palmLiftY,
+    rightWallDist,
+    surfaceY,
+    positions,
+    quaternions,
+  );
+
+  solveTripodFingersIK(
+    rig,
+    dof,
+    prior,
+    h,
+    sr,
+    isLoop,
+    surfaceY,
+    positions,
+    quaternions,
+  );
+
+  return applyTapAndFloorGuard(rig, dof, input, tap, postureKey, isLoop, isLeftRail, surfaceY, positions, quaternions, false);
+}
+
+interface JointInertialState {
+  posOff: THREE.Vector3;
+  posVel: THREE.Vector3;
+  rotOff: THREE.Vector3;
+  rotVel: THREE.Vector3;
+  curPos: THREE.Vector3;
+  curQuat: THREE.Quaternion;
+}
+
+const _qDelta = new THREE.Quaternion();
+const _qAxis = new THREE.Vector3();
+
+function quatToRotVec(q: THREE.Quaternion, out: THREE.Vector3): THREE.Vector3 {
+  let w = q.w;
+  let x = q.x;
+  let y = q.y;
+  let z = q.z;
+  if (w < 0) {
+    w = -w;
+    x = -x;
+    y = -y;
+    z = -z;
+  }
+  const sinHalf = Math.hypot(x, y, z);
+  if (sinHalf < 1e-7) {
+    return out.set(x * 2, y * 2, z * 2);
+  }
+  const angle = 2 * Math.atan2(sinHalf, w);
+  const scale = angle / sinHalf;
+  return out.set(x * scale, y * scale, z * scale);
+}
+
+function rotVecToQuat(v: THREE.Vector3, out: THREE.Quaternion): THREE.Quaternion {
+  const angle = v.length();
+  if (angle < 1e-7) {
+    return out.set(v.x * 0.5, v.y * 0.5, v.z * 0.5, 1).normalize();
+  }
+  const half = angle * 0.5;
+  const s = Math.sin(half) / angle;
+  return out.set(v.x * s, v.y * s, v.z * s, Math.cos(half)).normalize();
+}
+
+function decaySpringVec3(off: THREE.Vector3, vel: THREE.Vector3, halfLife: number, dt: number): void {
+  const y = (4 * 0.6931471805599453) / Math.max(1e-4, halfLife);
+  const eydt = Math.exp(-y * dt);
+
+  const j1x = vel.x + off.x * y;
+  const j1y = vel.y + off.y * y;
+  const j1z = vel.z + off.z * y;
+
+  off.x = eydt * (off.x + j1x * dt);
+  off.y = eydt * (off.y + j1y * dt);
+  off.z = eydt * (off.z + j1z * dt);
+
+  vel.x = eydt * (vel.x - j1x * y * dt);
+  vel.y = eydt * (vel.y - j1y * y * dt);
+  vel.z = eydt * (vel.z - j1z * y * dt);
+}
+
+export class HandPoseInertializer {
+  private initialized = false;
+  private lastPostureKey: HandPostureKey | null = null;
+  private activeHalfLife = 0.032;
+  private transitionRemaining = 0;
+  private targetPose: SolvedHandPose | null = null;
+  private targetInput: HandSolveInput | null = null;
+  private readonly joints = {} as Record<HandJointName, JointInertialState>;
+  private readonly psdSprings: [SpringScalar, SpringScalar, SpringScalar] = [
+    { pos: 0, vel: 0 },
+    { pos: 0, vel: 0 },
+    { pos: 0, vel: 0 },
+  ];
+
+  constructor() {
+    for (const name of HAND_JOINT_NAMES) {
+      this.joints[name] = {
+        posOff: new THREE.Vector3(),
+        posVel: new THREE.Vector3(),
+        rotOff: new THREE.Vector3(),
+        rotVel: new THREE.Vector3(),
+        curPos: new THREE.Vector3(),
+        curQuat: new THREE.Quaternion(),
+      };
+    }
+  }
+
+  reset(): void {
+    this.initialized = false;
+    this.lastPostureKey = null;
+    this.activeHalfLife = 0.032;
+    this.transitionRemaining = 0;
+    this.targetPose = null;
+    this.targetInput = null;
+    for (const name of HAND_JOINT_NAMES) {
+      const j = this.joints[name];
+      j.posOff.set(0, 0, 0);
+      j.posVel.set(0, 0, 0);
+      j.rotOff.set(0, 0, 0);
+      j.rotVel.set(0, 0, 0);
+    }
+    for (const s of this.psdSprings) {
+      s.pos = 0;
+      s.vel = 0;
+    }
+  }
+
+  compensateRootShiftY(deltaRootY: number): void {
+    if (!this.initialized || Math.abs(deltaRootY) < 1e-7) return;
+    for (const name of HAND_JOINT_NAMES) {
+      this.joints[name].curPos.y -= deltaRootY;
+    }
+  }
+
+  updateTarget(pose: SolvedHandPose, input: HandSolveInput, snap = false): void {
+    const postureChanged = this.lastPostureKey !== null && this.lastPostureKey !== pose.postureKey;
+    this.lastPostureKey = pose.postureKey;
+    this.targetPose = pose;
+    this.targetInput = input;
+
+    if (!this.initialized || snap) {
+      for (const name of HAND_JOINT_NAMES) {
+        const j = this.joints[name];
+        j.curPos.copy(pose.positions[name]);
+        j.curQuat.copy(pose.quaternions[name]);
+        j.posOff.set(0, 0, 0);
+        j.posVel.set(0, 0, 0);
+        j.rotOff.set(0, 0, 0);
+        j.rotVel.set(0, 0, 0);
+      }
+      for (let i = 0; i < 3; i++) {
+        this.psdSprings[i].pos = pose.psdWeights[i];
+        this.psdSprings[i].vel = 0;
+      }
+      this.initialized = true;
+      this.activeHalfLife = 0.032;
+      this.transitionRemaining = 0;
+      return;
+    }
+
+    if (postureChanged) {
+      this.activeHalfLife = 0.088;
+      this.transitionRemaining = 0.36;
+    } else if (this.transitionRemaining <= 0 || this.isSettled()) {
+      this.activeHalfLife = 0.032;
+      this.transitionRemaining = 0;
+    }
+
+    for (const name of HAND_JOINT_NAMES) {
+      const j = this.joints[name];
+      j.posOff.subVectors(j.curPos, pose.positions[name]);
+      _qDelta.copy(pose.quaternions[name]).invert().premultiply(j.curQuat).normalize();
+      quatToRotVec(_qDelta, j.rotOff);
+    }
+  }
+
+  setTarget(pose: SolvedHandPose, input: HandSolveInput, snap = false): SolvedHandPose {
+    const wasUninitialized = !this.initialized;
+    this.updateTarget(pose, input, snap);
+    if (wasUninitialized || snap) {
+      return pose;
+    }
+    return this.buildOutput();
+  }
+
+  step(dt: number): SolvedHandPose | null {
+    if (!this.initialized || !this.targetPose || !this.targetInput) return null;
+    const safeDt = clamp(Number.isFinite(dt) ? dt : 0, 0, 0.1);
+    if (safeDt > 0) {
+      if (this.transitionRemaining > 0) {
+        this.transitionRemaining = Math.max(0, this.transitionRemaining - safeDt);
+        if (this.transitionRemaining <= 0) {
+          this.activeHalfLife = 0.032;
+        }
+      }
+      for (const name of HAND_JOINT_NAMES) {
+        const j = this.joints[name];
+        decaySpringVec3(j.posOff, j.posVel, this.activeHalfLife, safeDt);
+        decaySpringVec3(j.rotOff, j.rotVel, this.activeHalfLife, safeDt);
+        j.curPos.copy(this.targetPose.positions[name]).add(j.posOff);
+        rotVecToQuat(j.rotOff, _qDelta);
+        j.curQuat.copy(_qDelta).multiply(this.targetPose.quaternions[name]).normalize();
+      }
+      for (let i = 0; i < 3; i++) {
+        stepCriticalSpring(this.psdSprings[i], this.targetPose.psdWeights[i], this.activeHalfLife, safeDt);
+      }
+    }
+    return this.buildOutput();
+  }
+
+  isSettled(): boolean {
+    if (!this.initialized) return true;
+    for (const name of HAND_JOINT_NAMES) {
+      const j = this.joints[name];
+      if (j.posOff.lengthSq() > 1e-8 || j.rotOff.lengthSq() > 1e-6) return false;
+    }
+    return true;
+  }
+
+  private buildOutput(): SolvedHandPose {
+    const target = this.targetPose!;
+    const input = this.targetInput!;
+    const positions = {} as Record<HandJointName, THREE.Vector3>;
+    const quaternions = {} as Record<HandJointName, THREE.Quaternion>;
+    for (const name of HAND_JOINT_NAMES) {
+      positions[name] = this.joints[name].curPos.clone();
+      quaternions[name] = this.joints[name].curQuat.clone();
+    }
+    const isLoop = target.postureKey === 'closed-loop' || target.postureKey === 'rail-frozen';
+    const isLeftRail = target.postureKey === 'rail-side-left';
+    const derived = deriveAccessoryAndArmFrames(positions, quaternions, input, isLoop, isLeftRail);
+    void _qAxis;
+    return {
+      postureKey: target.postureKey,
+      dof: target.dof,
+      psdWeights: [this.psdSprings[0].pos, this.psdSprings[1].pos, this.psdSprings[2].pos],
+      positions,
+      quaternions,
+      ...derived,
+    };
+  }
 }

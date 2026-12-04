@@ -5,7 +5,10 @@ import { TABLE_SPECS, VARIANTS, getVariant } from '../../shared/variants.ts';
 import type { GameVariant, VariantSpec } from '../../shared/variants.ts';
 import { BallsView } from './ballsMesh.ts';
 import { BridgeHandView } from './bridgeHand.ts';
+import { disposeCueSurfaceMapCache } from './cueMaps.ts';
 import { CueView } from './cueMesh.ts';
+import { CuePreviewBaker } from './cuePreview.ts';
+import type { CuePreviewMap } from './cuePreview.ts';
 import { TableEffects } from './effects.ts';
 import type { Engine, MaterialTier, Quality } from './engine.ts';
 import { createMaterials, disposeMaterials, setLightLevel, setVariantUniforms } from './materials.ts';
@@ -34,6 +37,7 @@ export class Stage {
   private envMaterials: THREE.MeshStandardMaterial[] = [];
   private environment: THREE.WebGLRenderTarget | null = null;
   private envSize = 0;
+  private cuePreviewBaker: CuePreviewBaker | null = null;
 
   constructor(engine: Engine) {
     this.engine = engine;
@@ -132,6 +136,37 @@ export class Stage {
     }
   }
 
+  getCuePreviews(): CuePreviewMap {
+    return this.cuePreviewBaker?.getCached() ?? {};
+  }
+
+  ensureCuePreviews(): CuePreviewMap {
+    this.cuePreviewBaker ??= new CuePreviewBaker(this.engine.renderer);
+    return this.cuePreviewBaker.ensureAll(this.materialTier, this.textureScale);
+  }
+
+  invalidateCuePreviews(): void {
+    this.cuePreviewBaker?.invalidate();
+    disposeCueSurfaceMapCache();
+    this.cue.refreshMaterials();
+    this.rivalCue.refreshMaterials();
+    const nextMaterials = createMaterials(this.materialTier, this.textureScale, this.variant.table.clothTheme);
+    this.swapSceneMaterials(nextMaterials);
+    this.collectEnvMaterials();
+    const q = this.engine.quality;
+    if (q.envMapSize > 0 && !this.engine.isContextLost) {
+      this.captureEnvironment(q.envMapSize);
+    } else {
+      const envTex = this.environment?.texture ?? null;
+      for (const m of this.envMaterials) {
+        if (m.envMap !== envTex) {
+          m.envMap = envTex;
+          m.needsUpdate = true;
+        }
+      }
+    }
+  }
+
   setHandGesture(gestureId: HandGestureId): void {
     this.bridgeHand.setGesture(gestureId);
   }
@@ -156,6 +191,7 @@ export class Stage {
       this.cue.applyQuality(q.materialTier, q.textureScale);
       this.rivalCue.applyQuality(q.materialTier, q.textureScale);
       this.bridgeHand.applyQuality(q.materialTier);
+      this.cuePreviewBaker?.invalidate();
       materialsRebuilt = true;
     }
 

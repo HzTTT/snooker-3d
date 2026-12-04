@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 
 import type { HandGestureId } from '../../shared/progression.ts';
+import { TABLE_SPECS } from '../../shared/variants.ts';
+import type { TableSpec } from '../../shared/variants.ts';
+import { createBridgeLocalSurfaceFn } from '../game/bridge.ts';
 import type { BridgeAccessoryId, BridgePlacement, BridgePosture } from '../game/bridge.ts';
 import {
   CHALK_CUBE_SIZE,
@@ -13,8 +16,10 @@ import {
   FINGER_IDS,
   FingerTapMotion,
   HAND_JOINT_NAMES,
+  HandPoseInertializer,
   MAX_ARCH_HEIGHT,
   MIN_ARCH_HEIGHT,
+  applyTapOverlayToPose,
   solveHandSkeleton,
 } from './handKinematics.ts';
 import type {
@@ -22,6 +27,7 @@ import type {
   FingerId,
   FingerTapSample,
   HandRestRig,
+  HandSolveInput,
   SolvedHandPose,
   TransformFrame,
 } from './handKinematics.ts';
@@ -649,6 +655,123 @@ function createChalkLabelTexture(): THREE.Texture | null {
   return tex;
 }
 
+const HAND_SKIN_NORMAL_SCALE = 0.26;
+
+const DQS_PARS_GLSL = `
+#ifdef USE_SKINNING
+vec4 dqsMatToQuat( const in mat3 m ) {
+  float m00 = m[0][0], m10 = m[0][1], m20 = m[0][2];
+  float m01 = m[1][0], m11 = m[1][1], m21 = m[1][2];
+  float m02 = m[2][0], m12 = m[2][1], m22 = m[2][2];
+  float tr = m00 + m11 + m22;
+  vec4 q;
+  if ( tr > 0.0 ) {
+    float s = 2.0 * sqrt( max( tr + 1.0, 1e-8 ) );
+    q = vec4( ( m21 - m12 ) / s, ( m02 - m20 ) / s, ( m10 - m01 ) / s, 0.25 * s );
+  } else if ( m00 > m11 && m00 > m22 ) {
+    float s = 2.0 * sqrt( max( 1.0 + m00 - m11 - m22, 1e-8 ) );
+    q = vec4( 0.25 * s, ( m01 + m10 ) / s, ( m02 + m20 ) / s, ( m21 - m12 ) / s );
+  } else if ( m11 > m22 ) {
+    float s = 2.0 * sqrt( max( 1.0 + m11 - m00 - m22, 1e-8 ) );
+    q = vec4( ( m01 + m10 ) / s, 0.25 * s, ( m12 + m21 ) / s, ( m02 - m20 ) / s );
+  } else {
+    float s = 2.0 * sqrt( max( 1.0 + m22 - m00 - m11, 1e-8 ) );
+    q = vec4( ( m02 + m20 ) / s, ( m12 + m21 ) / s, 0.25 * s, ( m10 - m01 ) / s );
+  }
+  return normalize( q );
+}
+
+vec4 dqsDualPart( const in vec4 q, const in vec3 t ) {
+  return 0.5 * vec4(
+     t.x * q.w + t.y * q.z - t.z * q.y,
+    -t.x * q.z + t.y * q.w + t.z * q.x,
+     t.x * q.y - t.y * q.x + t.z * q.w,
+    -t.x * q.x - t.y * q.y - t.z * q.z
+  );
+}
+
+vec3 dqsRotate( const in vec4 q, const in vec3 v ) {
+  return v + 2.0 * cross( q.xyz, cross( q.xyz, v ) + q.w * v );
+}
+#endif
+`;
+
+const DQS_BASE_GLSL = `
+#ifdef USE_SKINNING
+  mat4 boneMatX = getBoneMatrix( skinIndex.x );
+  mat4 boneMatY = getBoneMatrix( skinIndex.y );
+  mat4 boneMatZ = getBoneMatrix( skinIndex.z );
+  mat4 boneMatW = getBoneMatrix( skinIndex.w );
+
+  vec4 dqsQ0 = dqsMatToQuat( mat3( boneMatX ) );
+  vec4 dqsQ1 = dqsMatToQuat( mat3( boneMatY ) );
+  vec4 dqsQ2 = dqsMatToQuat( mat3( boneMatZ ) );
+  vec4 dqsQ3 = dqsMatToQuat( mat3( boneMatW ) );
+
+  vec4 dqsRef = dqsQ0;
+  float dqsMaxW = skinWeight.x;
+  if ( skinWeight.y > dqsMaxW ) { dqsMaxW = skinWeight.y; dqsRef = dqsQ1; }
+  if ( skinWeight.z > dqsMaxW ) { dqsMaxW = skinWeight.z; dqsRef = dqsQ2; }
+  if ( skinWeight.w > dqsMaxW ) { dqsRef = dqsQ3; }
+
+  float dqsS0 = dot( dqsQ0, dqsRef ) < 0.0 ? -1.0 : 1.0;
+  float dqsS1 = dot( dqsQ1, dqsRef ) < 0.0 ? -1.0 : 1.0;
+  float dqsS2 = dot( dqsQ2, dqsRef ) < 0.0 ? -1.0 : 1.0;
+  float dqsS3 = dot( dqsQ3, dqsRef ) < 0.0 ? -1.0 : 1.0;
+
+  vec4 dqsD0 = dqsDualPart( dqsQ0, boneMatX[3].xyz );
+  vec4 dqsD1 = dqsDualPart( dqsQ1, boneMatY[3].xyz );
+  vec4 dqsD2 = dqsDualPart( dqsQ2, boneMatZ[3].xyz );
+  vec4 dqsD3 = dqsDualPart( dqsQ3, boneMatW[3].xyz );
+
+  vec4 dqsQB = dqsQ0 * ( skinWeight.x * dqsS0 )
+             + dqsQ1 * ( skinWeight.y * dqsS1 )
+             + dqsQ2 * ( skinWeight.z * dqsS2 )
+             + dqsQ3 * ( skinWeight.w * dqsS3 );
+  vec4 dqsDB = dqsD0 * ( skinWeight.x * dqsS0 )
+             + dqsD1 * ( skinWeight.y * dqsS1 )
+             + dqsD2 * ( skinWeight.z * dqsS2 )
+             + dqsD3 * ( skinWeight.w * dqsS3 );
+
+  float dqsInvLen = inversesqrt( max( dot( dqsQB, dqsQB ), 1e-12 ) );
+  vec4 dqsQ = dqsQB * dqsInvLen;
+  vec4 dqsD = dqsDB * dqsInvLen;
+  dqsD -= dqsQ * dot( dqsQ, dqsD );
+  vec3 dqsT = 2.0 * ( dqsQ.w * dqsD.xyz - dqsD.w * dqsQ.xyz + cross( dqsQ.xyz, dqsD.xyz ) );
+#endif
+`;
+
+const DQS_NORMAL_GLSL = `
+#ifdef USE_SKINNING
+  vec3 dqsBindNormal = ( bindMatrix * vec4( objectNormal, 0.0 ) ).xyz;
+  objectNormal = ( bindMatrixInverse * vec4( dqsRotate( dqsQ, dqsBindNormal ), 0.0 ) ).xyz;
+  #ifdef USE_TANGENT
+    vec3 dqsBindTangent = ( bindMatrix * vec4( objectTangent, 0.0 ) ).xyz;
+    objectTangent = ( bindMatrixInverse * vec4( dqsRotate( dqsQ, dqsBindTangent ), 0.0 ) ).xyz;
+  #endif
+#endif
+`;
+
+const DQS_VERTEX_GLSL = `
+#ifdef USE_SKINNING
+  vec3 dqsBindPos = ( bindMatrix * vec4( transformed, 1.0 ) ).xyz;
+  vec3 dqsSkinned = dqsRotate( dqsQ, dqsBindPos ) + dqsT;
+  transformed = ( bindMatrixInverse * vec4( dqsSkinned, 1.0 ) ).xyz;
+#endif
+`;
+
+function applyDualQuaternionSkinning<T extends THREE.Material>(mat: T): T {
+  mat.customProgramCacheKey = () => 'dqs-skinning-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <skinning_pars_vertex>', `#include <skinning_pars_vertex>\n${DQS_PARS_GLSL}`)
+      .replace('#include <skinbase_vertex>', DQS_BASE_GLSL)
+      .replace('#include <skinnormal_vertex>', DQS_NORMAL_GLSL)
+      .replace('#include <skinning_vertex>', DQS_VERTEX_GLSL);
+  };
+  return mat;
+}
+
 function createHandMaterials(
   tier: MaterialTier,
   skinTex: HandSkinTextures,
@@ -676,7 +799,7 @@ function createHandMaterials(
 
   if (tier === 'fast') {
     return {
-      handSkin: new THREE.MeshLambertMaterial({ color: handSkinColor, map: skinTex.map }),
+      handSkin: applyDualQuaternionSkinning(new THREE.MeshLambertMaterial({ color: handSkinColor, map: skinTex.map })),
       wristSkin: new THREE.MeshLambertMaterial({ color: wristSkinColor }),
       nail: new THREE.MeshPhongMaterial({ color: nailColor, map: nailTex.map, specular: 0x6a5a52, shininess: 68 }),
       sleeve: new THREE.MeshLambertMaterial({ color: 0x1d2026 }),
@@ -698,7 +821,7 @@ function createHandMaterials(
       sleeveInner: new THREE.MeshLambertMaterial({ color: 0x0b0c0e, side: THREE.DoubleSide }),
       cuff: new THREE.MeshLambertMaterial({ color: 0xf0eadc }),
       gold: new THREE.MeshPhongMaterial({ color: 0xdab258, specular: 0xfff3cc, shininess: 118 }),
-      gloveLycra: new THREE.MeshLambertMaterial({ color: 0x1b1e24 }),
+      gloveLycra: applyDualQuaternionSkinning(new THREE.MeshLambertMaterial({ color: 0x1b1e24 })),
       gloveTrim: new THREE.MeshPhongMaterial({ color: 0x15864c, specular: 0x264836, shininess: 32 }),
       leather: new THREE.MeshPhongMaterial({ color: 0x331d11, specular: 0x2a1c14, shininess: 24 }),
       watchDial: new THREE.MeshLambertMaterial({ color: 0xf4ede0 }),
@@ -734,15 +857,15 @@ function createHandMaterials(
 
   if (tier === 'standard') {
     return {
-      handSkin: new THREE.MeshStandardMaterial({
+      handSkin: applyDualQuaternionSkinning(new THREE.MeshStandardMaterial({
         color: handSkinColor,
         map: skinTex.map,
         normalMap: skinTex.normalMap,
-        normalScale: new THREE.Vector2(0.48, 0.48),
+        normalScale: new THREE.Vector2(HAND_SKIN_NORMAL_SCALE, HAND_SKIN_NORMAL_SCALE),
         roughnessMap: skinTex.roughnessMap,
         roughness: skinTex.roughnessMap ? 0.96 : 0.66,
         metalness: 0,
-      }),
+      })),
       wristSkin: new THREE.MeshStandardMaterial({
         color: wristSkinColor,
         roughness: 0.72,
@@ -812,7 +935,7 @@ function createHandMaterials(
         roughness: 0.22,
         envMapIntensity: 0.72,
       }),
-      gloveLycra: new THREE.MeshStandardMaterial({ color: 0x1b1e24, roughness: 0.85, metalness: 0.04 }),
+      gloveLycra: applyDualQuaternionSkinning(new THREE.MeshStandardMaterial({ color: 0x1b1e24, roughness: 0.85, metalness: 0.04 })),
       gloveTrim: new THREE.MeshStandardMaterial({ color: 0x15864c, roughness: 0.58, metalness: 0.06 }),
       leather: new THREE.MeshStandardMaterial({ color: 0x331d11, roughness: 0.60, metalness: 0 }),
       watchDial: new THREE.MeshStandardMaterial({ color: 0xf4ede0, roughness: 0.48, metalness: 0 }),
@@ -884,11 +1007,11 @@ function createHandMaterials(
   }
 
   return {
-    handSkin: new THREE.MeshPhysicalMaterial({
+    handSkin: applyDualQuaternionSkinning(new THREE.MeshPhysicalMaterial({
       color: handSkinColor,
       map: skinTex.map,
       normalMap: skinTex.normalMap,
-      normalScale: new THREE.Vector2(0.48, 0.48),
+      normalScale: new THREE.Vector2(HAND_SKIN_NORMAL_SCALE, HAND_SKIN_NORMAL_SCALE),
       roughnessMap: skinTex.roughnessMap,
       roughness: skinTex.roughnessMap ? 0.92 : 0.64,
       metalness: 0,
@@ -897,7 +1020,7 @@ function createHandMaterials(
       sheen: 0.34,
       sheenRoughness: 0.72,
       sheenColor: new THREE.Color(0xffbfa3),
-    }),
+    })),
     wristSkin: new THREE.MeshPhysicalMaterial({
       color: wristSkinColor,
       roughness: 0.72,
@@ -983,14 +1106,14 @@ function createHandMaterials(
       clearcoatRoughness: 0.16,
       envMapIntensity: 0.76,
     }),
-    gloveLycra: new THREE.MeshPhysicalMaterial({
+    gloveLycra: applyDualQuaternionSkinning(new THREE.MeshPhysicalMaterial({
       color: 0x1b1e24,
       roughness: 0.84,
       metalness: 0.04,
       sheen: 0.22,
       sheenRoughness: 0.74,
       sheenColor: new THREE.Color(0x3a404a),
-    }),
+    })),
     gloveTrim: new THREE.MeshStandardMaterial({ color: 0x15864c, roughness: 0.56, metalness: 0.06 }),
     leather: new THREE.MeshStandardMaterial({ color: 0x331d11, roughness: 0.58, metalness: 0 }),
     watchDial: new THREE.MeshStandardMaterial({ color: 0xf4ede0, roughness: 0.46, metalness: 0 }),
@@ -1868,12 +1991,17 @@ export class BridgeHandView {
   private readonly smokeTexture: THREE.Texture;
   private readonly smokePool: SmokePuff[] = [];
   private readonly tapMotion = new FingerTapMotion();
+  private readonly inertializer = new HandPoseInertializer();
+  private readonly dqsDepthMaterial = applyDualQuaternionSkinning(
+    new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }),
+  );
 
   private tier: MaterialTier;
   private skinTextures: HandSkinTextures = EMPTY_SKIN_TEXTURES;
   private materials: HandMaterials;
   private riggedAsset: RiggedLeftHandAsset | null = null;
   private restRig: HandRestRig = DEFAULT_LEFT_HAND_REST_RIG;
+  private tableSpec: TableSpec = TABLE_SPECS.snooker12;
   private accessory: BridgeAccessoryId = 'none';
   private gesture: HandGestureId = 'classic-open';
   private disposed = false;
@@ -1883,12 +2011,16 @@ export class BridgeHandView {
   private smokeCursor = 0;
   private hasPlacedEmber = false;
   private lastPoseKey = '';
+  private lastSurfaceY = 0;
   private lastPlacement: BridgePlacement | null = null;
   private lastTension = 0;
   private lastTapSample: FingerTapSample = EMPTY_FINGER_TAP_SAMPLE;
+  private cachedBasePose: SolvedHandPose | null = null;
+  private cachedSolveInput: HandSolveInput | null = null;
   private glbLoadRevision = 0;
   private gestureRevision = 0;
   private tapShadowBucket = 0;
+  private inertialShadowBucket = 0;
   private chalkingMode = false;
   private chalkColorHex = 0x2f7fb8;
   private chalkShadowRevision = 0;
@@ -1988,8 +2120,9 @@ export class BridgeHandView {
     }
     this.applyAccessoryVisuals();
     this.lastPoseKey = '';
+    this.cachedBasePose = null;
     if (!this.chalkingMode && this.lastPlacement && !this.lastPlacement.usingRest) {
-      this.solveAndApply(this.lastPlacement, this.lastTension, this.lastTapSample);
+      this.solveAndApply(this.lastPlacement, this.lastTension, this.lastTapSample, false);
     }
   }
 
@@ -2002,8 +2135,9 @@ export class BridgeHandView {
     this.gesture = id;
     this.gestureRevision++;
     this.lastPoseKey = '';
+    this.cachedBasePose = null;
     if (!this.chalkingMode && this.lastPlacement && !this.lastPlacement.usingRest) {
-      this.solveAndApply(this.lastPlacement, this.lastTension, this.lastTapSample);
+      this.solveAndApply(this.lastPlacement, this.lastTension, this.lastTapSample, false);
     }
   }
 
@@ -2049,15 +2183,20 @@ export class BridgeHandView {
       this.glbLoadRevision * 17.3
       + this.gestureRevision * 7.1
       + this.tapShadowBucket * 0.29
+      + this.inertialShadowBucket * 0.37
       + this.chalkShadowRevision * 0.43
     );
   }
 
-  address(placement: BridgePlacement, liftOffset = 0, tension = 0): void {
+  address(placement: BridgePlacement, liftOffset = 0, tension = 0, spec?: TableSpec): void {
+    const wasHandVisible = this.handRoot.visible && !this.chalkingMode;
     this.chalkingMode = false;
     this.chalkCubeGroup.visible = false;
     this.lastChalkShadowKey = '';
     this.cigaretteGroup.visible = this.accessory === 'cigarette';
+    if (spec) {
+      this.tableSpec = spec;
+    }
 
     const h = THREE.MathUtils.clamp(placement.archHeight, MIN_ARCH_HEIGHT, MAX_ARCH_HEIGHT);
     const sr = placement.shaftRadius;
@@ -2076,6 +2215,10 @@ export class BridgeHandView {
       this.handRoot.visible = false;
       this.restRoot.visible = true;
       this.smokeSpawnAccum = 0;
+      this.inertializer.reset();
+      this.lastPoseKey = '';
+      this.cachedBasePose = null;
+      this.cachedSolveInput = null;
       this.addressMechanicalRest(placement.posture, h, sr);
       return;
     }
@@ -2083,19 +2226,29 @@ export class BridgeHandView {
     this.restRoot.visible = false;
     this.handRoot.visible = true;
 
+    const surfaceDeltaY = wasHandVisible ? placement.surfaceY - this.lastSurfaceY : 0;
+    this.lastSurfaceY = placement.surfaceY;
+    if (Math.abs(surfaceDeltaY) > 1e-6) {
+      this.inertializer.compensateRootShiftY(surfaceDeltaY);
+    }
+
     const sideDistKey = Number.isFinite(placement.sideRailDist)
       ? Math.round(placement.sideRailDist * 10000)
       : 999999;
     const reachKey = Math.round((Number.isFinite(placement.reachDist) ? placement.reachDist : 0.28) * 1000);
     const armFloorKey = Math.round((Number.isFinite(placement.armFloorY ?? 0) ? (placement.armFloorY ?? 0) : 0) * 10000);
+    const nearEdge = placement.onRail || placement.posture === 'rail-side' || placement.behindRailDist < 0.22;
+    const edgeKey = nearEdge
+      ? `|${Math.round(placement.x * 500)}|${Math.round(placement.z * 500)}|${Math.round(placement.yaw * 200)}`
+      : '';
     const poseKey =
       `${placement.posture}|${Math.round(h * 10000)}|${Math.round(sr * 10000)}|`
       + `${placement.railSide}|${sideDistKey}|${reachKey}|${armFloorKey}|${Math.round(t * 1000)}|`
-      + `${this.gesture}|${this.accessory}`;
+      + `${this.gesture}|${this.accessory}${edgeKey}`;
 
-    if (poseKey !== this.lastPoseKey) {
+    if (poseKey !== this.lastPoseKey || Math.abs(surfaceDeltaY) > 1e-6) {
       this.lastPoseKey = poseKey;
-      this.solveAndApply(this.lastPlacement, t, this.lastTapSample);
+      this.solveAndApply(this.lastPlacement, t, this.lastTapSample, !wasHandVisible);
     }
 
     if (this.accessory === 'cigarette') {
@@ -2209,10 +2362,27 @@ export class BridgeHandView {
     });
 
     if (handActive && placement) {
-      this.solveAndApply(placement, this.lastTension, this.lastTapSample);
+      if (this.cachedBasePose && this.cachedSolveInput) {
+        const overlaid = applyTapOverlayToPose(
+          this.restRig,
+          this.cachedBasePose,
+          this.cachedSolveInput,
+          this.lastTapSample,
+        );
+        this.inertializer.updateTarget(overlaid, this.cachedSolveInput, false);
+        const smoothed = this.inertializer.step(step) ?? overlaid;
+        this.applySolvedHandPose(smoothed);
+      } else {
+        this.solveAndApply(placement, this.lastTension, this.lastTapSample, false);
+      }
+
       const nextBucket = this.lastTapSample.activeAmount > 0.015 ? Math.floor(this.clock * 18) : 0;
       if (nextBucket !== this.tapShadowBucket) {
         this.tapShadowBucket = nextBucket;
+      }
+      const nextInertialBucket = !this.inertializer.isSettled() ? Math.floor(this.clock * 24) : 0;
+      if (nextInertialBucket !== this.inertialShadowBucket) {
+        this.inertialShadowBucket = nextInertialBucket;
       }
     }
 
@@ -2275,9 +2445,13 @@ export class BridgeHandView {
     this.chalkingMode = false;
     this.chalkCubeGroup.visible = false;
     this.lastChalkShadowKey = '';
+    this.lastPoseKey = '';
     this.handRoot.visible = false;
     this.restRoot.visible = false;
     this.smokeSpawnAccum = 0;
+    this.inertializer.reset();
+    this.cachedBasePose = null;
+    this.cachedSolveInput = null;
   }
 
   isVisible(): boolean {
@@ -2295,6 +2469,7 @@ export class BridgeHandView {
     for (const geo of this.geometries) geo.dispose();
     this.geometries.length = 0;
     disposeHandMaterials(this.materials);
+    this.dqsDepthMaterial.dispose();
     for (const puff of this.smokePool) {
       puff.material.dispose();
     }
@@ -2322,7 +2497,7 @@ export class BridgeHandView {
       mat.color.setHex(hasMap ? 0xffffff : 0xd5a082);
       mat.map = this.skinTextures.map;
       mat.normalMap = this.skinTextures.normalMap;
-      mat.normalScale.set(0.48, 0.48);
+      mat.normalScale.set(HAND_SKIN_NORMAL_SCALE, HAND_SKIN_NORMAL_SCALE);
       mat.bumpMap = null;
       mat.roughnessMap = this.skinTextures.roughnessMap;
       mat.roughness = this.skinTextures.roughnessMap
@@ -2345,6 +2520,7 @@ export class BridgeHandView {
         this.riggedAsset = asset;
         this.restRig = asset.restRig;
         this.skinTextures = asset.textures;
+        asset.skinnedMesh.customDepthMaterial = this.dqsDepthMaterial;
 
         this.applySkinTexturesToHandMaterial();
         this.handVisualGroup.add(asset.armature);
@@ -2352,10 +2528,11 @@ export class BridgeHandView {
         this.applyAccessoryVisuals();
 
         this.lastPoseKey = '';
+        this.cachedBasePose = null;
         if (this.chalkingMode && this.lastChalkInput) {
           this.addressChalking(this.lastChalkInput);
         } else if (this.lastPlacement && !this.lastPlacement.usingRest) {
-          this.solveAndApply(this.lastPlacement, this.lastTension, this.lastTapSample);
+          this.solveAndApply(this.lastPlacement, this.lastTension, this.lastTapSample, true);
         }
         this.glbLoadRevision++;
       })
@@ -2368,26 +2545,32 @@ export class BridgeHandView {
     placement: BridgePlacement,
     tension: number,
     tap: FingerTapSample,
+    snap = false,
   ): void {
     const armFloorY = placement.armFloorY ?? 0;
-    const solved: SolvedHandPose = solveHandSkeleton(
-      this.restRig,
-      {
-        posture: placement.posture,
-        archHeight: placement.archHeight,
-        shaftRadius: placement.shaftRadius,
-        railSide: placement.railSide,
-        sideRailDist: placement.sideRailDist,
-        tension,
-        reachDist: placement.reachDist,
-        armFloorY,
-        gesture: this.gesture,
-        accessory: this.accessory,
-      },
-      tap,
-    );
-
-    this.applySolvedHandPose(solved);
+    const localSurfaceY = createBridgeLocalSurfaceFn(placement, this.tableSpec);
+    const solveInput: HandSolveInput = {
+      posture: placement.posture,
+      archHeight: placement.archHeight,
+      shaftRadius: placement.shaftRadius,
+      railSide: placement.railSide,
+      sideRailDist: placement.sideRailDist,
+      tension,
+      reachDist: placement.reachDist,
+      armFloorY,
+      gesture: this.gesture,
+      accessory: this.accessory,
+      localSurfaceY,
+    };
+    const basePose = solveHandSkeleton(this.restRig, solveInput, EMPTY_FINGER_TAP_SAMPLE);
+    this.cachedBasePose = basePose;
+    this.cachedSolveInput = solveInput;
+    const targetPose =
+      tap.activeAmount > 1e-4 || tap.wristBreathY !== 0 || tap.wristBreathPitch !== 0
+        ? applyTapOverlayToPose(this.restRig, basePose, solveInput, tap)
+        : basePose;
+    const output = this.inertializer.setTarget(targetPose, solveInput, snap);
+    this.applySolvedHandPose(output);
   }
 
   private applySolvedHandPose(solved: SolvedHandPose): void {
@@ -2398,6 +2581,12 @@ export class BridgeHandView {
         if (!bone) continue;
         bone.position.copy(solved.positions[name]);
         bone.quaternion.copy(solved.quaternions[name]);
+      }
+      const influences = this.riggedAsset.skinnedMesh.morphTargetInfluences;
+      if (influences && influences.length >= 3) {
+        influences[0] = solved.psdWeights[0];
+        influences[1] = solved.psdWeights[1];
+        influences[2] = solved.psdWeights[2];
       }
       this.riggedAsset.armature.updateMatrixWorld(true);
     }

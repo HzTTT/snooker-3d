@@ -597,15 +597,15 @@ function applyEightBallShot(prev: GameState, o: ShotOutcome): { state: GameState
   const first = o.touchingOn >= 0 ? o.touchingOn : o.firstHit;
   const eightDown = o.potted.includes(EIGHT) || o.off.includes(EIGHT);
 
-  const failToInHand = (reason: FoulReason): { state: GameState; calls: Call[] } => {
+  const failToInHand = (reason: FoulReason, zone: InHandZone = 'anywhere'): { state: GameState; calls: Call[] } => {
     s.on[CUE] = false;
     s.inHand = true;
-    s.inHandZone = 'anywhere';
+    s.inHandZone = zone;
     s.turn = other;
     s.turnChanges = prev.turnChanges + 1;
     s.breakPts = 0;
     calls.push({ k: 'foul', pts: 0, reason, to: other });
-    calls.push({ k: 'inHand', zone: 'anywhere' });
+    calls.push({ k: 'inHand', zone });
     return { state: s, calls };
   };
 
@@ -615,7 +615,6 @@ function applyEightBallShot(prev: GameState, o: ShotOutcome): { state: GameState
     if (o.cuePotted) reasons.push('inOff');
     if (o.cueOff) reasons.push('cueOff');
     if (o.push) reasons.push('push');
-    if (o.jump) reasons.push('jump');
     if (o.off.length > 0) reasons.push('offTable');
     if (first <= CUE) reasons.push('noHit');
     else if (o.potted.length === 0 && breakRails < 4) reasons.push('breakFoul');
@@ -625,7 +624,7 @@ function applyEightBallShot(prev: GameState, o: ShotOutcome): { state: GameState
       s.on[CUE] = false;
       const toRespot = eightDown ? [...offNon8, EIGHT] : offNon8;
       if (toRespot.length > 0) respotPool(s, toRespot);
-      return failToInHand(reasons[0]);
+      return failToInHand(reasons[0], 'kitchen');
     }
 
     if (o.potted.includes(EIGHT)) {
@@ -652,7 +651,6 @@ function applyEightBallShot(prev: GameState, o: ShotOutcome): { state: GameState
   if (o.cuePotted) reasons.push('inOff');
   if (o.cueOff) reasons.push('cueOff');
   if (o.push) reasons.push('push');
-  if (o.jump) reasons.push('jump');
   if (o.off.length > 0) reasons.push('offTable');
 
   if (mySuit === 'open') {
