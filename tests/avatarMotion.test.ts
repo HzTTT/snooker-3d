@@ -598,4 +598,61 @@ test('QA regressions: narrow-strip pathing, dt=0/NaN no-teleport, reconnect seq 
     muteOpponentEmotes: false,
   });
   assert.equal(staleActive[0].activity, 'standing', 'stale active presence (>4s) falls back cleanly instead of locking');
+
+  const postStrokeCtrl = new AvatarMotionController();
+  postStrokeCtrl.reset(2);
+  postStrokeCtrl.setStrokeOverride(1, {
+    cx: -0.6,
+    cz: 0.1,
+    dx: 1,
+    dz: 0,
+    el: 0.04,
+    oa: 0,
+    ob: 0,
+    pull: 0.22,
+    usingRest: true,
+    stage: 'deliver',
+  });
+  const midStroke = postStrokeCtrl.step({
+    dt: 0.05,
+    nowSec: 1.0,
+    playerCount: 2,
+    activeSeat: 1,
+    localSeat: 0,
+    spec,
+    activeSight: { cueX: -0.6, cueZ: 0.1, dirX: 1, dirZ: 0, active: true },
+    ballFocus,
+    shooterEye,
+    muteOpponentEmotes: false,
+  });
+  assert.equal(midStroke[1].activity, 'stroking');
+  assert.equal(midStroke[1].usingRest, true);
+
+  postStrokeCtrl.setStrokeOverride(1, {
+    cx: -0.6,
+    cz: 0.1,
+    dx: 1,
+    dz: 0,
+    el: 0.04,
+    oa: 0,
+    ob: 0,
+    pull: 0,
+    usingRest: true,
+    stage: 'done',
+  });
+  const postStroke = postStrokeCtrl.step({
+    dt: 0.05,
+    nowSec: 1.05,
+    playerCount: 2,
+    activeSeat: 1,
+    localSeat: 0,
+    spec,
+    activeSight: { cueX: -0.6, cueZ: 0.1, dirX: 1, dirZ: 0, active: true },
+    ballFocus,
+    shooterEye,
+    muteOpponentEmotes: false,
+  });
+  assert.equal(postStroke[1].activity, 'standing', 'post-stroke ball roll must stand upright instead of reverting to crouch aim');
+  assert.equal(postStroke[1].usingRest, false, 'post-stroke standing clears active rest prop');
+  assert.ok(Math.abs(postStroke[1].x - midStroke[1].x) < 1e-4, 'post-stroke standing keeps rest stance distance without stepping forward');
 });

@@ -734,15 +734,6 @@ export class AvatarWorldModel {
       'brass',
       false,
     );
-    this.addMesh(
-      this.boneNodes.hips,
-      mergeParts([
-        new RoundedBoxGeometry(0.084, 0.044, 0.018, 2, 0.005).rotateZ(0.22).translate(0.048, 0.056, 0.098),
-        new RoundedBoxGeometry(0.084, 0.044, 0.018, 2, 0.005).rotateZ(-0.22).translate(-0.048, 0.056, 0.098),
-      ]),
-      'waistcoat',
-      false,
-    );
 
     this.addMesh(
       this.boneNodes.spine,
@@ -756,6 +747,8 @@ export class AvatarWorldModel {
         new THREE.SphereGeometry(1, 16, 12)
           .scale(0.162, 0.066, 0.098)
           .translate(0, dim.spineLen, 0),
+        new RoundedBoxGeometry(0.068, 0.036, 0.014, 2, 0.004).rotateZ(0.22).translate(0.044, 0.006, 0.095),
+        new RoundedBoxGeometry(0.068, 0.036, 0.014, 2, 0.004).rotateZ(-0.22).translate(-0.044, 0.006, 0.095),
       ]),
       'waistcoat',
     );

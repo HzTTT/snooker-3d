@@ -553,6 +553,7 @@ function nextSteerWaypoint(
 
 function mapStrokeStageActivity(stage: string): AvatarActivity {
   if (stage === 'feather' || stage === 'feathering') return 'feathering';
+  if (stage === 'done') return 'standing';
   return 'stroking';
 }
 
@@ -701,16 +702,17 @@ export class AvatarMotionController {
           const ov = state.strokeOverride;
           const [ux, uz] = normalizeXZ(ov.dx, ov.dz, state.aimDirX, state.aimDirZ);
           activity = mapStrokeStageActivity(ov.stage);
+          const finished = ov.stage === 'done';
           state.aimCueX = ov.cx;
           state.aimCueZ = ov.cz;
           state.aimDirX = ux;
           state.aimDirZ = uz;
           state.aimEl = ov.el;
-          state.aimOa = ov.oa;
-          state.aimOb = ov.ob;
-          state.pull = ov.pull;
+          state.aimOa = finished ? 0 : ov.oa;
+          state.aimOb = finished ? 0 : ov.ob;
+          state.pull = finished ? 0 : ov.pull;
           state.chalkPhase = 0;
-          state.usingRest = ov.usingRest;
+          state.usingRest = finished ? false : ov.usingRest;
 
           const stanceDist = ov.usingRest ? 1.48 : 1.32;
           [targetX, targetZ] = clampOutsideTable(ov.cx - ux * stanceDist, ov.cz - uz * stanceDist, spec, 0.14);

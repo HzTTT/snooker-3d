@@ -1193,7 +1193,6 @@ export class SnookerApp {
     this.stage.setHandGesture(this.settings.handGesture);
     this.stage.bridgeHand.setAccessory(this.settings.bridgeAccessory);
     this.stage.bridgeHand.hide();
-    this.syncAvatarPool();
     this.stage.effects.setPlacement(false, 0, 0, true);
     this.stage.effects.clearHighlights();
     this.sound.updateRoll(0);
@@ -1206,6 +1205,7 @@ export class SnookerApp {
       const matchWinner = this.computeMatchWinner(state, spec);
       this.phase = { kind: 'frameOver', winner: state.winner, matchWinner };
       this.cameraRig.mode = 'menu';
+      this.syncAvatarPool();
       this.syncHud();
       return;
     }
@@ -1223,6 +1223,7 @@ export class SnookerApp {
       }
       this.cameraRig.setBroadcastTarget(cueX, cueZ, 1, 0, false);
       this.cameraRig.mode = 'broadcast';
+      this.syncAvatarPool();
       this.syncHud();
       return;
     }
@@ -1232,6 +1233,7 @@ export class SnookerApp {
       this.chalkDustAccum = 0;
       this.phase = { kind: 'decide', canPutBack: state.canPutBack, missed: state.missed };
       this.cameraRig.mode = 'overhead';
+      this.syncAvatarPool();
       this.syncHud();
       return;
     }
@@ -1247,6 +1249,7 @@ export class SnookerApp {
       this.phase = { kind: 'place', x: dx, z: dz, valid };
       this.stage.effects.setPlacement(true, dx, dz, valid, zone);
       this.cameraRig.mode = 'place';
+      this.syncAvatarPool();
       this.syncHud();
       return;
     }
@@ -1278,6 +1281,7 @@ export class SnookerApp {
     this.cameraRig.standBehind(cx, cz, this.aim.yaw);
     this.cameraRig.mode = 'down';
     this.maybeAutoChalk(0.72);
+    this.syncAvatarPool();
     this.syncHud();
   }
 
@@ -1745,6 +1749,7 @@ export class SnookerApp {
   }
 
   private applyStrokeFrame(cmd: ShotCmd, cx: number, cz: number, el: number, frame: StrokeFrame): void {
+    const prevStage = this.strokeStage;
     this.strokeStage = frame.stage;
     const isFirstPersonStroke =
       this.phase.kind !== 'stroke' || this.phase.seat === this.seat || this.phase.replay;
@@ -1766,8 +1771,21 @@ export class SnookerApp {
           stage: frame.stage,
         });
       } else {
-        this.avatarMotion.resetSeatBuffer(this.phase.seat);
-        this.avatarMotion.setStrokeOverride(this.phase.seat, null);
+        if (prevStage !== 'done') {
+          this.avatarMotion.resetSeatBuffer(this.phase.seat);
+        }
+        this.avatarMotion.setStrokeOverride(this.phase.seat, {
+          cx,
+          cz,
+          dx: cmd.shot.dx,
+          dz: cmd.shot.dz,
+          el: Math.max(0.005, el),
+          oa: 0,
+          ob: 0,
+          pull: 0,
+          usingRest: this.strokeBridgePlacement?.usingRest ?? false,
+          stage: 'done',
+        });
       }
       return;
     }
