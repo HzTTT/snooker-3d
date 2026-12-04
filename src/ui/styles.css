@@ -484,6 +484,11 @@ input {
 
 .menu-launch {
   width: min(380px, 100%);
+  max-height: calc(100dvh - 108px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding-right: 2px;
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
@@ -802,6 +807,52 @@ input {
   background: rgba(201, 166, 91, 0.18);
   border-color: var(--border-default);
   color: var(--brass-bright);
+}
+
+.sb-clock {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  padding: 2px 7px;
+  border-radius: var(--r-pill);
+  border: 1px solid rgba(201, 166, 91, 0.35);
+  background: rgba(201, 166, 91, 0.12);
+  color: var(--ivory);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.sb-clock.is-warn {
+  background: rgba(217, 146, 46, 0.22);
+  border-color: rgba(242, 184, 75, 0.65);
+  color: var(--brass-bright);
+}
+
+.sb-clock.is-urgent {
+  background: rgba(196, 45, 52, 0.28);
+  border-color: rgba(235, 87, 94, 0.85);
+  color: #ffd8da;
+}
+
+.sb-clock.is-urgent.is-mine {
+  animation: shotClockPulse 0.7s ease-in-out infinite;
+}
+
+@keyframes shotClockPulse {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(235, 87, 94, 0.45);
+  }
+  50% {
+    transform: scale(1.06);
+    box-shadow: 0 0 10px 1px rgba(235, 87, 94, 0.55);
+  }
 }
 
 .sb-net {
@@ -3239,7 +3290,10 @@ input {
 }
 
 #ui[data-layout="phone-landscape"] .menu-screen {
-  padding: max(var(--sp-3), var(--sat)) max(var(--sp-4), var(--sar)) max(var(--sp-3), var(--sab)) max(var(--sp-4), var(--sal));
+  justify-content: flex-start;
+  gap: var(--sp-2);
+  padding: max(var(--sp-2), var(--sat)) max(var(--sp-4), var(--sar)) max(var(--sp-2), var(--sab)) max(var(--sp-4), var(--sal));
+  overflow: hidden;
 }
 
 #ui[data-layout="phone-landscape"] .brand-title {
@@ -3247,8 +3301,44 @@ input {
 }
 
 #ui[data-layout="phone-landscape"] .menu-launch {
-  width: min(360px, 56vw);
-  gap: var(--sp-2);
+  width: min(440px, 60vw);
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  gap: 6px;
+  padding-right: 4px;
+  padding-bottom: max(var(--sp-2), var(--sab));
+}
+
+#ui[data-layout="phone-landscape"] .menu-launch .menu-controls {
+  gap: 6px;
+}
+
+#ui[data-layout="phone-landscape"] .menu-launch .menu-family-group .ui-seg,
+#ui[data-layout="phone-landscape"] .menu-launch .ui-seg {
+  min-height: 32px;
+  padding: 4px 8px;
+}
+
+#ui[data-layout="phone-landscape"] .menu-launch .pill {
+  min-height: 30px;
+  padding: 3px 6px;
+}
+
+#ui[data-layout="phone-landscape"] .menu-launch .tier-pill {
+  min-height: 32px;
+  padding: 3px 6px;
+}
+
+#ui[data-layout="phone-landscape"] .menu-launch .compact-field {
+  margin-bottom: 2px;
+}
+
+#ui[data-layout="phone-landscape"] .menu-launch .ui-btn--primary {
+  min-height: 38px;
 }
 
 #ui[data-layout="phone-landscape"] .hud-stage {
@@ -3563,7 +3653,7 @@ input {
 }
 
 .field > label {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   letter-spacing: 0.04em;
   color: var(--muted);

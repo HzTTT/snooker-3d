@@ -98,6 +98,13 @@ import type { PlayerInfo, Pose, RoomError, RoomRole, SpectatorInfo } from '../..
 import { EV_MISCUE, EV_POT, ST_MOVE, ST_POTTED, World } from '../../shared/physics.ts';
 import { ballsOn, defaultCuePlacement, newFrame, pointsRemaining, validCuePlacement } from '../../shared/rules.ts';
 import type { Call, ChaseOutcomeKind, FoulReason, GameState } from '../../shared/rules.ts';
+import {
+  DEFAULT_SHOT_CLOCK_SEC,
+  SHOT_CLOCK_URGENT_SEC,
+  SHOT_CLOCK_WARNING_SEC,
+  computeShotClockRemainingMs,
+} from '../../shared/shotClock.ts';
+import type { ShotClockSec, ShotClockState } from '../../shared/shotClock.ts';
 import { buildTableGeometry } from '../../shared/table.ts';
 import { SHOT_TAG_LABELS_ZH, computeTpa } from '../../shared/telemetry.ts';
 import type { ShotTag, ShotTelemetry } from '../../shared/telemetry.ts';
@@ -196,6 +203,7 @@ type OnlineStartRequest =
       tableTier?: TableTierId;
       setupMode?: SetupMode;
       handicap?: boolean;
+      shotClockSec?: ShotClockSec;
     }
   | { kind: 'join'; code: string }
   | { kind: 'spectate'; code: string }
@@ -221,6 +229,7 @@ const FOUL_TEXT_ZH: Record<FoulReason, string> = {
   early8: '提前击落 8 号黑球判负',
   scratchOn8: '击打 8 号黑球犯规判负',
   threeFouls: '连续三次犯规判负',
+  shotClock: '出杆超时犯规',
 };
 
 const CHASE_TITLE_ZH: Record<ChaseOutcomeKind, string> = {
@@ -443,6 +452,10 @@ export class SnookerApp {
   private localEmoteCooldownUntil = 0;
   private emoteCooldownTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly flukeApology = new FlukeApologyController();
+  private activeShotClockSec: ShotClockSec = DEFAULT_SHOT_CLOCK_SEC;
+  private activeShotClock: ShotClockState | null = null;
+  private localClockPausedAt: number | null = null;
+  private lastShotClockTickKey = '';
   private pendingEtiquetteReply = false;
   private localMatchHadFlukeSnub = false;
   private pendingLocalMatchEvent: Extract<ProgressEvent, { kind: 'match' | 'tour_match' }> | null = null;
@@ -603,11 +616,11 @@ export class SnookerApp {
         onRetryChallenge: () => this.retryChallenge(),
         onFetchLeaderboard: (scope: LeaderboardScope, variant: LeaderboardVariant = 'all') =>
           this.account.fetchLeaderboard(scope, variant),
-        onStartAi: (bestOf, diff, variant, playerCount, tableTier, setupMode) =>
-          this.startLocal('ai', bestOf, diff, 'standard', variant, playerCount, tableTier, setupMode),
+        onStartAi: (bestOf, diff, variant, playerCount, tableTier, setupMode, shotClockSec) =>
+          this.startLocal('ai', bestOf, diff, 'standard', variant, playerCount, tableTier, setupMode, shotClockSec),
         onStartPractice: (drill, variant, playerCount, tableTier, setupMode) =>
-          this.startLocal('practice', 1, 'club', drill, variant, playerCount, tableTier, setupMode),
-        onCreateOnline: (bestOf, variant, playerCount, tableTier, setupMode, handicap) =>
+          this.startLocal('practice', 1, 'club', drill, variant, playerCount, tableTier, setupMode, 0),
+        onCreateOnline: (bestOf, variant, playerCount, tableTier, setupMode, handicap, shotClockSec) =>
           this.startOnline({
             kind: 'create',
             bestOf,
@@ -616,6 +629,7 @@ export class SnookerApp {
             tableTier,
             setupMode,
             handicap,
+            shotClockSec,
           }),
         onJoinOnline: (code) => this.startOnline({ kind: 'join', code }),
         onSpectateOnline: (code) => this.startOnline({ kind: 'spectate', code }),
@@ -653,7 +667,7 @@ export class SnookerApp {
         },
         onDecide: (choice) => this.handleFoulChoice(choice),
         onConcede: () => {
-          this.paused = false;
+          this.setPausedState(false);
           this.syncHud();
           this.session?.concede();
         },
@@ -668,7 +682,7 @@ export class SnookerApp {
         onTogglePause: () => {
           if (!this.account.isLoggedIn()) return;
           if (this.screen === 'table') {
-            this.paused = !this.paused;
+            this.setPausedState(!this.paused);
             this.syncHud();
           }
         },
@@ -847,6 +861,9 @@ export class SnookerApp {
       fineAim: this.fineAim,
       flukePending: this.flukeApology.getPending(),
       sportsmanship: this.account.getUser()?.sportsmanship ?? null,
+      shotClockSec: this.activeShotClockSec,
+      shotClockRemainingSec: this.currentShotClockRemainingSec(),
+      activeSmokeParticles: this.stage.disruption.getActiveParticleCount(),
       aspect: Number(this.stage.camera.aspect.toFixed(3)),
       fov: Number(this.cameraRig.getFov().toFixed(1)),
       drawCalls: this.engine.drawCalls,
@@ -1621,6 +1638,10 @@ export class SnookerApp {
     this.waitStance = 'walk';
     this.lastPosture = 'walk';
     this.preOverheadPosture = 'walk';
+    this.activeShotClock = null;
+    this.localClockPausedAt = null;
+    this.lastShotClockTickKey = '';
+    this.hud.setShotClockDisplay(null, false);
     this.phase = { kind: 'wait', stance: 'walk', aiThinking: false };
     this.cameraRig.resetWalkInitialized();
     this.stage.setFirstPersonViewmodelMode({ cue: false, hand: false });
@@ -1771,6 +1792,7 @@ export class SnookerApp {
     playerCount: number = this.playerCount,
     tableTier: TableTierId = this.settings.tableTier,
     setupMode: SetupMode = this.settings.setupMode,
+    shotClockSec?: ShotClockSec,
   ): void {
     const user = this.requireAuthenticatedUser();
     if (!user) return;
@@ -1811,6 +1833,7 @@ export class SnookerApp {
         setupMode: this.activeSetupMode,
         seatBags,
         seatMaintenance,
+        shotClockSec: mode === 'ai' ? (shotClockSec ?? DEFAULT_SHOT_CLOCK_SEC) : 0,
         initialSportsmanship: mode === 'ai' ? user.sportsmanship : undefined,
       },
     );
@@ -2261,6 +2284,10 @@ export class SnookerApp {
         this.resetAvatars(room.playerCount);
         this.resetRefereePresentation();
         this.flukeApology.syncPending(room.pendingFluke ?? null, room.serverNow);
+        this.activeShotClockSec = room.shotClockSec ?? 0;
+        this.activeShotClock = room.shotClock ?? null;
+        this.localClockPausedAt = null;
+        this.lastShotClockTickKey = '';
         this.disruption.clearTransient(this.stage);
         this.stage.effects.clearChalkPool();
         this.disruption.syncStates(
@@ -2293,6 +2320,7 @@ export class SnookerApp {
         this.screen = 'table';
         this.syncAvatarPool();
         this.applyAuthoritativeState(room.state, true);
+        this.stepShotClock();
       },
       onPlayers: (players: PlayerInfo[]) => {
         const prevPlayers = this.players;
@@ -2382,6 +2410,28 @@ export class SnookerApp {
       onUpdate: (state: GameState, calls: Call[]) => {
         const prevFrameNo = this.game?.frameNo ?? state.frameNo;
         const prevGame = this.game ? cloneStateShallow(this.game) : null;
+        const hadShotClockTimeout = calls.some(
+          (c) =>
+            ((c.k === 'foul' || c.k === 'chaseFoul') && c.reason === 'shotClock') ||
+            (c.k === 'chase' && c.kind === 'threeFouls'),
+        );
+        if (
+          hadShotClockTimeout ||
+          state.phase === 'over' ||
+          (prevGame !== null && prevGame.turn !== state.turn)
+        ) {
+          this.cancelStroke();
+          this.cancelRefereePresentation();
+        }
+        if (
+          (this.mode === 'ai' || this.mode === 'tour') &&
+          prevGame !== null &&
+          prevGame.turn === this.seat &&
+          hadShotClockTimeout
+        ) {
+          this.localFrameFouls += 1;
+          this.localPotStreak = 0;
+        }
         this.applyAuthoritativeState(state, false);
         if (
           prevGame &&
@@ -2401,6 +2451,7 @@ export class SnookerApp {
         this.announceCalls(calls, state);
         if (state.phase === 'over') {
           const matchWinner = this.computeMatchWinner(state, this.currentSpec());
+          const wasConceded = !hadShotClockTimeout;
           if (this.mode === 'online' && this.role === 'player') {
             if (matchWinner >= 0) {
               this.lastMatchSummary = mergeMatchSummary(this.lastMatchSummary, {
@@ -2413,9 +2464,9 @@ export class SnookerApp {
             }
             void this.syncOnlineProfileAfterEvent(true, matchWinner >= 0);
           } else if (this.mode === 'tour') {
-            this.finishTourOrAiFrame(prevFrameNo, state, matchWinner, true);
+            this.finishTourOrAiFrame(prevFrameNo, state, matchWinner, wasConceded);
           } else if (this.mode === 'ai') {
-            this.finishTourOrAiFrame(prevFrameNo, state, matchWinner, true);
+            this.finishTourOrAiFrame(prevFrameNo, state, matchWinner, wasConceded);
           }
         }
       },
@@ -2528,6 +2579,11 @@ export class SnookerApp {
           this.hud.showToast(`${actor} 打出「${def.nameZh}」· ${def.descZh}`, 2600);
         }
         this.syncHud();
+      },
+      onShotClock: (clock: ShotClockState | null) => {
+        this.activeShotClock = clock;
+        this.lastShotClockTickKey = '';
+        this.stepShotClock();
       },
       onReject: (state: GameState | null) => {
         this.hud.showToast('当前指令被裁判拒绝，已同步最新球台');
@@ -4459,7 +4515,7 @@ export class SnookerApp {
           return;
         }
         if (this.screen === 'table') {
-          this.paused = !this.paused;
+          this.setPausedState(!this.paused);
           this.syncHud();
         }
         return;
@@ -4798,11 +4854,62 @@ export class SnookerApp {
     this.stage.effects.update(dt, this.stage.camera.position);
     this.stage.disruption.update(dt, this.stage.camera.position);
     this.stage.balls.sync(this.world, rawDt);
+    this.stepShotClock();
 
     this.engine.render();
     this.frames++;
     requestAnimationFrame(this.tick);
   };
+
+  private setPausedState(nextPaused: boolean): void {
+    this.paused = nextPaused;
+    this.localClockPausedAt = nextPaused && this.mode !== 'online' ? Date.now() : null;
+    this.session?.setPaused?.(nextPaused);
+  }
+
+  private currentShotClockRemainingSec(): number | null {
+    if (
+      this.screen !== 'table' ||
+      !this.game ||
+      this.game.phase === 'over' ||
+      (this.phase.kind === 'stroke' && !this.phase.replay) ||
+      !this.activeShotClock
+    ) {
+      return null;
+    }
+    const nowMs =
+      this.paused && this.mode !== 'online' && this.localClockPausedAt !== null
+        ? this.localClockPausedAt
+        : Date.now();
+    const remMs = computeShotClockRemainingMs(this.activeShotClock, nowMs);
+    if (remMs === null) return null;
+    return Math.ceil(remMs / 1000);
+  }
+
+  private stepShotClock(): void {
+    if (this.paused && this.mode !== 'online') return;
+    const sec = this.currentShotClockRemainingSec();
+    const isMyTurn =
+      sec !== null &&
+      this.role === 'player' &&
+      this.seat !== null &&
+      this.activeShotClock !== null &&
+      this.activeShotClock.seat === this.seat;
+    this.hud.setShotClockDisplay(sec, isMyTurn);
+    if (sec === null || !isMyTurn || !this.activeShotClock) {
+      this.lastShotClockTickKey = '';
+      return;
+    }
+    const tickKey = `${this.activeShotClock.startedAt}|${sec}`;
+    if (tickKey !== this.lastShotClockTickKey) {
+      this.lastShotClockTickKey = tickKey;
+      if (sec === SHOT_CLOCK_WARNING_SEC) {
+        this.sound.playShotClockTick(false);
+      } else if (sec <= SHOT_CLOCK_URGENT_SEC && sec >= 1) {
+        this.sound.playShotClockTick(true);
+      }
+    }
+  }
 
   private trackPerformance(frameSec: number): void {
     if (this.qualityLocked || this.settings.quality === 'low' || document.hidden) return;

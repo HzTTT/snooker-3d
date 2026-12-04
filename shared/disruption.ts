@@ -13,7 +13,7 @@ import type { TableSpec } from './variants.ts';
 export const CHALK_STOCK_INITIAL = 1;
 export const CHALK_TIP_RUB_STOCK_COST = 0.1;
 export const CHALK_DUST_STOCK_COST = 0.25;
-export const DISRUPTION_DR_WINDOW_MS = 20_000;
+export const DISRUPTION_DR_WINDOW_MS = 22_000;
 export const DISRUPTION_ACTION_LOCK_MS = 2200;
 
 export type DisruptionKind = 'smoke' | 'chalk_dust';
@@ -97,8 +97,8 @@ const SIGHT_FWD_BASE_HALF_W = 0.52;
 const SIGHT_FWD_TAN = Math.tan(0.24);
 const SIGHT_REAR_MIN = -2.25;
 const SIGHT_REAR_HALF_W = 0.85;
-const CHALK_DUST_DURATION_SEC = 2.6;
-const CHALK_DUST_OPTICAL_DEPTH = 0.34;
+const CHALK_DUST_DURATION_SEC = 7.5;
+const CHALK_DUST_OPTICAL_DEPTH = 0.92;
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -189,7 +189,7 @@ export function computeDrScale(
   if (drState.shooterSeat !== shooterSeat || nowMs >= drState.resetAt || drState.recentCount <= 0) {
     return 1.0;
   }
-  if (drState.recentCount === 1) return 0.55;
+  if (drState.recentCount === 1) return 0.68;
   return 0;
 }
 
@@ -600,7 +600,7 @@ export function validateAndConsumeDisruption(
       MAX_SMOKE_OPTICAL_DEPTH,
       effSpec.opticalDepth * drScale,
     );
-    const durationSec = effSpec.durationSec * (drScale < 1 ? 0.65 : 1);
+    const durationSec = effSpec.durationSec * (drScale < 1 ? 0.78 : 1);
     return {
       ok: true,
       nextSeatState,
@@ -656,7 +656,7 @@ export function validateAndConsumeDisruption(
       puffsRemaining: nextSeatState.puffsRemaining,
       puffsTotal: nextSeatState.puffsTotal,
       stubbedOut: nextSeatState.stubbedOut,
-      durationSec: CHALK_DUST_DURATION_SEC * (drScale < 1 ? 0.68 : 1),
+      durationSec: CHALK_DUST_DURATION_SEC * (drScale < 1 ? 0.78 : 1),
       opticalDepthCap: Math.min(MAX_SMOKE_OPTICAL_DEPTH, CHALK_DUST_OPTICAL_DEPTH * drScale),
       drScale,
       seed,

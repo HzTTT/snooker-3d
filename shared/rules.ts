@@ -15,7 +15,7 @@ export type ChaseOutcomeKind = 'standard' | 'smallGold' | 'bigGold' | 'goldenBal
 
 export type FoulReason =
   | 'inOff' | 'cueOff' | 'noHit' | 'wrongBall' | 'wrongPot' | 'jump' | 'push' | 'offTable' | 'freeBallSnooker'
-  | 'threeMisses' | 'noRail' | 'breakFoul' | 'early8' | 'scratchOn8' | 'threeFouls';
+  | 'threeMisses' | 'noRail' | 'breakFoul' | 'early8' | 'scratchOn8' | 'threeFouls' | 'shotClock';
 
 export type Call =
   | { k: 'pot'; ball: number; pts: number }
@@ -1085,4 +1085,104 @@ export function replaceBalls(prev: GameState): { state: GameState; calls: Call[]
   };
   if (snap.inHand) s.on[CUE] = false;
   return { state: s, calls: [{ k: 'replaced' }] };
+}
+
+export function applyShotClockTimeout(prev: GameState): { state: GameState; calls: Call[] } | null {
+  if (prev.phase === 'over') return null;
+  const spec = getVariant(prev.variant);
+  const n = prev.playerCount ?? 2;
+  const striker = prev.turn;
+  const next = (striker + 1) % n;
+  const calls: Call[] = [];
+  const s: GameState = {
+    ...prev,
+    xz: prev.xz.slice(),
+    on: prev.on.slice(),
+    scores: prev.scores.slice(),
+    frames: prev.frames.slice(),
+    suits: prev.suits ? prev.suits.slice() : new Array<Suit>(n).fill('open'),
+    consecFouls: prev.consecFouls ? prev.consecFouls.slice() : new Array<number>(n).fill(0),
+    lastDeltas: new Array<number>(n).fill(0),
+    lastChaseKind: null,
+    chalk: prev.chalk.slice(),
+    chalkStock: prev.chalkStock ? prev.chalkStock.slice() : new Array<number>(n).fill(CHALK_STOCK_INITIAL),
+    cardState: prev.cardState ? onShotResolved(prev.cardState, striker, 0) : undefined,
+    breakPts: 0,
+    canPutBack: false,
+    missed: false,
+    missCount: 0,
+    freeBall: false,
+    snapshot: null,
+  };
+
+  if (spec.family === 'eightBall') {
+    const zone: InHandZone = prev.shotNo === 0 ? 'kitchen' : 'anywhere';
+    s.on[CUE] = false;
+    s.inHand = true;
+    s.inHandZone = zone;
+    s.turn = next;
+    s.turnChanges = (prev.turnChanges ?? 0) + 1;
+    calls.push({ k: 'foul', pts: 0, reason: 'shotClock', to: next });
+    calls.push({ k: 'inHand', zone });
+    return { state: s, calls };
+  }
+
+  if (spec.family === 'chase' && spec.chase) {
+    const cfg = spec.chase;
+    s.consecFouls[striker] = (s.consecFouls[striker] ?? 0) + 1;
+    if (s.consecFouls[striker] >= 3) {
+      const deltas = new Array<number>(n).fill(0);
+      deltas[striker] = -cfg.winPts;
+      deltas[next] = cfg.winPts;
+      for (let i = 0; i < n; i++) s.scores[i] += deltas[i];
+      s.lastDeltas = deltas;
+      s.lastChaseKind = 'threeFouls';
+      calls.push({ k: 'chase', kind: 'threeFouls', winner: next, deltas: deltas.slice() });
+      awardFrame(s, next, calls);
+      return { state: s, calls };
+    }
+    const zone: InHandZone = prev.shotNo === 0 ? 'kitchen' : 'anywhere';
+    s.on[CUE] = false;
+    s.inHand = true;
+    s.inHandZone = zone;
+    const deltas = new Array<number>(n).fill(0);
+    deltas[striker] = -cfg.foulPts;
+    deltas[next] = cfg.foulPts;
+    for (let i = 0; i < n; i++) s.scores[i] += deltas[i];
+    s.lastDeltas = deltas;
+    s.turn = next;
+    s.turnChanges = (prev.turnChanges ?? 0) + 1;
+    calls.push({ k: 'chaseFoul', offender: striker, to: next, pts: cfg.foulPts, reason: 'shotClock' });
+    calls.push({ k: 'inHand', zone });
+    return { state: s, calls };
+  }
+
+  const other = 1 - striker;
+  const finalBlack = prev.phase === 'respot' || (prev.phase === 'colours' && prev.nextColour === BLACK);
+  const pts = Math.max(
+    4,
+    prev.phase === 'colours'
+      ? (BALL_VALUE[prev.nextColour] ?? 4)
+      : prev.phase === 'respot'
+        ? 7
+        : 4,
+  );
+  s.scores[other] += pts;
+  s.onColour = false;
+  if (s.phase === 'reds' && redsLeft(s.on) === 0) {
+    s.phase = 'colours';
+    s.nextColour = YELLOW;
+  }
+  s.turn = other;
+  s.turnChanges = (prev.turnChanges ?? 0) + 1;
+  calls.push({ k: 'foul', pts, reason: 'shotClock', to: other });
+  if (finalBlack) {
+    endFrame(s, calls);
+    return { state: s, calls };
+  }
+  s.on[CUE] = false;
+  s.inHand = true;
+  s.inHandZone = 'd';
+  calls.push({ k: 'inHand', zone: 'd' });
+  return { state: s, calls };
 }

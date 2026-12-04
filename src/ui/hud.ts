@@ -42,6 +42,14 @@ import type {
   TableTierId,
 } from '../../shared/equipment.ts';
 import {
+  DEFAULT_SHOT_CLOCK_SEC,
+  SHOT_CLOCK_OPTIONS,
+  SHOT_CLOCK_URGENT_SEC,
+  SHOT_CLOCK_WARNING_SEC,
+  isShotClockSec,
+} from '../../shared/shotClock.ts';
+import type { ShotClockSec } from '../../shared/shotClock.ts';
+import {
   EXAM_IDS,
   GHOST_IDS,
   TOUR_EVENT_IDS,
@@ -295,6 +303,8 @@ interface HudNodes {
   readonly sbC8Balls: readonly MiniBallSlot[];
   readonly sbDuelSpec: HTMLElement;
   readonly sbDuelSpecCount: HTMLElement;
+  readonly sbDuelClock: HTMLElement;
+  readonly sbDuelClockVal: HTMLElement;
   readonly sbDuelNet: HTMLElement;
   readonly sbDuelNetDot: HTMLElement;
   readonly sbDuelNetMs: HTMLElement;
@@ -304,6 +314,8 @@ interface HudNodes {
   readonly sbChaseBalls: readonly MiniBallSlot[];
   readonly sbChaseSpec: HTMLElement;
   readonly sbChaseSpecCount: HTMLElement;
+  readonly sbChaseClock: HTMLElement;
+  readonly sbChaseClockVal: HTMLElement;
   readonly sbChaseNet: HTMLElement;
   readonly sbChaseNetDot: HTMLElement;
   readonly sbChaseNetMs: HTMLElement;
@@ -549,6 +561,7 @@ export interface HudActions {
     playerCount: number,
     tableTier: TableTierId,
     setupMode: SetupMode,
+    shotClockSec?: ShotClockSec,
   ): void;
   onStartPractice(
     drill: PracticeDrill,
@@ -564,6 +577,7 @@ export interface HudActions {
     tableTier: TableTierId,
     setupMode: SetupMode,
     handicap: boolean,
+    shotClockSec?: ShotClockSec,
   ): void;
   onJoinOnline(code: string): void;
   onSpectateOnline(code: string): void;
@@ -669,6 +683,7 @@ export class Hud {
   private selectedDrill: PracticeDrill = 'standard';
   private selectedTableTier: TableTierId = 'club';
   private selectedSetupMode: SetupMode = 'fixed';
+  private selectedShotClockSec: ShotClockSec = DEFAULT_SHOT_CLOCK_SEC;
   private onlineHandicap = false;
   private selectedGhostId: GhostId = 'ghost9';
   private selectedGhostRace = 5;
@@ -820,6 +835,9 @@ export class Hud {
                 <span data-role="sb-rem-prefix">余</span><strong data-role="sb-rem">0</strong>
               </span>
               <span class="ball-strip hidden" data-role="sb-c8-strip">${c8SlotsHtml}</span>
+              <span class="sb-clock hidden" data-role="sb-duel-clock" title="出杆限时倒计时">
+                <strong data-role="sb-duel-clock-val">25s</strong>
+              </span>
               <span class="sb-spec hidden" data-role="sb-duel-spec">
                 ${ICONS.spectate}
                 <span data-role="sb-duel-spec-count">0</span>
@@ -836,6 +854,9 @@ export class Hud {
             <div class="sb-chase-cells">${chaseCellSlotsHtml}</div>
             <span class="sb-divider" aria-hidden="true"></span>
             <span class="ball-strip" data-role="sb-chase-balls">${chaseBallSlotsHtml}</span>
+            <span class="sb-clock hidden" data-role="sb-chase-clock" title="出杆限时倒计时">
+              <strong data-role="sb-chase-clock-val">25s</strong>
+            </span>
             <span class="sb-spec hidden" data-role="sb-chase-spec">
               ${ICONS.spectate}
               <span data-role="sb-chase-spec-count">0</span>
@@ -1051,6 +1072,8 @@ export class Hud {
       sbC8Balls,
       sbDuelSpec: this.q('[data-role="sb-duel-spec"]'),
       sbDuelSpecCount: this.q('[data-role="sb-duel-spec-count"]'),
+      sbDuelClock: this.q('[data-role="sb-duel-clock"]'),
+      sbDuelClockVal: this.q('[data-role="sb-duel-clock-val"]'),
       sbDuelNet: this.q('[data-role="sb-duel-net"]'),
       sbDuelNetDot: this.q('[data-role="sb-duel-net-dot"]'),
       sbDuelNetMs: this.q('[data-role="sb-duel-net-ms"]'),
@@ -1060,6 +1083,8 @@ export class Hud {
       sbChaseBalls,
       sbChaseSpec: this.q('[data-role="sb-chase-spec"]'),
       sbChaseSpecCount: this.q('[data-role="sb-chase-spec-count"]'),
+      sbChaseClock: this.q('[data-role="sb-chase-clock"]'),
+      sbChaseClockVal: this.q('[data-role="sb-chase-clock-val"]'),
       sbChaseNet: this.q('[data-role="sb-chase-net"]'),
       sbChaseNetDot: this.q('[data-role="sb-chase-net-dot"]'),
       sbChaseNetMs: this.q('[data-role="sb-chase-net-ms"]'),
@@ -1382,8 +1407,25 @@ export class Hud {
     if (st.screen !== 'table' || st.paused) {
       this.closeHelp();
     }
+    const powerActive =
+      st.screen === 'table' &&
+      !st.paused &&
+      st.phase.kind === 'aim' &&
+      (st.phase.stance === 'down' || st.phase.stance === 'overhead');
     if (st.screen !== 'table' || st.paused || st.phase.kind !== 'aim') {
       this.stopHoldRepeat();
+    }
+    if (!powerActive && (this.powerDragging || this.powerPointerId !== null)) {
+      const activeId = this.powerPointerId;
+      this.powerDragging = false;
+      this.powerPointerId = null;
+      this.powerFrac = 0;
+      if (activeId !== null && this.nodes.power.hasPointerCapture(activeId)) {
+        try {
+          this.nodes.power.releasePointerCapture(activeId);
+        } catch {
+        }
+      }
     }
 
     this.menuEl.classList.toggle('hidden', st.screen !== 'menu');
@@ -1413,6 +1455,7 @@ export class Hud {
       this.overEl.classList.add('hidden');
       this.setHtml(this.overEl, '');
       this.syncFlukePrompt(null);
+      this.setShotClockDisplay(null, false);
       this.renderHubModal(st);
       return;
     }
@@ -1433,6 +1476,7 @@ export class Hud {
       this.overEl.classList.add('hidden');
       this.setHtml(this.overEl, '');
       this.syncFlukePrompt(null);
+      this.setShotClockDisplay(null, false);
       this.renderHubModal(st);
       return;
     }
@@ -1547,7 +1591,34 @@ export class Hud {
     }
   }
 
-  private renderTierAndSetupRows(variant: GameVariant, showHandicap = false): string {
+  private lastShotClockKey = '';
+
+  setShotClockDisplay(remainingSec: number | null, isMyTurn: boolean): void {
+    const key = remainingSec === null ? 'off' : `${remainingSec}|${isMyTurn ? 1 : 0}`;
+    if (key === this.lastShotClockKey) return;
+    this.lastShotClockKey = key;
+    const n = this.nodes;
+    const visible = remainingSec !== null;
+    const warn = visible && remainingSec <= SHOT_CLOCK_WARNING_SEC && remainingSec > SHOT_CLOCK_URGENT_SEC;
+    const urgent = visible && remainingSec <= SHOT_CLOCK_URGENT_SEC;
+    const text = visible ? `${remainingSec}s` : '';
+    for (const [wrap, val] of [
+      [n.sbDuelClock, n.sbDuelClockVal],
+      [n.sbChaseClock, n.sbChaseClockVal],
+    ] as const) {
+      wrap.classList.toggle('hidden', !visible);
+      if (visible) {
+        val.textContent = text;
+        wrap.classList.toggle('is-warn', warn);
+        wrap.classList.toggle('is-urgent', urgent);
+        wrap.classList.toggle('is-mine', isMyTurn);
+      } else {
+        wrap.classList.remove('is-warn', 'is-urgent', 'is-mine');
+      }
+    }
+  }
+
+  private renderTierAndSetupRows(variant: GameVariant, showHandicap = false, showShotClock = false): string {
     const tierPills = TABLE_TIERS.map((tier) => {
       const def = getTableTier(tier);
       const tdf = computeTableTdf(resolveTableSpec(variant, tier)).toFixed(2);
@@ -1560,6 +1631,18 @@ export class Hud {
       const def = getSetupMode(m);
       return `<button class="pill ${this.selectedSetupMode === m ? 'active' : ''}" data-setup="${m}" title="${escapeAttr(def.subtitle)}">${def.shortLabel}</button>`;
     }).join('');
+
+    const shotClockHtml = showShotClock
+      ? `<div class="field compact-field">
+           <label>出杆限时 (Shot Clock)</label>
+           <div class="pill-row compact-pills">
+             ${SHOT_CLOCK_OPTIONS.map((sec) => {
+               const label = sec === 0 ? '不限时' : `${sec}秒`;
+               return `<button class="pill ${this.selectedShotClockSec === sec ? 'active' : ''}" data-shotclock="${sec}">${label}</button>`;
+             }).join('')}
+           </div>
+         </div>`
+      : '';
 
     const handicapHtml = showHandicap
       ? `<div class="field compact-field">
@@ -1582,6 +1665,7 @@ export class Hud {
           <div class="pill-row compact-pills">${setupPills}</div>
         </div>
       </div>
+      ${shotClockHtml}
       ${handicapHtml}
     `;
   }
@@ -1607,6 +1691,7 @@ export class Hud {
       this.selectedDrill,
       this.selectedTableTier,
       this.selectedSetupMode,
+      this.selectedShotClockSec,
       this.onlineHandicap ? '1' : '0',
       this.selectedGhostId,
       this.selectedGhostRace,
@@ -1692,7 +1777,7 @@ export class Hud {
             .join('')}
         </div>
         <div class="ui-seg-group">${boButtons}</div>
-        ${this.renderTierAndSetupRows(this.selectedVariant, false)}
+        ${this.renderTierAndSetupRows(this.selectedVariant, false, true)}
         <button class="ui-btn ui-btn--primary ui-btn--block" data-act="start-ai">${aiStartLabel}</button>
       `;
     } else if (this.menuTab === 'practice') {
@@ -1705,7 +1790,7 @@ export class Hud {
             )
             .join('')}
         </div>
-        ${this.renderTierAndSetupRows(this.selectedVariant, false)}
+        ${this.renderTierAndSetupRows(this.selectedVariant, false, false)}
         <button class="ui-btn ui-btn--primary ui-btn--block" data-act="start-practice">开始${spec.nameZh}练习</button>
       `;
     } else if (this.menuTab === 'online') {
@@ -1713,7 +1798,7 @@ export class Hud {
       const primaryWatch = hasJoinCode && this.preferWatch;
       controlsHtml = `
         <div class="ui-seg-group">${boButtons}</div>
-        ${this.renderTierAndSetupRows(this.selectedVariant, true)}
+        ${this.renderTierAndSetupRows(this.selectedVariant, true, true)}
         <button class="ui-btn ${hasJoinCode ? '' : 'ui-btn--primary'} ui-btn--block" data-act="create-online">${createOnlineLabel}</button>
         <div class="online-join-row">
           <input class="text-input code-input" data-input="code" maxlength="5" value="${escapeAttr(this.joinCode)}" placeholder="5位房间码" />
@@ -2656,7 +2741,7 @@ export class Hud {
             <span class="kbd">Q / E</span><span>伏身时抬高 / 降低球杆仰角</span>
             <span class="kbd">1 / 2 / Tab</span><span>站立环视 / 伏身瞄准（等待时手动切导播）/ 俯视全局</span>
             <span class="kbd">5 - 9</span><span>发送表情（催促 / 嘲讽 / 鼓掌 / 摊手 / 摆手致歉）</span>
-            <span class="kbd">[ / ]</span><span>回合外干扰：目标球旁吐薄烟 / 袋口抖蓝粉</span>
+            <span class="kbd">[ / ]</span><span>回合外干扰：目标球旁吐浓烟 / 袋口抖蓝粉</span>
             <span class="kbd">R / Z</span><span>回放上一杆 / 练习模式撤销</span>
           `;
 
@@ -4321,6 +4406,15 @@ export class Hud {
         this.actions.onUpdateSettings({ setupMode: btn.dataset.setup });
         return;
       }
+      if (btn.dataset.shotclock !== undefined) {
+        const parsed = Number(btn.dataset.shotclock);
+        if (isShotClockSec(parsed)) {
+          this.selectedShotClockSec = parsed;
+          this.lastRoomKey = '';
+          if (this.lastState) this.renderMenu(this.lastState);
+        }
+        return;
+      }
       if (btn.dataset.handicap) {
         this.onlineHandicap = btn.dataset.handicap === 'on' && this.selectedPlayers === 2;
         this.lastRoomKey = '';
@@ -4573,6 +4667,7 @@ export class Hud {
             this.selectedPlayers,
             this.selectedTableTier,
             this.selectedSetupMode,
+            this.selectedShotClockSec,
           );
           break;
         case 'start-practice':
@@ -4592,6 +4687,7 @@ export class Hud {
             this.selectedTableTier,
             this.selectedSetupMode,
             this.onlineHandicap && this.selectedPlayers === 2,
+            this.selectedShotClockSec,
           );
           break;
         case 'join-online': {

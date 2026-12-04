@@ -54,11 +54,11 @@ const RELEASE_DELAY_SELF_SEC = 0.22;
 const AVATAR_MIN_WINDUP_SEC = 0.28;
 const AVATAR_MAX_ARRIVAL_SEC = 1.45;
 const AVATAR_ARRIVAL_DIST = 0.42;
-const AVATAR_STAND_HOLD_SEC = 2.5;
-const AI_IDLE_MIN_SEC = 7.5;
-const AI_COOLDOWN_SEC = 16.0;
-const AI_TOUR_IDLE_MIN_SEC = 14.0;
-const AI_TOUR_COOLDOWN_SEC = 34.0;
+const AVATAR_STAND_HOLD_SEC = 2.8;
+const AI_IDLE_MIN_SEC = 4.5;
+const AI_COOLDOWN_SEC = 13.5;
+const AI_TOUR_IDLE_MIN_SEC = 7.0;
+const AI_TOUR_COOLDOWN_SEC = 18.0;
 
 export class DisruptionController {
   private seatStates: SeatDisruptionState[] = [];

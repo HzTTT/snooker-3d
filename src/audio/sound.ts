@@ -300,6 +300,24 @@ export class SoundEngine {
     osc.stop(now + 0.035);
   }
 
+  playShotClockTick(urgent: boolean): void {
+    if (!this.isReady() || !this.dryBus) return;
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = urgent ? 'sine' : 'triangle';
+    const baseHz = urgent ? 1180 : 880;
+    osc.frequency.setValueAtTime(baseHz, now);
+    osc.frequency.exponentialRampToValueAtTime(urgent ? 920 : 660, now + 0.07);
+    g.gain.setValueAtTime(urgent ? 0.14 : 0.08, now);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+    osc.connect(g);
+    g.connect(this.dryBus);
+    osc.start(now);
+    osc.stop(now + 0.1);
+  }
+
   playApplause(intensity: 'polite' | 'century'): void {
     if (!this.isReady() || !this.noiseBuf || !this.wetBus || !this.dryBus) return;
     const ctx = this.ctx!;

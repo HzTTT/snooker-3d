@@ -11,7 +11,7 @@ import type { DisruptionEvent } from '../../shared/disruption.ts';
 import type { SetupMode } from '../../shared/equipment.ts';
 import type { MaterialTier } from './engine.ts';
 
-const MAX_SMOKE_PARTICLES = 240;
+const MAX_SMOKE_PARTICLES = 320;
 const FLOOR_Y = -0.85;
 const ARMCHAIR_Z = ROOM_HZ - 0.5;
 const SIDE_TABLE_XS = [-0.775, 0.775] as const;
@@ -212,14 +212,14 @@ uniform float uDensityScale;
 uniform vec3 uCameraPos;
 
 void main() {
-  vColor = color;
+  vColor = min(vec3(0.88), color);
   vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
   float dist = max(0.05, -mvPos.z);
   float camDist = length(position - uCameraPos);
-  float nearFade = smoothstep(0.32, 0.78, camDist);
-  float tableFade = smoothstep(-0.04, 0.03, position.y);
-  vAlpha = min(0.13, aAlpha * uDensityScale * nearFade * tableFade);
-  gl_PointSize = clamp((aSize * uPixelRatio * 560.0) / dist, 4.0, 260.0);
+  float nearFade = smoothstep(0.18, 0.52, camDist);
+  float tableFade = smoothstep(-0.025, 0.012, position.y);
+  vAlpha = min(0.33, aAlpha * uDensityScale * nearFade * tableFade);
+  gl_PointSize = clamp((aSize * uPixelRatio * 660.0) / dist, 6.0, 320.0);
   gl_Position = projectionMatrix * mvPos;
 }
 `;
@@ -232,8 +232,8 @@ void main() {
   vec2 p = gl_PointCoord * 2.0 - 1.0;
   float r2 = dot(p, p);
   if (r2 >= 1.0) discard;
-  float radial = exp(-r2 * 1.8) * (1.0 - r2);
-  float wisp = 0.86 + 0.14 * sin(p.x * 4.5 + p.y * 3.2);
+  float radial = exp(-r2 * 1.1) * pow(1.0 - r2, 0.85);
+  float wisp = 0.82 + 0.12 * sin(p.x * 4.2 + p.y * 3.1) + 0.06 * cos(p.x * 6.5 - p.y * 5.2);
   float alpha = vAlpha * radial * wisp;
   if (alpha < 0.002) discard;
   gl_FragColor = vec4(vColor, alpha);
@@ -406,12 +406,14 @@ export class DisruptionEffects {
     const effSpec = resolveEffectiveCigaretteSpec(brand.id, setupMode);
     const rand = seededRandom(event.seed);
 
-    const opticalCap = Math.min(MAX_SMOKE_OPTICAL_DEPTH, Math.max(0.08, event.opticalDepthCap));
+    const opticalCap = Math.min(MAX_SMOKE_OPTICAL_DEPTH, Math.max(0.12, event.opticalDepthCap));
     const transmittanceFloor = Math.exp(-opticalCap);
-    const maxTotalOpacity = Math.min(0.35, 1 - transmittanceFloor);
+    const maxTotalOpacity = Math.min(0.84, 1 - transmittanceFloor);
 
-    const count = 38;
-    const perParticlePeak = Math.min(0.115, (maxTotalOpacity / 3.0) * (effSpec.particleScale > 1 ? 0.96 : 1));
+    const coreCount = 36;
+    const outerCount = 20;
+    const count = coreCount + outerCount;
+    const perParticlePeak = Math.min(0.3, maxTotalOpacity * 0.4);
     const dx = event.targetX - event.standX;
     const dz = event.targetZ - event.standZ;
     const dist = Math.max(0.45, Math.hypot(dx, dz));
@@ -428,27 +430,31 @@ export class DisruptionEffects {
       this.cursor = (this.cursor + 1) % MAX_SMOKE_PARTICLES;
       const p = this.pool[idx];
 
+      const isCore = i < coreCount;
       const frac = i / Math.max(1, count - 1);
-      const backAlong = (frac - 0.35) * 0.24;
-      const jitterPerp = (rand() - 0.5) * 0.14;
+      const alongSpan = isCore ? 0.24 : 0.42;
+      const perpSpan = isCore ? 0.18 : 0.34;
+      const backAlong = (rand() - 0.45) * alongSpan;
+      const jitterPerp = (rand() - 0.5) * perpSpan;
       const startX = event.targetX - dirX * backAlong + perpX * jitterPerp;
       const startZ = event.targetZ - dirZ * backAlong + perpZ * jitterPerp;
-      const startY = 0.065 + rand() * 0.14;
+      const startY = isCore ? 0.024 + rand() * 0.088 : 0.065 + rand() * 0.135;
 
       p.active = true;
-      p.delay = frac * 0.12;
+      p.delay = frac * 0.16;
       p.age = 0;
-      p.maxLife = Math.max(1.5, event.durationSec * (0.78 + rand() * 0.36));
+      p.maxLife = Math.max(2.5, event.durationSec * (0.86 + rand() * 0.28));
       p.x = startX;
       p.y = startY;
       p.z = startZ;
-      p.vx = dirX * (effSpec.drift * (0.4 + rand() * 0.65)) + perpX * (rand() - 0.5) * 0.05;
-      p.vy = effSpec.rise * (0.6 + rand() * 0.75);
-      p.vz = dirZ * (effSpec.drift * (0.4 + rand() * 0.65)) + perpZ * (rand() - 0.5) * 0.05;
+      const driftScale = isCore ? 0.55 : 0.95;
+      p.vx = dirX * (effSpec.drift * driftScale * (0.35 + rand() * 0.65)) + perpX * (rand() - 0.5) * 0.032;
+      p.vy = effSpec.rise * (isCore ? 0.45 + rand() * 0.55 : 0.75 + rand() * 0.7);
+      p.vz = dirZ * (effSpec.drift * driftScale * (0.35 + rand() * 0.65)) + perpZ * (rand() - 0.5) * 0.032;
       p.swirlPhase = rand() * Math.PI * 2;
-      p.swirlAmp = effSpec.swirl * 0.06;
-      p.baseSize = (0.27 + rand() * 0.15) * effSpec.particleScale;
-      p.peakAlpha = perParticlePeak * (0.85 + rand() * 0.3);
+      p.swirlAmp = effSpec.swirl * (isCore ? 0.036 : 0.058);
+      p.baseSize = ((isCore ? 0.32 : 0.36) + rand() * 0.16) * effSpec.particleScale;
+      p.peakAlpha = perParticlePeak * (isCore ? 0.94 + rand() * 0.2 : 0.68 + rand() * 0.22);
       p.color.copy(c1).lerp(c2, rand());
     }
     this.points.visible = true;
@@ -476,6 +482,14 @@ export class DisruptionEffects {
     this.stubbedButts.length = 0;
   }
 
+  getActiveParticleCount(): number {
+    let count = 0;
+    for (let i = 0; i < MAX_SMOKE_PARTICLES; i++) {
+      if (this.pool[i].active) count++;
+    }
+    return count;
+  }
+
   clearPlumes(): void {
     for (let i = 0; i < MAX_SMOKE_PARTICLES; i++) {
       this.pool[i].active = false;
@@ -499,7 +513,7 @@ export class DisruptionEffects {
 
     let dirty = false;
     let activeVisible = 0;
-    const drag = Math.exp(-0.85 * step);
+    const drag = Math.exp(-1.55 * step);
 
     for (let i = 0; i < MAX_SMOKE_PARTICLES; i++) {
       const p = this.pool[i];
@@ -524,18 +538,26 @@ export class DisruptionEffects {
         continue;
       }
 
-      const swirlX = Math.cos(this.clock * 2.1 + p.swirlPhase + t * 4.0) * p.swirlAmp;
-      const swirlZ = Math.sin(this.clock * 1.9 + p.swirlPhase + t * 3.6) * p.swirlAmp;
+      const swirlX = Math.cos(this.clock * 1.45 + p.swirlPhase + t * 3.0) * p.swirlAmp;
+      const swirlZ = Math.sin(this.clock * 1.3 + p.swirlPhase + t * 2.7) * p.swirlAmp;
+      const lateLift = t > 0.65 ? (t - 0.65) * 0.075 : 0;
       p.x += (p.vx + swirlX) * step;
-      p.y = Math.min(0.46, p.y + p.vy * step);
+      p.y = Math.min(0.28, p.y + (p.vy + lateLift) * step);
       p.z += (p.vz + swirlZ) * step;
       p.vx *= drag;
       p.vz *= drag;
-      p.vy *= Math.exp(-0.45 * step);
+      p.vy *= Math.exp(-0.55 * step);
 
-      const fadeIn = Math.min(1, t / 0.16);
-      const fadeOut = Math.pow(Math.max(0, 1 - t), 1.35);
-      const alpha = p.peakAlpha * fadeIn * fadeOut;
+      let envelope: number;
+      if (t < 0.08) {
+        envelope = t / 0.08;
+      } else if (t <= 0.68) {
+        envelope = 1.0 - ((t - 0.08) / 0.6) * 0.1;
+      } else {
+        const tail = Math.max(0, 1 - (t - 0.68) / 0.32);
+        envelope = 0.9 * Math.pow(tail, 1.35);
+      }
+      const alpha = p.peakAlpha * envelope;
 
       this.smokePos[i * 3] = p.x;
       this.smokePos[i * 3 + 1] = p.y;
@@ -543,14 +565,14 @@ export class DisruptionEffects {
       this.smokeColors[i * 3] = p.color.r;
       this.smokeColors[i * 3 + 1] = p.color.g;
       this.smokeColors[i * 3 + 2] = p.color.b;
-      this.smokeSizes[i] = p.baseSize * (0.72 + t * 1.25);
+      this.smokeSizes[i] = p.baseSize * (0.85 + Math.min(1, t * 1.4) * 0.72 + t * 0.35);
       this.smokeAlphas[i] = alpha;
       activeVisible++;
     }
 
     this.points.visible = activeVisible > 0;
     this.smokeMat.uniforms.uDensityScale.value =
-      activeVisible > 38 ? Math.max(0.42, Math.sqrt(38 / activeVisible)) : 1.0;
+      activeVisible > 60 ? Math.max(0.48, Math.sqrt(60 / activeVisible)) : 1.0;
 
     if (dirty) {
       this.posAttr.needsUpdate = true;
