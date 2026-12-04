@@ -1,6 +1,7 @@
 import type { AvatarActivity, EmoteEvent, EmoteId, SeatPresence } from './avatar.ts';
+import type { CueBagSpec, CueMaintenanceState, SetupMode, TableTierId } from './equipment.ts';
 import type { ShotCmd, ShotResult } from './match.ts';
-import type { CueStyleId } from './progression.ts';
+import type { CueStyleId, HandicapPlan } from './progression.ts';
 import type { Call, GameState } from './rules.ts';
 import type { GameVariant } from './variants.ts';
 
@@ -9,7 +10,10 @@ export type { AvatarActivity, EmoteEvent, EmoteId, SeatPresence };
 export const PROTOCOL = 1;
 export const BEST_OF = [1, 3, 5, 7, 9] as const;
 export const NAME_MAX = 16;
+export const MAX_SPECTATORS = 16;
 export const WS_CLOSE_REPLACED = 4000;
+
+export type RoomRole = 'player' | 'spectator';
 
 export interface Pose {
   m: number;
@@ -26,11 +30,28 @@ export interface PlayerInfo {
   cueStyle?: CueStyleId;
 }
 
+export interface SpectatorInfo {
+  name: string;
+}
+
 export type RoomError = 'noRoom' | 'full' | 'bad' | 'version';
 
 export type ClientMsg =
-  | { t: 'create'; v: number; name: string; bestOf: number; variant?: GameVariant; playerCount?: number; cueStyle?: CueStyleId }
-  | { t: 'join'; v: number; name: string; code: string; cueStyle?: CueStyleId }
+  | {
+      t: 'create';
+      v: number;
+      name: string;
+      bestOf: number;
+      variant?: GameVariant;
+      playerCount?: number;
+      tableTier?: TableTierId;
+      setupMode?: SetupMode;
+      handicap?: boolean;
+      cueBag?: CueBagSpec;
+      cueStyle?: CueStyleId;
+    }
+  | { t: 'join'; v: number; name: string; code: string; cueBag?: CueBagSpec; cueStyle?: CueStyleId }
+  | { t: 'spectate'; v: number; name: string; code: string }
   | { t: 'rejoin'; v: number; code: string; token: string }
   | { t: 'shoot'; cmd: ShotCmd }
   | { t: 'decide'; what: 'putBack' | 'replace' }
@@ -41,29 +62,49 @@ export type ClientMsg =
   | { t: 'emote'; emote: EmoteId }
   | { t: 'loadout'; cueStyle: CueStyleId }
   | { t: 'chalk'; amount: number }
+  | { t: 'play_card'; cardId: string }
   | { t: 'ping'; ts: number };
 
+export type RoomMsg = {
+  t: 'room';
+  code: string;
+  bestOf: number;
+  variant: GameVariant;
+  playerCount: number;
+  tableTier: TableTierId;
+  setupMode: SetupMode;
+  handicap: boolean;
+  handicapPlan: HandicapPlan | null;
+  seatBags: CueBagSpec[];
+  seatMaintenance?: CueMaintenanceState[];
+  players: PlayerInfo[];
+  spectators: SpectatorInfo[];
+  state: GameState | null;
+  presences?: (SeatPresence | null)[];
+} & (
+  | { role: 'player'; seat: number; token: string }
+  | { role: 'spectator'; seat: null; token: null }
+);
+
 export type ServerMsg =
-  | {
-      t: 'room';
-      code: string;
-      seat: number;
-      token: string;
-      bestOf: number;
-      variant: GameVariant;
-      playerCount: number;
-      players: PlayerInfo[];
-      state: GameState | null;
-      presences?: (SeatPresence | null)[];
-    }
+  | RoomMsg
   | { t: 'players'; players: PlayerInfo[] }
+  | { t: 'spectators'; spectators: SpectatorInfo[] }
   | { t: 'frame'; state: GameState }
-  | { t: 'shot'; seat: number; cmd: ShotCmd; result: ShotResult }
+  | {
+      t: 'shot';
+      seat: number;
+      cmd: ShotCmd;
+      result: ShotResult;
+      shotMaintenance?: CueMaintenanceState;
+      seatMaintenance?: CueMaintenanceState[];
+    }
   | { t: 'update'; state: GameState; calls: Call[] }
   | { t: 'reject'; state: GameState | null }
   | { t: 'pose'; seat: number; p: Pose }
   | { t: 'presence'; seat: number; p: SeatPresence }
   | { t: 'emote'; seat: number; emote: EmoteId; ts: number }
   | { t: 'chalk'; seat: number; chalk: number }
+  | { t: 'card_played'; seat: number; cardId: string; state: GameState }
   | { t: 'error'; code: RoomError }
   | { t: 'pong'; ts: number };

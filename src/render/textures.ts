@@ -71,10 +71,10 @@ function canvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContex
   return [c, ctx];
 }
 
-function finish<T extends THREE.Texture>(tex: T, colour: boolean, repeat: boolean): T {
+function finish<T extends THREE.Texture>(tex: T, colour: boolean, repeat: boolean, anisotropy = 4): T {
   tex.colorSpace = colour ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   if (repeat) tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 8;
+  tex.anisotropy = anisotropy;
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.needsUpdate = true;
@@ -82,7 +82,7 @@ function finish<T extends THREE.Texture>(tex: T, colour: boolean, repeat: boolea
 }
 
 /** Greyscale image from a field: value = lo + (hi - lo) * field. */
-function greyTexture(field: Float32Array, w: number, h: number, lo: number, hi: number): THREE.Texture {
+function greyTexture(field: Float32Array, w: number, h: number, lo: number, hi: number, anisotropy = 4): THREE.Texture {
   const [c, ctx] = canvas(w, h);
   const img = ctx.createImageData(w, h);
   for (let i = 0; i < field.length; i++) {
@@ -91,11 +91,11 @@ function greyTexture(field: Float32Array, w: number, h: number, lo: number, hi: 
     img.data[i * 4 + 3] = 255;
   }
   ctx.putImageData(img, 0, 0);
-  return finish(new THREE.CanvasTexture(c), true, true);
+  return finish(new THREE.CanvasTexture(c), true, true, anisotropy);
 }
 
 /** Tangent-space normal map of a tileable height field. */
-function normalTexture(height: Float32Array, w: number, h: number, strength: number): THREE.Texture {
+function normalTexture(height: Float32Array, w: number, h: number, strength: number, anisotropy = 4): THREE.Texture {
   const [c, ctx] = canvas(w, h);
   const img = ctx.createImageData(w, h);
   for (let y = 0; y < h; y++) {
@@ -115,7 +115,7 @@ function normalTexture(height: Float32Array, w: number, h: number, strength: num
     }
   }
   ctx.putImageData(img, 0, 0);
-  return finish(new THREE.CanvasTexture(c), false, true);
+  return finish(new THREE.CanvasTexture(c), false, true, anisotropy);
 }
 
 export interface SurfaceTextures {
@@ -126,6 +126,9 @@ export interface SurfaceTextures {
 /** Napped wool cloth: fine fibres lying along the nap, in near-white so the material colour tints it. */
 export function clothTextures(scale: 0.5 | 1 = 1, withNormal = true): SurfaceTextures {
   const n = dim(512, scale);
+  const aniso = scale === 1 ? 8 : 4;
+  const normalAniso = scale === 1 ? 8 : 1;
+  const blotchWeight = scale === 1 ? 0.5 : 0.16;
   const fibres = fbm(n, n, 11, 14, 220, 2, 0.6);
   const fuzz = fbm(n, n, 12, 96, 96, 3, 0.55);
   const blotch = fbm(n, n, 13, 5, 5, 3, 0.5);
@@ -133,11 +136,11 @@ export function clothTextures(scale: 0.5 | 1 = 1, withNormal = true): SurfaceTex
   const tone = new Float32Array(n * n);
   for (let i = 0; i < height.length; i++) {
     height[i] = 0.55 * fibres[i] + 0.45 * fuzz[i];
-    tone[i] = 0.5 * height[i] + 0.5 * blotch[i];
+    tone[i] = (1 - blotchWeight) * height[i] + blotchWeight * blotch[i];
   }
   return {
-    map: greyTexture(tone, n, n, 0.74, 1),
-    normalMap: withNormal ? normalTexture(height, n, n, 2.2) : null,
+    map: greyTexture(tone, n, n, 0.74, 1, aniso),
+    normalMap: withNormal ? normalTexture(height, n, n, 2.2, normalAniso) : null,
   };
 }
 
@@ -192,9 +195,10 @@ export function lacquerTextures(scale: 0.5 | 1 = 1, withNormal = true): SurfaceT
     if (height) height[i] = 0.65 * brush[i] + 0.35 * sheen[i];
   }
   ctx.putImageData(img, 0, 0);
+  const normalAniso = scale === 1 ? 4 : 1;
   return {
-    map: finish(new THREE.CanvasTexture(c), true, true),
-    normalMap: height ? normalTexture(height, w, h, 0.4) : null,
+    map: finish(new THREE.CanvasTexture(c), true, true, scale === 1 ? 4 : 2),
+    normalMap: height ? normalTexture(height, w, h, 0.4, normalAniso) : null,
   };
 }
 
@@ -210,8 +214,8 @@ export function brushedGoldTextures(scale: 0.5 | 1 = 1, withNormal = true): Surf
     tone[i] = 0.55 * grain[i] + 0.45 * wave[i];
   }
   return {
-    map: greyTexture(tone, n, n, 0.84, 1.0),
-    normalMap: withNormal ? normalTexture(height, n, n, 0.65) : null,
+    map: greyTexture(tone, n, n, 0.84, 1.0, scale === 1 ? 4 : 2),
+    normalMap: withNormal ? normalTexture(height, n, n, 0.65, scale === 1 ? 4 : 1) : null,
   };
 }
 
@@ -279,7 +283,7 @@ export function leatherNormal(scale: 0.5 | 1 = 1): THREE.Texture {
     const v = Math.abs(cells[i] - 0.5) * 2;
     height[i] = 1 - v * v;
   }
-  return normalTexture(height, n, n, 3);
+  return normalTexture(height, n, n, 3, scale === 1 ? 4 : 1);
 }
 
 /** Woven carpet: a dark ground with a small repeating heraldic motif. The tile covers 0.9 m. */
@@ -335,8 +339,8 @@ export function carpetTextures(scale: 0.5 | 1 = 1, withNormal = true): SurfaceTe
   }
   ctx.putImageData(img, 0, 0);
   return {
-    map: finish(new THREE.CanvasTexture(c), true, true),
-    normalMap: withNormal ? normalTexture(pile, n, n, 2.5) : null,
+    map: finish(new THREE.CanvasTexture(c), true, true, scale === 1 ? 4 : 1),
+    normalMap: withNormal ? normalTexture(pile, n, n, 2.5, 4) : null,
   };
 }
 
@@ -379,7 +383,7 @@ export function wallpaperTexture(scale: 0.5 | 1 = 1): THREE.Texture {
     img.data[i * 4 + 2] *= f;
   }
   ctx.putImageData(img, 0, 0);
-  return finish(new THREE.CanvasTexture(c), true, true);
+  return finish(new THREE.CanvasTexture(c), true, true, scale === 1 ? 4 : 1);
 }
 
 /**
@@ -559,6 +563,244 @@ export function paintingTexture(seed: number): THREE.Texture {
     img.data[i * 4 + 2] *= f;
   }
   ctx.putImageData(img, 0, 0);
+  return finish(new THREE.CanvasTexture(c), true, false, 1);
+}
+
+/** Framed museum plaque for the club trophy room (768x512 walnut/emerald velvet with brass border). */
+export function plaqueTexture(
+  kind: 'break' | 'honor' | 'cert',
+  headline: string,
+  valueText: string,
+  subline: string,
+  accentHex: string,
+): THREE.CanvasTexture {
+  const w = 768;
+  const h = 512;
+  const [c, ctx] = canvas(w, h);
+
+  const bg = ctx.createRadialGradient(w * 0.5, h * 0.42, 24, w * 0.5, h * 0.5, w * 0.68);
+  if (kind === 'break') {
+    bg.addColorStop(0, '#143826');
+    bg.addColorStop(0.62, '#0c2217');
+    bg.addColorStop(1, '#06120c');
+  } else if (kind === 'honor') {
+    bg.addColorStop(0, '#2e1b14');
+    bg.addColorStop(0.6, '#1c100c');
+    bg.addColorStop(1, '#0d0705');
+  } else {
+    bg.addColorStop(0, '#162825');
+    bg.addColorStop(0.62, '#0e1918');
+    bg.addColorStop(1, '#070e0d');
+  }
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  const sheen = ctx.createLinearGradient(0, 0, 0, h);
+  sheen.addColorStop(0, 'rgba(255, 236, 186, 0.08)');
+  sheen.addColorStop(0.35, 'rgba(255, 236, 186, 0.015)');
+  sheen.addColorStop(1, 'rgba(0, 0, 0, 0.24)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(0, 0, w, h);
+
+  if (kind === 'cert') {
+    ctx.fillStyle = 'rgba(244, 234, 208, 0.045)';
+    ctx.fillRect(46, 42, w - 92, h - 84);
+  }
+
+  const brassGrad = ctx.createLinearGradient(0, 0, w, h);
+  brassGrad.addColorStop(0, '#c89e48');
+  brassGrad.addColorStop(0.26, '#f3da92');
+  brassGrad.addColorStop(0.5, '#c2963e');
+  brassGrad.addColorStop(0.76, '#f6e1a2');
+  brassGrad.addColorStop(1, '#a87d2e');
+
+  ctx.strokeStyle = brassGrad;
+  ctx.lineWidth = 6;
+  ctx.strokeRect(20, 20, w - 40, h - 40);
+
+  ctx.strokeStyle = 'rgba(232, 198, 118, 0.45)';
+  ctx.lineWidth = 1.6;
+  ctx.strokeRect(34, 34, w - 68, h - 68);
+
+  const corners: readonly (readonly [number, number, number, number])[] = [
+    [42, 42, 1, 1],
+    [w - 42, 42, -1, 1],
+    [42, h - 42, 1, -1],
+    [w - 42, h - 42, -1, -1],
+  ];
+  ctx.strokeStyle = accentHex;
+  ctx.lineWidth = 2.5;
+  for (const [cx, cy, sx, sy] of corners) {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy + sy * 22);
+    ctx.lineTo(cx, cy);
+    ctx.lineTo(cx + sx * 22, cy);
+    ctx.stroke();
+
+    ctx.fillStyle = brassGrad;
+    ctx.beginPath();
+    ctx.arc(cx + sx * 8, cy + sy * 8, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const crestY = 92;
+  ctx.save();
+  ctx.translate(w * 0.5, crestY);
+  if (kind === 'break') {
+    ctx.strokeStyle = brassGrad;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(-42, 12);
+    ctx.lineTo(42, -12);
+    ctx.moveTo(-42, -12);
+    ctx.lineTo(42, 12);
+    ctx.stroke();
+
+    ctx.fillStyle = accentHex;
+    for (const [bx, by] of [[0, -9], [-9, 6], [9, 6]] as const) {
+      ctx.beginPath();
+      ctx.arc(bx, by, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (kind === 'honor') {
+    ctx.strokeStyle = brassGrad;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(-26, 2, 18, Math.PI * 0.65, Math.PI * 1.45);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(26, 2, 18, -Math.PI * 0.45, Math.PI * 0.35);
+    ctx.stroke();
+
+    ctx.fillStyle = accentHex;
+    ctx.beginPath();
+    ctx.moveTo(-20, 12);
+    ctx.lineTo(-24, -8);
+    ctx.lineTo(-9, 1);
+    ctx.lineTo(0, -14);
+    ctx.lineTo(9, 1);
+    ctx.lineTo(24, -8);
+    ctx.lineTo(20, 12);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    ctx.fillStyle = accentHex;
+    ctx.beginPath();
+    ctx.moveTo(-10, 12);
+    ctx.lineTo(-16, 30);
+    ctx.lineTo(-6, 25);
+    ctx.lineTo(0, 31);
+    ctx.lineTo(0, 12);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(10, 12);
+    ctx.lineTo(16, 30);
+    ctx.lineTo(6, 25);
+    ctx.lineTo(0, 31);
+    ctx.lineTo(0, 12);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    const teeth = 14;
+    for (let i = 0; i < teeth * 2; i++) {
+      const a = (i / (teeth * 2)) * Math.PI * 2;
+      const r = i % 2 === 0 ? 20 : 16.5;
+      const px = Math.cos(a) * r;
+      const py = Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = brassGrad;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(0, 0, 12, 0, Math.PI * 2);
+    ctx.fillStyle = '#0e1918';
+    ctx.fill();
+    ctx.strokeStyle = accentHex;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = accentHex;
+    ctx.fill();
+  }
+  ctx.restore();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = accentHex;
+  ctx.font = '600 28px Georgia, "Times New Roman", "Songti SC", serif';
+  const headY = 158;
+  ctx.fillText(headline, w * 0.5, headY, w - 180);
+
+  const headW = Math.min(w - 220, ctx.measureText(headline).width);
+  const ruleGap = headW * 0.5 + 18;
+  if (w * 0.5 - ruleGap > 74) {
+    ctx.strokeStyle = 'rgba(218, 182, 98, 0.55)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(74, headY);
+    ctx.lineTo(w * 0.5 - ruleGap, headY);
+    ctx.moveTo(w * 0.5 + ruleGap, headY);
+    ctx.lineTo(w - 74, headY);
+    ctx.stroke();
+  }
+
+  const valLen = valueText.length;
+  const valFontSize = valLen <= 4 ? 116 : valLen <= 8 ? 92 : valLen <= 12 ? 72 : 56;
+  ctx.font = `700 ${valFontSize}px Georgia, "Times New Roman", "Songti SC", serif`;
+  const valGrad = ctx.createLinearGradient(0, 215, 0, 325);
+  valGrad.addColorStop(0, '#fff9e8');
+  valGrad.addColorStop(0.55, '#f0d894');
+  valGrad.addColorStop(1, '#c89b44');
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+  ctx.shadowBlur = 12;
+  ctx.shadowOffsetY = 4;
+  ctx.fillStyle = valGrad;
+  ctx.fillText(valueText, w * 0.5, 274, w - 120);
+  ctx.restore();
+
+  const divY = 346;
+  ctx.strokeStyle = 'rgba(218, 182, 98, 0.58)';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(118, divY);
+  ctx.lineTo(w * 0.5 - 16, divY);
+  ctx.moveTo(w * 0.5 + 16, divY);
+  ctx.lineTo(w - 118, divY);
+  ctx.stroke();
+
+  ctx.fillStyle = accentHex;
+  ctx.beginPath();
+  ctx.moveTo(w * 0.5, divY - 6);
+  ctx.lineTo(w * 0.5 + 8, divY);
+  ctx.lineTo(w * 0.5, divY + 6);
+  ctx.lineTo(w * 0.5 - 8, divY);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#e5dac0';
+  ctx.font = '500 26px Georgia, "Songti SC", "PingFang SC", "Microsoft YaHei", serif';
+  ctx.fillText(subline, w * 0.5, 396, w - 120);
+
+  ctx.fillStyle = 'rgba(212, 174, 96, 0.62)';
+  ctx.font = '600 15px Georgia, "Times New Roman", serif';
+  const footer =
+    kind === 'break'
+      ? 'CLUB HALL OF BREAKS'
+      : kind === 'honor'
+        ? 'OFFICIAL TOUR ROLL OF HONOUR'
+        : 'PLAYING ABILITY CERTIFICATION';
+  ctx.fillText(footer, w * 0.5, 450);
+
   return finish(new THREE.CanvasTexture(c), true, false);
 }
 
@@ -590,28 +832,37 @@ export function tableShadowTexture(spec: TableSpec = TABLE_SPECS.snooker12): THR
     }
   }
   ctx.putImageData(img, 0, 0);
-  return finish(new THREE.CanvasTexture(c), true, false);
+  return finish(new THREE.CanvasTexture(c), true, false, 1);
 }
 
+/** Analytical Quilez sphere-on-plane occlusion baked as a neutral linear multiplier for Multiply blending. */
 export function ballContactShadowTexture(): THREE.Texture {
   const n = 64;
   const [c, ctx] = canvas(n, n);
   const img = ctx.createImageData(n, n);
+  const extent = 1.8;
   for (let y = 0; y < n; y++) {
     const ny = ((y + 0.5) / n) * 2 - 1;
     for (let x = 0; x < n; x++) {
       const nx = ((x + 0.5) / n) * 2 - 1;
-      const t = clamp01(Math.hypot(nx, ny));
-      const s = 1 - t * t * (3 - 2 * t);
+      const r = Math.hypot(nx, ny);
+      const d = r * extent;
+      const occ = 1 / Math.pow(1 + d * d, 1.5);
+      const edgeT = clamp01((r - 0.72) / 0.28);
+      const window = 1 - edgeT * edgeT * (3 - 2 * edgeT);
+      const dark = clamp01(0.76 * occ * window);
+      const mult = Math.round(255 * (1 - dark));
       const i = (y * n + x) * 4;
-      img.data[i] = 4;
-      img.data[i + 1] = 10;
-      img.data[i + 2] = 6;
-      img.data[i + 3] = Math.round(255 * 0.58 * s * s);
+      img.data[i] = mult;
+      img.data[i + 1] = mult;
+      img.data[i + 2] = mult;
+      img.data[i + 3] = 255;
     }
   }
   ctx.putImageData(img, 0, 0);
-  return finish(new THREE.CanvasTexture(c), true, false);
+  const tex = finish(new THREE.CanvasTexture(c), false, false, 1);
+  tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+  return tex;
 }
 
 export function contactShadowTexture(): THREE.Texture {
@@ -633,7 +884,7 @@ export function contactShadowTexture(): THREE.Texture {
     }
   }
   ctx.putImageData(img, 0, 0);
-  return finish(new THREE.CanvasTexture(c), true, false);
+  return finish(new THREE.CanvasTexture(c), true, false, 1);
 }
 
 export function labelTexture(text: string): THREE.Texture {
@@ -648,5 +899,5 @@ export function labelTexture(text: string): THREE.Texture {
   ctx.fill();
   ctx.fillStyle = '#f1e6c8';
   ctx.fillText(text, 256, 66, 440);
-  return finish(new THREE.CanvasTexture(c), true, false);
+  return finish(new THREE.CanvasTexture(c), true, false, 1);
 }

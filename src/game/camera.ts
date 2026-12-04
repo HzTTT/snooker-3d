@@ -6,6 +6,7 @@ import type { World } from '../../shared/physics.ts';
 import { TABLE_SPECS } from '../../shared/variants.ts';
 import type { InHandZone, TableSpec } from '../../shared/variants.ts';
 import type { Stage } from '../render/stage.ts';
+import { TROPHY_TABLE_R, TROPHY_TABLE_X, TROPHY_TABLE_Z } from './smartZones.ts';
 import type { AimState } from './types.ts';
 
 const ROOM_MARGIN = 0.42;
@@ -267,7 +268,7 @@ export class CameraRig {
     if (len > 1e-6 && Number.isFinite(len)) {
       this.broadcastDir.set(dx / len, dz / len);
     }
-    this.broadcastHasAim = hasAim;
+    this.broadcastHasAim = hasAim && len > 1e-6 && Number.isFinite(len);
   }
 
   rotateWalk(dYaw: number, dPitch: number): void {
@@ -509,8 +510,8 @@ export class CameraRig {
       }
       case 'broadcast': {
         const bc = computeBroadcastCamera({
-          cueX: this.broadcastCue.x,
-          cueZ: this.broadcastCue.y,
+          cueX: this.broadcastHasAim ? this.broadcastCue.x : cueX,
+          cueZ: this.broadcastHasAim ? this.broadcastCue.y : cueZ,
           dirX: this.broadcastDir.x,
           dirZ: this.broadcastDir.y,
           hasAim: this.broadcastHasAim,
@@ -556,6 +557,27 @@ export class CameraRig {
         this.walkPos.x = Math.sign(this.walkPos.x || -1) * tableKeepX;
       } else {
         this.walkPos.z = Math.sign(this.walkPos.z || 1) * tableKeepZ;
+      }
+    }
+
+    const trophyClear = TROPHY_TABLE_R + 0.24;
+    const tdx = this.walkPos.x - TROPHY_TABLE_X;
+    const tdz = this.walkPos.z - TROPHY_TABLE_Z;
+    const tDist = Math.hypot(tdx, tdz);
+    if (tDist < trophyClear) {
+      if (tDist > 1e-6) {
+        this.walkPos.x = THREE.MathUtils.clamp(
+          TROPHY_TABLE_X + (tdx / tDist) * trophyClear,
+          -ROOM_HX + ROOM_MARGIN,
+          ROOM_HX - ROOM_MARGIN,
+        );
+        this.walkPos.z = THREE.MathUtils.clamp(
+          TROPHY_TABLE_Z + (tdz / tDist) * trophyClear,
+          -ROOM_HZ + ROOM_MARGIN,
+          ROOM_HZ - ROOM_MARGIN,
+        );
+      } else {
+        this.walkPos.z = TROPHY_TABLE_Z + trophyClear;
       }
     }
   }

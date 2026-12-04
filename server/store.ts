@@ -2,21 +2,25 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
+import { FULL_CUE_MAINTENANCE, normalizeMaintenanceState } from '../shared/equipment.ts';
+import type { CueBagSpec, CueMaintenanceState, TableTierId } from '../shared/equipment.ts';
 import {
   INITIAL_RATING,
   applyLoadoutPatch,
-  applyProgressEvent,
   buildLeaderboard,
   computeUnlockSnapshot,
   createDefaultProfile,
   normalizeUsername,
   parseLoadoutPatch,
   parseStoredProfile,
+  sanitizeCueBagForProfile,
+  tryApplyProgressEvent,
   userKeyToFileSlug,
 } from '../shared/progression.ts';
 import type {
   LeaderboardResponse,
   LeaderboardScope,
+  LeaderboardVariant,
   ProgressApplyResult,
   ProgressEvent,
   UserKey,
@@ -33,11 +37,14 @@ export type LoadoutUpdateResult =
 
 export type ProgressRecordResult =
   | { ok: true; result: ProgressApplyResult }
-  | { ok: false; status: 400 | 404; error: string };
+  | { ok: false; status: 400 | 403 | 404 | 409; error: string; message?: string };
 
 export interface OnlineMatchSeat {
   readonly name: string;
   readonly won: boolean;
+  readonly matchTpa?: number;
+  readonly tableTier?: TableTierId;
+  readonly chaseDelta?: number;
 }
 
 function toView(profile: UserProfile): UserProfileView {
@@ -90,7 +97,7 @@ export class ProfileStore {
 
   updateLoadout(rawUsername: unknown, rawPatch: unknown): LoadoutUpdateResult {
     const normalized = normalizeUsername(rawUsername);
-    if (!normalized) return { ok: false, status: 404, error: 'not_found' };
+    if (!normalized) return { ok: false, status: 400, error: 'invalid_username' };
     const existing = this.profiles.get(normalized.key);
     if (!existing) return { ok: false, status: 404, error: 'not_found' };
 
@@ -136,7 +143,16 @@ export class ProfileStore {
     }
 
     const base = existing ?? createDefaultProfile(normalized, this.now());
-    const result = applyProgressEvent(base, event, this.now());
+    const applied = tryApplyProgressEvent(base, event, this.now());
+    if (!applied.ok) {
+      return {
+        ok: false,
+        status: applied.status,
+        error: applied.error,
+        message: applied.message,
+      };
+    }
+    const result = applied.result;
     if (!result.duplicate || !existing) {
       this.profiles.set(result.profile.key, result.profile);
       this.persist(result.profile);
@@ -144,12 +160,40 @@ export class ProfileStore {
     return { ok: true, result };
   }
 
-  recordOnlineMatch(seats: readonly OnlineMatchSeat[], variant: GameVariant, recordId: string): void {
-    const preRatings = seats.map((seat) => {
-      const normalized = normalizeUsername(seat.name);
-      const existing = normalized ? this.profiles.get(normalized.key) : undefined;
-      return existing ? existing.stats.rating : INITIAL_RATING;
-    });
+  resolveAuthorizedCueBag(rawUsername: unknown, requested: CueBagSpec): CueBagSpec {
+    const normalized = normalizeUsername(rawUsername);
+    const existing = normalized ? this.profiles.get(normalized.key) ?? null : null;
+    return sanitizeCueBagForProfile(existing, requested);
+  }
+
+  getPlayerMaintenance(rawUsername: unknown): CueMaintenanceState {
+    const normalized = normalizeUsername(rawUsername);
+    if (!normalized) return { ...FULL_CUE_MAINTENANCE };
+    const existing = this.profiles.get(normalized.key);
+    if (!existing) return { ...FULL_CUE_MAINTENANCE };
+    return {
+      ...normalizeMaintenanceState({
+        chalkCondition: existing.economy.chalkCondition,
+        tipHealth: existing.economy.tipHealth,
+      }),
+    };
+  }
+
+  getVariantOnlineRating(name: string, variant: GameVariant): number {
+    const normalized = normalizeUsername(name);
+    if (!normalized) return INITIAL_RATING;
+    const existing = this.profiles.get(normalized.key);
+    if (!existing) return INITIAL_RATING;
+    return existing.stats.ratings.online[variant]?.rating ?? existing.stats.rating ?? INITIAL_RATING;
+  }
+
+  recordOnlineMatch(
+    seats: readonly OnlineMatchSeat[],
+    variant: GameVariant,
+    recordId: string,
+    tableTier?: TableTierId,
+  ): void {
+    const preRatings = seats.map((seat) => this.getVariantOnlineRating(seat.name, variant));
 
     for (let i = 0; i < seats.length; i++) {
       const seat = seats[i];
@@ -173,15 +217,23 @@ export class ProfileStore {
           mode: 'online',
           won: seat.won,
           opponentRating,
+          tableTier: seat.tableTier ?? tableTier,
+          matchTpa: seat.matchTpa,
+          chaseDelta: seat.chaseDelta,
         },
         true,
       );
     }
   }
 
-  getLeaderboard(scope: LeaderboardScope, rawViewer?: unknown, limit?: number): LeaderboardResponse {
+  getLeaderboard(
+    scope: LeaderboardScope,
+    rawViewer?: unknown,
+    limit?: number,
+    variant: LeaderboardVariant = 'all',
+  ): LeaderboardResponse {
     const viewer = normalizeUsername(rawViewer);
-    return buildLeaderboard(this.profiles.values(), scope, viewer ? viewer.key : null, limit);
+    return buildLeaderboard(this.profiles.values(), scope, viewer ? viewer.key : null, limit, variant);
   }
 
   private loadExisting(): void {

@@ -5,6 +5,9 @@ export const ARMCHAIR_XS: readonly number[] = [-1.55, 0, 1.55];
 export const ARMCHAIR_Z = ROOM_HZ - 0.5;
 export const SIDE_TABLE_XS: readonly number[] = [-0.775, 0.775];
 export const ARMCHAIR_SEAT_H = 0.46;
+export const TROPHY_TABLE_X = 0;
+export const TROPHY_TABLE_Z = -ROOM_HZ + 0.45;
+export const TROPHY_TABLE_R = 0.27;
 
 export type SmartSlotKind = 'armchair' | 'standing';
 
@@ -171,6 +174,19 @@ export function clampOutsideTable(
       cx = (cx >= 0 ? 1 : -1) * Math.min(keepX, limX);
     } else {
       cz = (cz >= 0 ? 1 : -1) * Math.min(keepZ, limZ);
+    }
+  }
+
+  const trophyClear = TROPHY_TABLE_R + Math.max(0.14, margin);
+  const tdx = cx - TROPHY_TABLE_X;
+  const tdz = cz - TROPHY_TABLE_Z;
+  const tDist = Math.hypot(tdx, tdz);
+  if (tDist < trophyClear) {
+    if (tDist > 1e-6) {
+      cx = TROPHY_TABLE_X + (tdx / tDist) * trophyClear;
+      cz = TROPHY_TABLE_Z + (tdz / tDist) * trophyClear;
+    } else {
+      cz = TROPHY_TABLE_Z + trophyClear;
     }
   }
 

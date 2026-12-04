@@ -902,6 +902,76 @@ test('3-player Lobby handles creation, incremental joins, pose broadcast, rejoin
   assert.deepEqual(a.take('players').players.map((p) => p.ready), [false, false, false]);
 });
 
+test('3-player chase9 Lobby supports spectators across waiting, all-seat poses/shots, and non-blocking next readiness', () => {
+  const clock = { now: 1_000_000 };
+  const lobby = new Lobby(() => clock.now);
+  const a = new Peer();
+  const b = new Peer();
+  const c = new Peer();
+  const spec = new Peer();
+
+  say(lobby, a, { t: 'create', v: PROTOCOL, name: '甲', bestOf: 3, variant: 'chase9', playerCount: 3 });
+  const rA0 = a.take('room');
+  assert.equal(rA0.role, 'player');
+
+  say(lobby, spec, { t: 'spectate', v: PROTOCOL, name: '观赛员', code: rA0.code });
+  const specWait = spec.take('room');
+  assert.equal(specWait.role, 'spectator');
+  assert.equal(specWait.seat, null);
+  assert.equal(specWait.variant, 'chase9');
+  assert.equal(specWait.playerCount, 3);
+  assert.equal(specWait.state, null);
+  assert.deepEqual(a.take('spectators').spectators, [{ name: '观赛员' }]);
+
+  say(lobby, b, { t: 'join', v: PROTOCOL, name: '乙', code: rA0.code });
+  b.take('room');
+  a.take('players');
+  b.take('players');
+  assert.deepEqual(spec.take('players').players.map((p) => p.name), ['甲', '乙', '']);
+
+  say(lobby, c, { t: 'join', v: PROTOCOL, name: '丙', code: rA0.code });
+  const rA1 = a.take('room');
+  b.take('room');
+  c.take('room');
+  const specStart = spec.take('room');
+  assert.equal(specStart.role, 'spectator');
+  assert.ok(rA1.state && specStart.state);
+  assert.deepEqual(specStart.state, rA1.state);
+
+  const pose: Pose = { m: 1, ex: 0, ey: 1.5, ez: 1.8, cx: -0.6, cz: 0, dx: 1, dz: 0, el: 0.04, oa: 0, ob: 0, pull: 0.05 };
+  for (const [seatIdx, peer] of [a, b, c].entries()) {
+    say(lobby, peer, { t: 'pose', p: pose });
+    assert.deepEqual(spec.take('pose'), { t: 'pose', seat: seatIdx, p: pose });
+  }
+  a.inbox.length = 0;
+  b.inbox.length = 0;
+  c.inbox.length = 0;
+
+  const strikerSeat = rA1.state.turn;
+  const strikerPeer = [a, b, c][strikerSeat];
+  const breakCmd = strokeFor(rA1.state, 1, 0, 2.2, defaultCuePlacement(rA1.state));
+  say(lobby, strikerPeer, { t: 'shoot', cmd: breakCmd });
+  const shotSeen = spec.take('shot');
+  assert.equal(shotSeen.seat, strikerSeat);
+  assert.equal(shotSeen.result.state.shotNo, 1);
+
+  say(lobby, a, { t: 'concede' });
+  const over = spec.take('update');
+  assert.equal(over.state.phase, 'over');
+
+  say(lobby, spec, { t: 'next' });
+  assert.equal(spec.take('reject').state?.phase, 'over');
+
+  say(lobby, a, { t: 'next' });
+  say(lobby, b, { t: 'next' });
+  assert.ok(!spec.inbox.some((m) => m.t === 'frame'));
+  say(lobby, c, { t: 'next' });
+
+  const rack2 = spec.take('frame');
+  assert.equal(rack2.state.frameNo, 2);
+  assert.equal(rack2.state.playerCount, 3);
+});
+
 test('JOY Gold Leg unifies 9ft table specs and drops firm pocket shots cleanly with impact speed', () => {
   const c8 = TABLE_SPECS.chinese8_9;
   const p9 = TABLE_SPECS.pool9;

@@ -1135,6 +1135,11 @@ export class AvatarWorldModel {
     this.cue.setChalkLevel(chalk);
   }
 
+  setChalkColor(hexColor?: number | null): void {
+    this.cue.setChalkColor(hexColor);
+    this.syncChalkMaterialTint();
+  }
+
   setBallRadius(ballR: number): void {
     this.cue.setBallRadius(ballR);
   }
@@ -1406,6 +1411,10 @@ export class AvatarPool {
 
   setSeatChalkLevel(seat: number, chalk: number): void {
     this.getSeat(seat)?.setChalkLevel(chalk);
+  }
+
+  setSeatChalkColor(seat: number, hexColor?: number | null): void {
+    this.getSeat(seat)?.setChalkColor(hexColor);
   }
 
   setSeatVisible(seat: number, visible: boolean): void {

@@ -14,6 +14,7 @@ import {
 } from '../shared/avatar.ts';
 import type { AvatarActivity, EmoteEvent, EmoteId, SeatPresence } from '../shared/avatar.ts';
 import { CHALK_AI_THRESHOLD } from '../shared/chalk.ts';
+import { DEFAULT_CUE_BAG } from '../shared/equipment.ts';
 import { minElevation } from '../shared/cue.ts';
 import type { ShotCmd } from '../shared/match.ts';
 import { PROTOCOL } from '../shared/protocol.ts';
@@ -226,11 +227,13 @@ test('Lobby relays off-turn presence in 2P and 3P rooms, hydrates on rejoin, and
   const b = new Peer();
   say(lobby, a, { t: 'create', v: PROTOCOL, name: 'Alice', bestOf: 3 });
   const made = a.take('room');
+  assert.equal(made.role, 'player');
   assert.equal('presences' in made, false, 'empty presence cache should be omitted');
 
   say(lobby, b, { t: 'join', v: PROTOCOL, name: 'Bob', code: made.code });
   const aRoom = a.take('room');
   const bRoom = b.take('room');
+  assert.equal(bRoom.role, 'player');
   assert.ok(aRoom.state && bRoom.state);
 
   const waitingSeat = 1 - aRoom.state.turn;
@@ -281,6 +284,7 @@ test('Lobby relays off-turn presence in 2P and 3P rooms, hydrates on rejoin, and
   const r3 = p0.take('room');
   say(lobby, p1, { t: 'join', v: PROTOCOL, name: 'P1', code: r3.code });
   const p1Room = p1.take('room');
+  assert.equal(p1Room.role, 'player');
   p0.take('players');
   p1.take('players');
   say(lobby, p2, { t: 'join', v: PROTOCOL, name: 'P2', code: r3.code });
@@ -717,16 +721,23 @@ test('OnlineSession throttles same-activity presence, flushes activity changes i
     const cached = basePresence({ m: 'seated', slot: 'chair_1' });
     emitServer({
       t: 'room',
+      role: 'player',
       code: 'ABCDE',
       seat: 0,
       token: 'tok',
       bestOf: 3,
       variant: 'snooker',
       playerCount: 2,
+      tableTier: 'club',
+      setupMode: 'fixed',
+      handicap: false,
+      handicapPlan: null,
+      seatBags: [{ ...DEFAULT_CUE_BAG }, { ...DEFAULT_CUE_BAG }],
       players: [
         { name: 'Alice', online: true, ready: false, cueStyle: 'ivory' },
         { name: 'Bob', online: true, ready: false, cueStyle: 'maple' },
       ],
+      spectators: [],
       state: null,
       presences: [null, cached],
     });
@@ -787,6 +798,7 @@ test('Lobby releases pre-match vacant seats, blocks self-join ghosting, clears p
   const d = new Peer();
   say(lobby, d, { t: 'join', v: PROTOCOL, name: 'Dave', code: created.code });
   const startA = a.take('room');
+  assert.equal(startA.role, 'player');
   assert.ok(startA.state !== null, 'match starts only when all 3 seats have live connections');
   assert.equal('presences' in startA, false, 'fresh match has clean presence cache');
 

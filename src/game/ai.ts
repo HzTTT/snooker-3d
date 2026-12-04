@@ -1,13 +1,14 @@
 import {
-  BALL_VALUE, CUE, RED_FIRST, RED_LAST, TOUCH_EPS, YELLOW, isColour,
+  BALL_VALUE, CUE, RED_FIRST, RED_LAST, YELLOW, isColour,
 } from '../../shared/constants.ts';
 import { MAX_ELEVATION, minElevation } from '../../shared/cue.ts';
 import { MAX_SHOT_SECONDS, MIN_CUE_SPEED, startShot } from '../../shared/match.ts';
 import type { ShotCmd } from '../../shared/match.ts';
-import { EV_BALL, EV_CUSHION, EV_JUMP, EV_POCKET, EV_POT, ST_OFF, ST_REST, World } from '../../shared/physics.ts';
+import { World } from '../../shared/physics.ts';
 import { applyShot, ballsOn, defaultCuePlacement, newFrame, validCuePlacement } from '../../shared/rules.ts';
-import type { GameState, ShotOutcome } from '../../shared/rules.ts';
+import type { GameState } from '../../shared/rules.ts';
 import { getTableGeometry } from '../../shared/table.ts';
+import { observeShot } from '../../shared/telemetry.ts';
 import { getVariant } from '../../shared/variants.ts';
 import type { GameVariant, InHandZone } from '../../shared/variants.ts';
 import type { AiDifficulty, PracticeDrill } from './types.ts';
@@ -23,8 +24,6 @@ const PROFILES: Record<AiDifficulty, DifficultyProfile> = {
   county: { aimJitter: 0.007, speedJitter: 0.075, maxCandidates: 12 },
   pro: { aimJitter: 0.0022, speedJitter: 0.03, maxCandidates: 18 },
 };
-
-const PUSH_WINDOW = 0.004;
 
 function gaussian(rand: () => number): number {
   const u1 = Math.max(1e-7, rand());
@@ -137,90 +136,9 @@ function evaluateShot(world: World, state: GameState, cmd: ShotCmd): ShotEval {
   world.simulate(simLimit);
 
   const variantSpec = getVariant(pre.variant);
-  const numBalls = variantSpec.numBalls;
-  const ballR = variantSpec.table.ballR;
-  const { events } = world;
-  const t0 = events.length > 0 ? events[0].t : 0;
-
-  const touching: number[] = [];
-  const reach = (2 * ballR + TOUCH_EPS) * (2 * ballR + TOUCH_EPS);
-  for (let j = 1; j < numBalls; j++) {
-    if (!pre.on[j]) continue;
-    const dx = pre.xz[j * 2] - pre.xz[0];
-    const dz = pre.xz[j * 2 + 1] - pre.xz[1];
-    if (dx * dx + dz * dz <= reach) touching.push(j);
-  }
-
-  let firstHit = -1;
-  let push = false;
-  let jump = false;
-  const potted: number[] = [];
-  let cuePotted = false;
-  let cushionAny = false;
-  let cushionAfterHit = false;
-  const breakRailBalls = new Set<number>();
-
-  for (const e of events) {
-    if (e.kind === EV_BALL && e.a === CUE && firstHit < 0) {
-      firstHit = e.b;
-      push = touching.includes(e.b) && e.t - t0 <= PUSH_WINDOW;
-    } else if (e.kind === EV_JUMP && firstHit < 0) {
-      jump = true;
-    } else if (e.kind === EV_POT) {
-      if (e.a === CUE) cuePotted = true;
-      else potted.push(e.a);
-    } else if (e.kind === EV_CUSHION || e.kind === EV_POCKET) {
-      cushionAny = true;
-      if (firstHit >= 0) cushionAfterHit = true;
-      if (e.a > CUE) breakRailBalls.add(e.a);
-    }
-  }
-
-  let nominated = cmd.nominated;
-  let touchingOn = -1;
-  if (!push) {
-    const isSnooker = variantSpec.family === 'snooker';
-    const sure = isSnooker && pre.phase === 'reds' && pre.onColour ? [] : ballsOn(pre);
-    for (const j of touching) {
-      const couldBeOn = isSnooker && (pre.freeBall || (pre.phase === 'reds' && pre.onColour && isColour(j)));
-      if (sure.includes(j)) touchingOn = j;
-      else if (couldBeOn && (nominated === j || (nominated < 0 && firstHit < 0))) {
-        touchingOn = j;
-        nominated = j;
-      }
-      if (touchingOn >= 0) break;
-    }
-  }
-
-  const xz = pre.xz.slice();
-  const on = new Array<boolean>(numBalls).fill(false);
-  const off: number[] = [];
-  for (let i = 0; i < numBalls; i++) {
-    if (world.state[i] === ST_REST) {
-      on[i] = true;
-      xz[i * 2] = world.pos[i * 3];
-      xz[i * 2 + 1] = world.pos[i * 3 + 2];
-    } else if (world.state[i] === ST_OFF && i !== CUE) off.push(i);
-  }
-
-  const cushionAfterFirstHit = touchingOn >= 0 ? cushionAny : cushionAfterHit;
-  const breakRailCount = breakRailBalls.size;
-  const outcome: ShotOutcome = {
-    firstHit,
-    potted,
-    cuePotted,
-    cueOff: world.state[CUE] === ST_OFF,
-    off,
-    jump,
-    push,
-    touchingOn,
-    xz,
-    on,
-    cushionAfterFirstHit,
-    breakRailCount,
-  };
-
-  const { state: nextState, calls } = applyShot(pre, nominated, outcome);
+  const seen = observeShot(world, pre, cmd.nominated);
+  const breakRailCount = seen.outcome.breakRailCount ?? 0;
+  const { state: nextState, calls } = applyShot(pre, seen.nominated, seen.outcome);
   const foul = calls.some(
     (c) => c.k === 'foul' || c.k === 'chaseFoul' || (c.k === 'chase' && c.kind === 'threeFouls'),
   );
@@ -253,7 +171,7 @@ function evaluateShot(world: World, state: GameState, cmd: ShotCmd): ShotEval {
     won,
     lost,
     keptTurn,
-    potted: potted.length,
+    potted: seen.outcome.potted.length,
     points,
     cueX: world.pos[0],
     cueZ: world.pos[2],

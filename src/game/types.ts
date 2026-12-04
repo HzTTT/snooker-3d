@@ -1,13 +1,33 @@
+import type {
+  BreakCueId,
+  ChalkBrandId,
+  ClothStyleId,
+  CuePhysicsProfile,
+  CueTipId,
+  RestStyleId,
+  SetupMode,
+  TableTierId,
+} from '../../shared/equipment.ts';
 import type { ShotCmd, ShotResult } from '../../shared/match.ts';
+import type {
+  DailyChallengeSpec,
+  ExamDrillStep,
+  ExamGrade,
+  ExamId,
+  GhostMatchState,
+  TourRunState,
+} from '../../shared/modes.ts';
 import type { CueStyleId, HandGestureId, NewlyUnlocked } from '../../shared/progression.ts';
 import type { GameState } from '../../shared/rules.ts';
+import type { ShotTag } from '../../shared/telemetry.ts';
 import type { QualityName } from '../render/engine.ts';
 import type { BridgeAccessoryId } from './bridge.ts';
 
-export type GameMode = 'practice' | 'ai' | 'online';
+export type GameMode = 'practice' | 'ai' | 'online' | 'exam' | 'ghost' | 'daily' | 'tour';
 export type AiDifficulty = 'club' | 'county' | 'pro';
 export type Stance = 'walk' | 'down' | 'overhead';
 export type WaitStance = 'walk' | 'broadcast' | 'overhead';
+export type SpectatorStance = 'walk' | 'broadcast' | 'overhead';
 export type TableStance = Stance | 'broadcast';
 export type ScreenState = 'menu' | 'lobby' | 'table';
 export type PracticeDrill = 'standard' | 'lineup' | 'colours' | 'endgame';
@@ -17,6 +37,13 @@ export interface Settings {
   qualityManual?: boolean;
   bridgeAccessory: BridgeAccessoryId;
   cueStyle: CueStyleId;
+  breakCue: BreakCueId;
+  tipId: CueTipId;
+  chalkId: ChalkBrandId;
+  restStyle: RestStyleId;
+  clothStyle: ClothStyleId;
+  tableTier: TableTierId;
+  setupMode: SetupMode;
   handGesture: HandGestureId;
   volume: number;
   ambience: boolean;
@@ -29,6 +56,13 @@ export const DEFAULT_SETTINGS: Settings = {
   quality: 'medium',
   bridgeAccessory: 'none',
   cueStyle: 'classic',
+  breakCue: 'house_break',
+  tipId: 'medium_standard',
+  chalkId: 'club_blue',
+  restStyle: 'brass_cross',
+  clothStyle: 'variant_default',
+  tableTier: 'club',
+  setupMode: 'fixed',
   handGesture: 'classic-open',
   volume: 0.8,
   ambience: true,
@@ -37,10 +71,54 @@ export const DEFAULT_SETTINGS: Settings = {
   sensitivity: 1,
 };
 
+export interface ActiveExamState {
+  examId: ExamId;
+  stepIndex: number;
+  totalSteps: number;
+  score: number;
+  step: ExamDrillStep;
+  lastFeedback: string;
+  finished: boolean;
+  grade: ExamGrade;
+}
+
+export interface ActiveGhostState {
+  ghost: GhostMatchState;
+  lastFeedback: string;
+}
+
+export interface ActiveDailyState {
+  spec: DailyChallengeSpec;
+  shotsTaken: number;
+  hadFoul: boolean;
+  finished: boolean;
+  cleared: boolean;
+  grade: ExamGrade;
+}
+
+export interface ActiveTourState {
+  run: TourRunState;
+}
+
+export interface MatchTelemetrySummary {
+  pots: number;
+  shots: number;
+  tpa: number;
+  tpaMade: number;
+  tpaErrors: number;
+  longPotMade: number;
+  longPotAttempts: number;
+  safetySuccesses: number;
+  safetyAttempts: number;
+  highlights: ShotTag[];
+  chipsDelta: number;
+}
+
 export interface MatchEndSummary {
   ratingDelta: number;
   newRating: number | null;
   newlyUnlocked: NewlyUnlocked;
+  telemetry?: MatchTelemetrySummary;
 }
 
 export interface AimState {
@@ -58,6 +136,7 @@ export type PlayPhase =
   | { kind: 'aim'; stance: Stance; drawing: boolean; pull: number }
   | { kind: 'stroke'; seat: number; cmd: ShotCmd; result: ShotResult; replay: boolean }
   | { kind: 'wait'; stance: WaitStance; aiThinking: boolean }
+  | { kind: 'spectate'; stance: SpectatorStance }
   | { kind: 'decide'; canPutBack: boolean; missed: boolean }
   | { kind: 'frameOver'; winner: number; matchWinner: number };
 
@@ -66,6 +145,7 @@ export interface ShotRecord {
   seat: number;
   cmd: ShotCmd;
   result: ShotResult;
+  physics?: CuePhysicsProfile;
 }
 
 export interface Callout {

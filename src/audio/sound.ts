@@ -2,13 +2,78 @@ import {
   EV_BALL, EV_BOUNCE, EV_CUSHION, EV_MISCUE, EV_OFF, EV_POCKET, EV_POT, EV_STRIKE,
 } from '../../shared/physics.ts';
 import type { SimEvent } from '../../shared/physics.ts';
+import {
+  planBallClack,
+  planBounce,
+  planCushion,
+  planMiscue,
+  planPocketHit,
+  planPotDrop,
+  planStrike,
+} from './acoustics.ts';
+import type { AcousticPlan, AudioEventContext, TableAudioStyle } from './acoustics.ts';
+
+export type { AcousticPlan, AudioEventContext, TableAudioStyle } from './acoustics.ts';
+export { TABLE_AUDIO_PROFILES, tableStyleForVariant } from './acoustics.ts';
+
+export interface AttachContextOptions {
+  readonly rng?: () => number;
+  readonly continuousLoops?: boolean;
+  readonly volume?: number;
+  readonly offline?: boolean;
+}
 
 function clamp(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) return lo;
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+function makeDriveCurve(drive: number, samples = 512): Float32Array<ArrayBuffer> {
+  const curve = new Float32Array(new ArrayBuffer(samples * 4));
+  const k = 1 + drive * 3.2;
+  const norm = Math.tanh(k);
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / (samples - 1) - 1;
+    curve[i] = Math.tanh(x * k) / norm;
+  }
+  return curve;
+}
+
+function makeLimiterCurve(samples = 1024): Float32Array<ArrayBuffer> {
+  const curve = new Float32Array(new ArrayBuffer(samples * 4));
+  const knee = 0.88;
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / (samples - 1) - 1;
+    const ax = Math.abs(x);
+    if (ax <= knee) {
+      curve[i] = x;
+    } else {
+      const excess = (ax - knee) / (1 - knee);
+      const shaped = knee + (1 - knee) * Math.tanh(excess);
+      curve[i] = x < 0 ? -shaped : shaped;
+    }
+  }
+  return curve;
+}
+
+function normalizeContext(
+  ctxOrChalk: number | AudioEventContext | undefined,
+  defaultTableStyle: TableAudioStyle,
+): AudioEventContext {
+  if (typeof ctxOrChalk === 'number') {
+    return { chalkLevel: ctxOrChalk, tableStyle: defaultTableStyle };
+  }
+  return {
+    tableStyle: defaultTableStyle,
+    ...ctxOrChalk,
+  };
+}
+
 export class SoundEngine {
-  private ctx: AudioContext | null = null;
+  private ctx: BaseAudioContext | null = null;
+  private liveCtx: AudioContext | null = null;
+  private offlineMode = false;
+  private rng: () => number = Math.random;
   private master: GainNode | null = null;
   private dryBus: GainNode | null = null;
   private wetBus: GainNode | null = null;
@@ -16,65 +81,108 @@ export class SoundEngine {
   private rollGain: GainNode | null = null;
   private rollFilter: BiquadFilterNode | null = null;
   private ambienceGain: GainNode | null = null;
+  private driveCurves: readonly Float32Array<ArrayBuffer>[] = [];
 
   private volume = 0.8;
   private ambienceOn = true;
-  private lastClackAt = 0;
+  private tableStyle: TableAudioStyle = 'snooker';
+  private lastDryWarnAt = -1;
+  private recentClacks: { at: number; speed: number }[] = [];
+  private recentPocketImpact = new Map<number, { at: number; speed: number }>();
 
   unlock(): void {
     if (typeof window === 'undefined') return;
     if (!this.ctx) {
-      const AudioCtor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      const AudioCtor =
+        window.AudioContext ??
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtor) return;
       try {
         const ctx = new AudioCtor();
-        this.ctx = ctx;
-
-        const comp = ctx.createDynamicsCompressor();
-        comp.threshold.value = -10;
-        comp.knee.value = 14;
-        comp.ratio.value = 5;
-        comp.attack.value = 0.002;
-        comp.release.value = 0.14;
-
-        const master = ctx.createGain();
-        master.gain.value = this.volume;
-        master.connect(comp);
-        comp.connect(ctx.destination);
-        this.master = master;
-
-        const dry = ctx.createGain();
-        dry.gain.value = 0.9;
-        dry.connect(master);
-        this.dryBus = dry;
-
-        const conv = ctx.createConvolver();
-        conv.buffer = this.buildRoomImpulse(ctx);
-        const wet = ctx.createGain();
-        wet.gain.value = 0.24;
-        wet.connect(conv);
-        conv.connect(master);
-        this.wetBus = wet;
-
-        this.noiseBuf = this.buildNoiseBuffer(ctx);
-        this.initContinuousLoops(ctx);
+        this.liveCtx = ctx;
+        this.attachContext(ctx, { continuousLoops: true, volume: this.volume, offline: false });
       } catch {
         this.ctx = null;
+        this.liveCtx = null;
       }
     }
-    if (this.ctx && (this.ctx.state === 'suspended' || (this.ctx.state as string) === 'interrupted')) {
-      this.ctx.resume().catch(() => {});
+    if (
+      this.liveCtx &&
+      (this.liveCtx.state === 'suspended' || (this.liveCtx.state as string) === 'interrupted')
+    ) {
+      this.liveCtx.resume().catch(() => {});
     }
   }
 
+  attachContext(ctx: BaseAudioContext, options: AttachContextOptions = {}): void {
+    this.ctx = ctx;
+    this.offlineMode =
+      options.offline ??
+      (typeof OfflineAudioContext !== 'undefined' && ctx instanceof OfflineAudioContext);
+    this.rng = options.rng ?? Math.random;
+    if (options.volume !== undefined) {
+      this.volume = clamp(options.volume, 0, 1);
+    }
+    this.recentClacks = [];
+    this.recentPocketImpact.clear();
+    this.lastDryWarnAt = -1;
+
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -8;
+    comp.knee.value = 12;
+    comp.ratio.value = 4.5;
+    comp.attack.value = 0.0015;
+    comp.release.value = 0.12;
+
+    const limiter = ctx.createWaveShaper();
+    limiter.curve = makeLimiterCurve();
+    limiter.oversample = '2x';
+
+    const master = ctx.createGain();
+    master.gain.value = this.volume;
+    master.connect(comp);
+    comp.connect(limiter);
+    limiter.connect(ctx.destination);
+    this.master = master;
+
+    const dry = ctx.createGain();
+    dry.gain.value = 0.92;
+    dry.connect(master);
+    this.dryBus = dry;
+
+    const conv = ctx.createConvolver();
+    conv.buffer = this.buildRoomImpulse(ctx);
+    const wet = ctx.createGain();
+    wet.gain.value = 0.25;
+    wet.connect(conv);
+    conv.connect(master);
+    this.wetBus = wet;
+
+    this.driveCurves = [makeDriveCurve(0.22), makeDriveCurve(0.42), makeDriveCurve(0.62)];
+    this.noiseBuf = this.buildNoiseBuffer(ctx);
+    this.rollGain = null;
+    this.rollFilter = null;
+    this.ambienceGain = null;
+    if (options.continuousLoops) {
+      this.initContinuousLoops(ctx);
+    }
+  }
+
+  setTableStyle(style: TableAudioStyle): void {
+    this.tableStyle = style;
+  }
+
   setSuspended(hidden: boolean): void {
-    if (!this.ctx) return;
+    if (!this.liveCtx) return;
     if (hidden) {
-      if (this.ctx.state === 'running') {
-        this.ctx.suspend().catch(() => {});
+      if (this.liveCtx.state === 'running') {
+        this.liveCtx.suspend().catch(() => {});
       }
-    } else if (this.ctx.state === 'suspended' || (this.ctx.state as string) === 'interrupted') {
-      this.ctx.resume().catch(() => {});
+    } else if (
+      this.liveCtx.state === 'suspended' ||
+      (this.liveCtx.state as string) === 'interrupted'
+    ) {
+      this.liveCtx.resume().catch(() => {});
     }
   }
 
@@ -95,45 +203,92 @@ export class SoundEngine {
   updateRoll(aggregateSpeed: number): void {
     if (!this.ctx || !this.rollGain || !this.rollFilter) return;
     const now = this.ctx.currentTime;
-    const level = clamp(aggregateSpeed * 0.0115, 0, 0.06);
+    const speed = clamp(aggregateSpeed, 0, 20);
+    const level = clamp(speed * 0.0115, 0, 0.06);
     this.rollGain.gain.setTargetAtTime(level, now, 0.04);
-    this.rollFilter.frequency.setTargetAtTime(clamp(190 + aggregateSpeed * 62, 190, 580), now, 0.055);
+    this.rollFilter.frequency.setTargetAtTime(clamp(190 + speed * 62, 190, 580), now, 0.055);
   }
 
-  playEvent(ev: SimEvent, pan = 0): void {
-    if (!this.ctx || this.ctx.state !== 'running') return;
+  playEvent(
+    ev: SimEvent,
+    pan = 0,
+    ctxOrChalk: number | AudioEventContext = 1,
+    startTimeOffset = 0,
+  ): void {
+    if (!this.isReady() || !Number.isFinite(ev.speed)) return;
     const p = clamp(pan, -0.85, 0.85);
+    const baseCtx = normalizeContext(ctxOrChalk, this.tableStyle);
+    const mergedCtx: AudioEventContext = {
+      ...baseCtx,
+      oa: baseCtx.oa ?? ev.oa,
+      ob: baseCtx.ob ?? ev.ob,
+      el: baseCtx.el ?? (ev.es !== undefined ? Math.asin(clamp(ev.es, 0, 1)) : undefined),
+    };
+    const baseTime = this.ctx!.currentTime + Math.max(0, startTimeOffset);
+
     switch (ev.kind) {
       case EV_STRIKE:
-        this.playStrike(ev.speed, p);
+        this.playStrike(ev.speed, p, mergedCtx, startTimeOffset);
         break;
       case EV_MISCUE:
-        this.playMiscue(ev.speed, p);
+        this.schedulePlan(planMiscue(ev.speed, this.rng()), p, baseTime);
         break;
       case EV_BALL:
-        this.playBallClack(ev.speed, p);
+        this.playBallClack(ev.speed, p, mergedCtx, ev.tanSpeed ?? 0, baseTime);
         break;
       case EV_CUSHION:
-        this.playCushion(ev.speed, p);
+        this.schedulePlan(planCushion(ev.speed, mergedCtx, this.rng(), ev.tanSpeed ?? 0), p, baseTime);
         break;
-      case EV_POCKET:
-        this.playPocketHit(ev.speed, p);
+      case EV_POCKET: {
+        const prev = this.recentPocketImpact.get(ev.a);
+        const maxSpeed = prev && baseTime - prev.at <= 0.35 ? Math.max(prev.speed, ev.speed) : ev.speed;
+        this.recentPocketImpact.set(ev.a, { at: baseTime, speed: maxSpeed });
+        const surface = ev.surface ?? (ev.b < 0 ? 'jaw' : 'leather');
+        this.schedulePlan(planPocketHit(ev.speed, surface, mergedCtx, this.rng()), p, baseTime);
         break;
-      case EV_POT:
-        this.playPotDrop(ev.speed, p);
+      }
+      case EV_POT: {
+        let pocketImpactSpeed = mergedCtx.pocketImpactSpeed;
+        if (pocketImpactSpeed === undefined) {
+          const prev = this.recentPocketImpact.get(ev.a);
+          if (prev && baseTime - prev.at <= 0.35 && baseTime >= prev.at) {
+            pocketImpactSpeed = prev.speed;
+          }
+        }
+        this.recentPocketImpact.delete(ev.a);
+        this.schedulePlan(
+          planPotDrop(ev.speed, { ...mergedCtx, pocketImpactSpeed }, this.rng()),
+          p,
+          baseTime,
+        );
         break;
+      }
       case EV_BOUNCE:
       case EV_OFF:
-        this.playBounce(ev.speed, p);
+        this.schedulePlan(planBounce(ev.speed, this.rng()), p, baseTime);
         break;
     }
   }
 
+  playStrike(
+    speed: number,
+    pan = 0,
+    ctxOrChalk: number | AudioEventContext = 1,
+    startTimeOffset = 0,
+  ): void {
+    if (!this.isReady() || !Number.isFinite(speed)) return;
+    const p = clamp(pan, -0.85, 0.85);
+    const ctx = normalizeContext(ctxOrChalk, this.tableStyle);
+    const baseTime = this.ctx!.currentTime + Math.max(0, startTimeOffset);
+    this.schedulePlan(planStrike(speed, ctx, this.rng()), p, baseTime);
+  }
+
   playUiTick(): void {
-    if (!this.ctx || this.ctx.state !== 'running' || !this.dryBus) return;
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
+    if (!this.isReady() || !this.dryBus) return;
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
     osc.type = 'triangle';
     osc.frequency.setValueAtTime(740, now);
     osc.frequency.exponentialRampToValueAtTime(420, now + 0.025);
@@ -146,18 +301,18 @@ export class SoundEngine {
   }
 
   playApplause(intensity: 'polite' | 'century'): void {
-    if (!this.ctx || this.ctx.state !== 'running' || !this.noiseBuf || !this.wetBus || !this.dryBus) return;
-    const ctx = this.ctx;
+    if (!this.isReady() || !this.noiseBuf || !this.wetBus || !this.dryBus) return;
+    const ctx = this.ctx!;
     const now = ctx.currentTime;
     const count = intensity === 'century' ? 32 : 16;
     const span = intensity === 'century' ? 2.4 : 1.35;
     for (let i = 0; i < count; i++) {
-      const t = now + Math.random() * span;
+      const t = now + this.rng() * span;
       const src = ctx.createBufferSource();
       src.buffer = this.noiseBuf;
       const bp = ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.value = 900 + Math.random() * 1400;
+      bp.frequency.value = 900 + this.rng() * 1400;
       bp.Q.value = 1.6;
       const g = ctx.createGain();
       const env = Math.sin(clamp((t - now) / span, 0, 1) * Math.PI);
@@ -166,22 +321,22 @@ export class SoundEngine {
       g.gain.linearRampToValueAtTime(peak, t + 0.006);
       g.gain.exponentialRampToValueAtTime(0.0001, t + 0.075);
       const pan = ctx.createStereoPanner();
-      pan.pan.value = (Math.random() - 0.5) * 1.4;
+      pan.pan.value = (this.rng() - 0.5) * 1.4;
       src.connect(bp);
       bp.connect(g);
       g.connect(pan);
       pan.connect(this.dryBus);
       pan.connect(this.wetBus);
-      src.start(t, Math.random() * 1.2, 0.09);
+      src.start(t, this.rng() * 1.2, 0.09);
     }
   }
 
   playChalkSwipe(intensity: number, swipeIndex: number, pan = 0): void {
-    if (!this.ctx || this.ctx.state !== 'running' || !this.noiseBuf) return;
-    const ctx = this.ctx;
+    if (!this.isReady() || !this.noiseBuf) return;
+    const ctx = this.ctx!;
     const now = ctx.currentTime;
-    const level = clamp(Number.isFinite(intensity) ? intensity : 0.7, 0, 1);
-    const idx = clamp(Number.isFinite(swipeIndex) ? Math.floor(swipeIndex) : 0, 0, 2);
+    const level = clamp(intensity, 0, 1);
+    const idx = clamp(Math.floor(Number.isFinite(swipeIndex) ? swipeIndex : 0), 0, 2);
     const out = this.createPannedBus(clamp(pan, -0.85, 0.85));
 
     const peak = 0.09 + level * 0.11;
@@ -199,7 +354,7 @@ export class SoundEngine {
     src.connect(bp);
     bp.connect(g);
     g.connect(out);
-    src.start(now, Math.random() * 1.4, 0.175);
+    src.start(now, this.rng() * 1.4, 0.175);
 
     const grit = ctx.createBufferSource();
     grit.buffer = this.noiseBuf;
@@ -213,12 +368,12 @@ export class SoundEngine {
     grit.connect(hp);
     hp.connect(hg);
     hg.connect(out);
-    grit.start(now, Math.random() * 1.4, 0.16);
+    grit.start(now, this.rng() * 1.4, 0.16);
   }
 
   playChalkTap(rhythmBoost: boolean, pan = 0): void {
-    if (!this.ctx || this.ctx.state !== 'running' || !this.dryBus || !this.wetBus) return;
-    const ctx = this.ctx;
+    if (!this.isReady() || !this.dryBus || !this.wetBus) return;
+    const ctx = this.ctx!;
     const now = ctx.currentTime;
     const out = this.createPannedBus(clamp(pan, -0.85, 0.85));
 
@@ -249,7 +404,197 @@ export class SoundEngine {
       n.connect(bp);
       bp.connect(ng);
       ng.connect(out);
-      n.start(now, Math.random() * 1.6, 0.04);
+      n.start(now, this.rng() * 1.6, 0.04);
+    }
+  }
+
+  /** Subtle dry-leather creak when drawing back with spin near or past the chalk limit. */
+  playDryTipWarn(risk01: number, pan = 0, startTimeOffset = 0): void {
+    if (!this.isReady() || !this.dryBus) return;
+    const ctx = this.ctx!;
+    const now = ctx.currentTime + Math.max(0, startTimeOffset);
+    if (this.lastDryWarnAt >= 0 && now - this.lastDryWarnAt < 0.45) return;
+    this.lastDryWarnAt = now;
+
+    const r = clamp(risk01, 0, 1);
+    const out = this.createPannedBus(clamp(pan, -0.85, 0.85));
+    const amp = 0.025 + r * 0.04;
+
+    if (this.noiseBuf) {
+      const n = ctx.createBufferSource();
+      n.buffer = this.noiseBuf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1950 + r * 700, now);
+      bp.frequency.exponentialRampToValueAtTime(1250, now + 0.048);
+      bp.Q.value = 4.2;
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(amp, now);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.052);
+      n.connect(bp);
+      bp.connect(ng);
+      ng.connect(out);
+      n.start(now, this.rng(), 0.06);
+    }
+
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(860 + r * 240, now);
+    osc.frequency.exponentialRampToValueAtTime(520, now + 0.036);
+    g.gain.setValueAtTime(amp * 0.55, now);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.04);
+    osc.connect(g);
+    g.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.045);
+  }
+
+  private isReady(): boolean {
+    return this.ctx !== null && (this.offlineMode || this.ctx.state === 'running');
+  }
+
+  private playBallClack(
+    speed: number,
+    pan: number,
+    ctx: AudioEventContext,
+    tanSpeed: number,
+    baseTime: number,
+  ): void {
+    const windowSec = 0.036;
+    this.recentClacks = this.recentClacks.filter(
+      (entry) => baseTime - entry.at <= windowSec && entry.at <= baseTime + 0.05,
+    );
+
+    if (this.recentClacks.length >= 6) {
+      let weakest = Infinity;
+      for (const entry of this.recentClacks) {
+        if (entry.speed < weakest) weakest = entry.speed;
+      }
+      if (speed <= weakest) return;
+    }
+
+    const clusterIndex = this.recentClacks.length;
+    let scheduleAt = baseTime;
+    if (clusterIndex > 0) {
+      const lastAt = this.recentClacks[clusterIndex - 1].at;
+      if (scheduleAt - lastAt < 0.0035) {
+        scheduleAt = lastAt + 0.0035 + this.rng() * 0.0025;
+      }
+    }
+    this.recentClacks.push({ at: scheduleAt, speed });
+
+    const spread = clusterIndex === 0 ? 0 : (clusterIndex % 2 === 0 ? 1 : -1) * Math.min(clusterIndex, 4) * 0.035;
+    const voicePan = clamp(pan + spread, -0.85, 0.85);
+    const plan = planBallClack(speed, { ...ctx, clusterIndex }, this.rng(), tanSpeed);
+    this.schedulePlan(plan, voicePan, scheduleAt);
+  }
+
+  private schedulePlan(plan: AcousticPlan, pan: number, baseTime: number): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.dryBus || !this.wetBus) return;
+    const maxHz = ctx.sampleRate * 0.45;
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = clamp(pan, -0.85, 0.85);
+
+    const dryVoice = ctx.createGain();
+    dryVoice.gain.value = 1;
+    const wetVoice = ctx.createGain();
+    wetVoice.gain.value = 1;
+
+    if (plan.drive > 0.05 && this.driveCurves.length === 3) {
+      const shaper = ctx.createWaveShaper();
+      const idx = plan.drive < 0.28 ? 0 : plan.drive < 0.46 ? 1 : 2;
+      shaper.curve = this.driveCurves[idx];
+      shaper.oversample = '2x';
+      dryVoice.connect(shaper);
+      shaper.connect(panner);
+    } else {
+      dryVoice.connect(panner);
+    }
+    panner.connect(this.dryBus);
+
+    const wetPanner = ctx.createStereoPanner();
+    wetPanner.pan.value = clamp(pan * 0.75, -0.7, 0.7);
+    wetVoice.connect(wetPanner);
+    wetPanner.connect(this.wetBus);
+
+    for (const grain of plan.tones) {
+      const peak = clamp(grain.gain, 0, 1.4);
+      if (peak < 0.0005) continue;
+      const t0 = baseTime + Math.max(0, grain.delay);
+      const atk = Math.max(0.00015, grain.attack);
+      const dec = Math.max(0.002, grain.decay);
+      const f0 = clamp(grain.freqStart, 20, maxHz);
+      const f1 = clamp(grain.freqEnd, 20, maxHz);
+
+      const osc = ctx.createOscillator();
+      osc.type = grain.wave;
+      osc.frequency.setValueAtTime(f0, t0);
+      if (Math.abs(f1 - f0) > 0.5 && grain.freqRampDur > 0.0004) {
+        osc.frequency.exponentialRampToValueAtTime(f1, t0 + grain.freqRampDur);
+      }
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(peak, t0 + atk);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + atk + dec);
+
+      osc.connect(g);
+      g.connect(dryVoice);
+
+      if (grain.wetSend > 0.02) {
+        const ws = ctx.createGain();
+        ws.gain.value = clamp(grain.wetSend, 0, 1);
+        g.connect(ws);
+        ws.connect(wetVoice);
+      }
+
+      osc.start(t0);
+      osc.stop(t0 + atk + dec + 0.006);
+    }
+
+    if (this.noiseBuf) {
+      const maxOffset = Math.max(0.05, this.noiseBuf.duration - 0.25);
+      for (const grain of plan.noises) {
+        const peak = clamp(grain.gain, 0, 1.4);
+        if (peak < 0.0005) continue;
+        const t0 = baseTime + Math.max(0, grain.delay);
+        const atk = Math.max(0.00015, grain.attack);
+        const dec = Math.max(0.002, grain.decay);
+        const f0 = clamp(grain.freqStart, 30, maxHz);
+        const f1 = clamp(grain.freqEnd, 30, maxHz);
+
+        const src = ctx.createBufferSource();
+        src.buffer = this.noiseBuf;
+
+        const filt = ctx.createBiquadFilter();
+        filt.type = grain.filterType;
+        filt.Q.value = clamp(grain.Q, 0.3, 12);
+        filt.frequency.setValueAtTime(f0, t0);
+        if (Math.abs(f1 - f0) > 1 && grain.freqRampDur > 0.0004) {
+          filt.frequency.exponentialRampToValueAtTime(f1, t0 + grain.freqRampDur);
+        }
+
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.linearRampToValueAtTime(peak, t0 + atk);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + atk + dec);
+
+        src.connect(filt);
+        filt.connect(g);
+        g.connect(dryVoice);
+
+        if (grain.wetSend > 0.02) {
+          const ws = ctx.createGain();
+          ws.gain.value = clamp(grain.wetSend, 0, 1);
+          g.connect(ws);
+          ws.connect(wetVoice);
+        }
+
+        const playDur = atk + dec + 0.012;
+        src.start(t0, this.rng() * maxOffset, playDur);
+      }
     }
   }
 
@@ -264,301 +609,7 @@ export class SoundEngine {
     return input;
   }
 
-  private playStrike(speed: number, pan: number): void {
-    const ctx = this.ctx!;
-    const now = ctx.currentTime;
-    const amp = clamp(0.15 + speed * 0.17, 0.15, 0.94);
-    const out = this.createPannedBus(pan);
-
-    if (this.noiseBuf) {
-      const n = ctx.createBufferSource();
-      n.buffer = this.noiseBuf;
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.value = 1480 + speed * 280;
-      bp.Q.value = 2.0;
-      const ng = ctx.createGain();
-      ng.gain.setValueAtTime(amp * 0.68, now);
-      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.016);
-      n.connect(bp);
-      bp.connect(ng);
-      ng.connect(out);
-      n.start(now, Math.random(), 0.024);
-    }
-
-    // Crisp laminated leather tip + solid shaft delivery punch
-    const body = ctx.createOscillator();
-    const bg = ctx.createGain();
-    body.type = 'triangle';
-    body.frequency.setValueAtTime(410 + speed * 36, now);
-    body.frequency.exponentialRampToValueAtTime(178, now + 0.032);
-    bg.gain.setValueAtTime(amp * 0.44, now);
-    bg.gain.exponentialRampToValueAtTime(0.0001, now + 0.038);
-    body.connect(bg);
-    bg.connect(out);
-    body.start(now);
-    body.stop(now + 0.044);
-
-    // Subtle phenolic cue-ball excitation click
-    const click = ctx.createOscillator();
-    const cg = ctx.createGain();
-    click.type = 'sine';
-    click.frequency.setValueAtTime(2560 + speed * 55, now);
-    cg.gain.setValueAtTime(amp * 0.14, now);
-    cg.gain.exponentialRampToValueAtTime(0.0001, now + 0.009);
-    click.connect(cg);
-    cg.connect(out);
-    click.start(now);
-    click.stop(now + 0.012);
-  }
-
-  private playMiscue(speed: number, pan: number): void {
-    const ctx = this.ctx!;
-    const now = ctx.currentTime;
-    const amp = clamp(0.25 + speed * 0.16, 0.25, 0.85);
-    const out = this.createPannedBus(pan);
-    for (const freq of [1680, 2940]) {
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(freq, now);
-      osc.frequency.exponentialRampToValueAtTime(freq * 0.55, now + 0.045);
-      g.gain.setValueAtTime(amp * 0.18, now);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.05);
-      osc.connect(g);
-      g.connect(out);
-      osc.start(now);
-      osc.stop(now + 0.055);
-    }
-  }
-
-  private playBallClack(speed: number, pan: number): void {
-    const ctx = this.ctx!;
-    const now = ctx.currentTime;
-    if (now - this.lastClackAt < 0.008) return;
-    this.lastClackAt = now;
-
-    const amp = clamp(Math.pow(speed / 3.8, 0.72) * 0.86, 0.04, 0.96);
-    const out = this.createPannedBus(pan);
-    const jitter = 0.985 + Math.random() * 0.03;
-
-    const modes: readonly (readonly [number, number, number])[] = [
-      [2740 * jitter, 0.50, 0.021],
-      [5240 * jitter, 0.34, 0.014],
-      [8180 * jitter, 0.19, 0.009],
-      [11200 * jitter, 0.09, 0.005],
-    ];
-    for (const [freq, weight, decay] of modes) {
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now);
-      g.gain.setValueAtTime(amp * weight, now);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + decay);
-      osc.connect(g);
-      g.connect(out);
-      osc.start(now);
-      osc.stop(now + decay + 0.005);
-    }
-
-    if (this.noiseBuf) {
-      const n = ctx.createBufferSource();
-      n.buffer = this.noiseBuf;
-      const hp = ctx.createBiquadFilter();
-      hp.type = 'highpass';
-      hp.frequency.value = 2600;
-      const ng = ctx.createGain();
-      ng.gain.setValueAtTime(amp * 0.36, now);
-      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.004);
-      n.connect(hp);
-      hp.connect(ng);
-      ng.connect(out);
-      n.start(now, Math.random(), 0.01);
-    }
-  }
-
-  /** JOY L-shaped steel-block rail + Northern rubber: dense, tight, zero hollow wood boom. */
-  private playCushion(speed: number, pan: number): void {
-    const ctx = this.ctx!;
-    const now = ctx.currentTime;
-    const amp = clamp(Math.pow(speed / 3.1, 0.74) * 0.66, 0.04, 0.78);
-    const out = this.createPannedBus(pan);
-
-    const low = ctx.createOscillator();
-    const lg = ctx.createGain();
-    low.type = 'sine';
-    low.frequency.setValueAtTime(168 + speed * 16, now);
-    low.frequency.exponentialRampToValueAtTime(68, now + 0.052);
-    lg.gain.setValueAtTime(amp * 0.68, now);
-    lg.gain.exponentialRampToValueAtTime(0.0001, now + 0.06);
-    low.connect(lg);
-    lg.connect(out);
-    low.start(now);
-    low.stop(now + 0.068);
-
-    // Dense steel-rail structural knock harmonic
-    const rail = ctx.createOscillator();
-    const rg = ctx.createGain();
-    rail.type = 'triangle';
-    rail.frequency.setValueAtTime(445 + speed * 24, now);
-    rail.frequency.exponentialRampToValueAtTime(240, now + 0.022);
-    rg.gain.setValueAtTime(amp * 0.22, now);
-    rg.gain.exponentialRampToValueAtTime(0.0001, now + 0.026);
-    rail.connect(rg);
-    rg.connect(out);
-    rail.start(now);
-    rail.stop(now + 0.032);
-
-    if (this.noiseBuf) {
-      const n = ctx.createBufferSource();
-      n.buffer = this.noiseBuf;
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.value = 460 + speed * 110;
-      bp.Q.value = 1.1;
-      const ng = ctx.createGain();
-      ng.gain.setValueAtTime(amp * 0.36, now);
-      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.04);
-      n.connect(bp);
-      bp.connect(ng);
-      ng.connect(out);
-      n.start(now, Math.random(), 0.05);
-    }
-  }
-
-  /** JOY copper-brass pocket mouth + cowhide rim impact ("响铜口"). */
-  private playPocketHit(speed: number, pan: number): void {
-    const ctx = this.ctx!;
-    const now = ctx.currentTime;
-    const amp = clamp(Math.pow(speed / 3.4, 0.72) * 0.56, 0.05, 0.64);
-    const out = this.createPannedBus(pan);
-    const jitter = 0.97 + Math.random() * 0.06;
-
-    const thud = ctx.createOscillator();
-    const tg = ctx.createGain();
-    thud.type = 'triangle';
-    thud.frequency.setValueAtTime(235 * jitter, now);
-    thud.frequency.exponentialRampToValueAtTime(92, now + 0.048);
-    tg.gain.setValueAtTime(amp * 0.52, now);
-    tg.gain.exponentialRampToValueAtTime(0.0001, now + 0.054);
-    thud.connect(tg);
-    tg.connect(out);
-    thud.start(now);
-    thud.stop(now + 0.062);
-
-    // Subtle damped brass-copper casting knock
-    for (const [freq, weight, decay] of [[640 * jitter, 0.16, 0.032], [1310 * jitter, 0.09, 0.022]] as const) {
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now);
-      g.gain.setValueAtTime(amp * weight, now);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + decay);
-      osc.connect(g);
-      g.connect(out);
-      osc.start(now);
-      osc.stop(now + decay + 0.006);
-    }
-
-    if (this.noiseBuf) {
-      const n = ctx.createBufferSource();
-      n.buffer = this.noiseBuf;
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.value = 920 + speed * 140;
-      bp.Q.value = 1.4;
-      const ng = ctx.createGain();
-      ng.gain.setValueAtTime(amp * 0.34, now);
-      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.028);
-      n.connect(bp);
-      bp.connect(ng);
-      ng.connect(out);
-      n.start(now, Math.random(), 0.036);
-    }
-  }
-
-  /** Signature JOY Gold Leg "响袋" drop: crisp copper-leather entry snap + solid chute tumble. */
-  private playPotDrop(speed: number, pan: number): void {
-    const ctx = this.ctx!;
-    const now = ctx.currentTime;
-    const out = this.createPannedBus(pan);
-    const velGain = clamp(0.68 + speed * 0.14, 0.68, 1.32);
-    const jitter = 0.975 + Math.random() * 0.05;
-
-    // Signature crisp 响袋 copper-leather rim entry snap
-    for (const [freq, weight, decay] of [[585 * jitter, 0.17, 0.038], [1165 * jitter, 0.10, 0.024]] as const) {
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + 0.006);
-      g.gain.setValueAtTime(0.0001, now + 0.006);
-      g.gain.linearRampToValueAtTime(weight * velGain, now + 0.009);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.009 + decay);
-      osc.connect(g);
-      g.connect(out);
-      osc.start(now + 0.006);
-      osc.stop(now + 0.016 + decay);
-    }
-
-    if (this.noiseBuf) {
-      const n = ctx.createBufferSource();
-      n.buffer = this.noiseBuf;
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.value = 1120;
-      bp.Q.value = 1.6;
-      const ng = ctx.createGain();
-      ng.gain.setValueAtTime(0.0001, now + 0.006);
-      ng.gain.linearRampToValueAtTime(0.24 * velGain, now + 0.01);
-      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.042);
-      n.connect(bp);
-      bp.connect(ng);
-      ng.connect(out);
-      n.start(now + 0.006, Math.random(), 0.05);
-    }
-
-    // Heavy ball tumbling cleanly into the padded leather chute
-    const hits: readonly (readonly [number, number, number])[] = [
-      [0.008, 210 * jitter, 0.36 * velGain],
-      [0.105, 268 * jitter, 0.27 * Math.min(velGain, 1.15)],
-      [0.205, 152 * jitter, 0.22],
-    ];
-    for (const [delay, freq, amp] of hits) {
-      const t = now + delay;
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, t);
-      osc.frequency.exponentialRampToValueAtTime(freq * 0.44, t + 0.06);
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.linearRampToValueAtTime(amp, t + 0.004);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.07);
-      osc.connect(g);
-      g.connect(out);
-      osc.start(t);
-      osc.stop(t + 0.08);
-    }
-  }
-
-  private playBounce(speed: number, pan: number): void {
-    const ctx = this.ctx!;
-    const now = ctx.currentTime;
-    const amp = clamp(speed * 0.16, 0.04, 0.55);
-    const out = this.createPannedBus(pan);
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(190, now);
-    osc.frequency.exponentialRampToValueAtTime(75, now + 0.05);
-    g.gain.setValueAtTime(amp * 0.5, now);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
-    osc.connect(g);
-    g.connect(out);
-    osc.start(now);
-    osc.stop(now + 0.06);
-  }
-
-  private initContinuousLoops(ctx: AudioContext): void {
+  private initContinuousLoops(ctx: BaseAudioContext): void {
     if (!this.noiseBuf || !this.dryBus || !this.master) return;
 
     const rollSrc = ctx.createBufferSource();
@@ -592,27 +643,43 @@ export class SoundEngine {
     this.ambienceGain = ag;
   }
 
-  private buildNoiseBuffer(ctx: AudioContext): AudioBuffer {
-    const len = ctx.sampleRate * 2;
+  private buildNoiseBuffer(ctx: BaseAudioContext): AudioBuffer {
+    const len = Math.floor(ctx.sampleRate * 2);
     const buf = ctx.createBuffer(1, len, ctx.sampleRate);
     const ch = buf.getChannelData(0);
     let last = 0;
     for (let i = 0; i < len; i++) {
-      const white = Math.random() * 2 - 1;
-      last = 0.85 * last + 0.15 * white;
-      ch[i] = white * 0.7 + last * 0.6;
+      const white = this.rng() * 2 - 1;
+      last = 0.82 * last + 0.18 * white;
+      ch[i] = clamp(white * 0.72 + last * 0.52, -1, 1);
     }
     return buf;
   }
 
-  private buildRoomImpulse(ctx: AudioContext): AudioBuffer {
-    const len = Math.floor(ctx.sampleRate * 0.42);
-    const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+  private buildRoomImpulse(ctx: BaseAudioContext): AudioBuffer {
+    const sr = ctx.sampleRate;
+    const len = Math.floor(sr * 0.44);
+    const buf = ctx.createBuffer(2, len, sr);
+    const earlyTaps: readonly (readonly [number, number, number])[] = [
+      [0.011, 0.24, 0.16],
+      [0.018, 0.15, 0.22],
+      [0.027, 0.14, 0.11],
+      [0.041, 0.09, 0.12],
+    ];
     for (let c = 0; c < 2; c++) {
       const data = buf.getChannelData(c);
+      let lp = 0;
       for (let i = 0; i < len; i++) {
-        const decay = Math.exp((-6.5 * i) / len);
-        data[i] = (Math.random() * 2 - 1) * decay * 0.35;
+        const decay = Math.exp((-6.8 * i) / len);
+        const raw = (this.rng() * 2 - 1) * decay * 0.26;
+        lp = lp * 0.62 + raw * 0.38;
+        data[i] = lp;
+      }
+      for (const [sec, lGain, rGain] of earlyTaps) {
+        const idx = Math.floor(sec * sr);
+        if (idx < len) {
+          data[idx] += c === 0 ? lGain : rGain;
+        }
       }
     }
     return buf;

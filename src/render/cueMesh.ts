@@ -325,7 +325,8 @@ function createCueMaterials(
     return createHeadlessCueMaterials(tier, styleId, lightingContext);
   }
   const visual = getCueStyle(styleId).visual;
-  const maps = acquireCueSurfaceMaps(styleId, textureScale, tier === 'physical');
+  const mapScale: 0.5 | 1 = tier === 'fast' ? textureScale : 1;
+  const maps = acquireCueSurfaceMaps(styleId, mapScale, tier === 'physical');
   const isCarbon = visual.pattern === 'carbon';
   const metallicFerrule = visual.ferruleMetalness > 0.4;
   const isStudio = lightingContext === 'studio';
@@ -367,7 +368,11 @@ function createCueMaterials(
           normalScale: new THREE.Vector2(0.85, 0.85),
           envMapIntensity: isStudio ? 1.15 : 0.88,
         }),
-        { attenuateRoomIbl },
+        {
+          attenuateRoomIbl,
+          fiberSheen: visual.shaftFinish.fiberSheen,
+          fiberSheenColor: visual.shaftFinish.fiberSheenColor,
+        },
       ),
       ferrule: applyCueShaderPatch(
         new THREE.MeshStandardMaterial({
@@ -534,6 +539,7 @@ export class CueView {
   private readonly rollQuat = new THREE.Quaternion();
   private readonly bareTipTint = new THREE.Color(0x9c8670);
   private readonly fullChalkTint = new THREE.Color(0xffffff);
+  private readonly overrideChalkTint = new THREE.Color(0xffffff);
   private readonly shaftMesh: THREE.Mesh;
   private readonly ferruleMesh: THREE.Mesh;
   private readonly tipMesh: THREE.Mesh;
@@ -543,6 +549,7 @@ export class CueView {
   private tier: MaterialTier;
   private textureScale: 0.5 | 1;
   private styleId: CueStyleId;
+  private chalkColorOverride: number | null = null;
   private ownedMaterials: CueMaterialSet;
   private ballR = BALL_R;
   private chalkLevel = 1;
@@ -586,8 +593,15 @@ export class CueView {
     this.rebuildMaterials();
   }
 
+  setChalkColor(hexColor?: number | null): void {
+    const next = typeof hexColor === 'number' && Number.isFinite(hexColor) ? hexColor : null;
+    if (this.chalkColorOverride === next) return;
+    this.chalkColorOverride = next;
+    this.applyChalkAppearance();
+  }
+
   getChalkColor(): number {
-    return getCueStyle(this.styleId).visual.chalkColor;
+    return this.chalkColorOverride ?? getCueStyle(this.styleId).visual.chalkColor;
   }
 
   setChalkLevel(level: number): void {
@@ -756,8 +770,12 @@ export class CueView {
   private applyChalkAppearance(): void {
     const mat = this.ownedMaterials.chalk;
     const t = Math.pow(this.chalkLevel, 0.75);
+    const styleDefault = getCueStyle(this.styleId).visual.chalkColor;
+    const fullTint = this.chalkColorOverride !== null && this.chalkColorOverride !== styleDefault
+      ? this.overrideChalkTint.setHex(this.chalkColorOverride).lerp(this.fullChalkTint, 0.35)
+      : this.fullChalkTint;
     if (mat instanceof THREE.MeshStandardMaterial || mat instanceof THREE.MeshLambertMaterial) {
-      mat.color.copy(this.bareTipTint).lerp(this.fullChalkTint, t);
+      mat.color.copy(this.bareTipTint).lerp(fullTint, t);
     }
     if (mat instanceof THREE.MeshStandardMaterial) {
       mat.roughness = 0.8 + 0.2 * t;
