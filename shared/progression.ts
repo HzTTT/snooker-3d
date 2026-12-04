@@ -73,14 +73,12 @@ export const ACHIEVEMENT_TIER_RANK: Readonly<Record<AchievementTierName, number>
 };
 
 export type AchievementId =
-  // technique (6)
   | 'first_pot'
   | 'long_shooter'
   | 'bank_artist'
   | 'plant_specialist'
   | 'screw_control'
   | 'tpa_precision'
-  // specialty (7)
   | 'break_25'
   | 'century_club'
   | 'maximum_147'
@@ -88,17 +86,14 @@ export type AchievementId =
   | 'small_gold_closer'
   | 'golden_break_ace'
   | 'all_rounder'
-  // comeback (5)
   | 'kick_master'
   | 'snooker_architect'
   | 'respot_nerve'
   | 'snookers_comeback'
   | 'clean_frame'
-  // exam (3)
   | 'exam_graduate'
   | 'ghost_buster'
   | 'daily_solver'
-  // tour (3)
   | 'first_win'
   | 'pro_slayer'
   | 'tour_champion';
@@ -1014,7 +1009,6 @@ function makeTieredAchievement(spec: {
 }
 
 export const ACHIEVEMENTS: readonly AchievementDef[] = [
-  // ── technique (6) ──
   makeTieredAchievement({
     id: 'first_pot',
     title: '进袋入门',
@@ -1070,7 +1064,6 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     metric: (s) => s.bestMatchTpa,
   }),
 
-  // ── specialty (7) ──
   makeTieredAchievement({
     id: 'break_25',
     title: '流畅单杆',
@@ -1141,7 +1134,6 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     metric: (s) => (hasRankedPlay(s) ? s.variantsPlayed.length : 0),
   }),
 
-  // ── comeback (5) ──
   makeTieredAchievement({
     id: 'kick_master',
     title: '借库解球',
@@ -1190,7 +1182,6 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     metric: (s) => s.cleanFramesWon,
   }),
 
-  // ── exam (3) ──
   makeTieredAchievement({
     id: 'exam_graduate',
     title: '考级达人',
@@ -1219,7 +1210,6 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     metric: (s) => s.dailyClears,
   }),
 
-  // ── tour (3) ──
   makeTieredAchievement({
     id: 'first_win',
     title: '对战常胜',
@@ -1617,7 +1607,6 @@ export function computeHandicap(
     };
   }
 
-  // Chase 9 / 6 / 4
   const chaseHeadStart = Math.min(16, Math.max(2, Math.round((absDiff / 100) * 4)));
   const startingScores: readonly [number, number] = diff > 0 ? [0, chaseHeadStart] : [chaseHeadStart, 0];
   return {
@@ -1994,7 +1983,6 @@ export function applyProgressEvent(
   const nextEconomy = cloneEconomy(profile.economy);
   const nextRecentRecordIds = [...profile.recentRecordIds, event.recordId].slice(-MAX_RECENT_RECORD_IDS);
 
-  // Mode-scoped integrity: free practice shots ONLY count practiceShots and record variantPlayed.
   if (event.kind === 'shot' && event.mode === 'practice') {
     nextStats.practiceShots += 1;
     const nextProfile: UserProfile = {
@@ -3492,7 +3480,6 @@ export function parseStoredProfile(raw: unknown): UserProfile | null {
     ratings,
   };
 
-  // Sync achievementTiers for any migrated legacy unlocks whose stats already qualify for higher tier.
   for (const def of ACHIEVEMENTS) {
     if (unlockedAchievements[def.id] !== undefined) {
       const computed = evaluateAchievementTier(def, parsedStats, economy);

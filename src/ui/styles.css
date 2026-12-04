@@ -3420,7 +3420,6 @@ input {
   min-height: 40px;
 }
 
-/* ─── Metagame Overhaul UI (Tour / Exams / Ghost / Daily / 8-Slot Armory / Pro Stats) ─── */
 
 .club-nav-4 {
   grid-template-columns: repeat(4, 1fr);

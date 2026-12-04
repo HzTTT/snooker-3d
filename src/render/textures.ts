@@ -901,7 +901,6 @@ export function plaqueTexture(
   const h = 512;
   const [c, ctx] = canvas(w, h);
 
-  // 1. Rich velvet / dark walnut museum backdrop
   const bg = ctx.createRadialGradient(w * 0.5, h * 0.42, 24, w * 0.5, h * 0.5, w * 0.68);
   if (kind === 'break') {
     bg.addColorStop(0, '#143826');
@@ -919,7 +918,6 @@ export function plaqueTexture(
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle top gallery spotlight sheen
   const sheen = ctx.createLinearGradient(0, 0, 0, h);
   sheen.addColorStop(0, 'rgba(255, 236, 186, 0.08)');
   sheen.addColorStop(0.35, 'rgba(255, 236, 186, 0.015)');
@@ -927,13 +925,11 @@ export function plaqueTexture(
   ctx.fillStyle = sheen;
   ctx.fillRect(0, 0, w, h);
 
-  // Recessed inner velvet mat for certificate depth
   if (kind === 'cert') {
     ctx.fillStyle = 'rgba(244, 234, 208, 0.045)';
     ctx.fillRect(46, 42, w - 92, h - 84);
   }
 
-  // 2. Layered brass border & museum corner ornaments
   const brassGrad = ctx.createLinearGradient(0, 0, w, h);
   brassGrad.addColorStop(0, '#c89e48');
   brassGrad.addColorStop(0.26, '#f3da92');
@@ -970,7 +966,6 @@ export function plaqueTexture(
     ctx.fill();
   }
 
-  // 3. Top crest / emblem motif tailored to plaque kind
   const crestY = 92;
   ctx.save();
   ctx.translate(w * 0.5, crestY);
@@ -1060,7 +1055,6 @@ export function plaqueTexture(
   }
   ctx.restore();
 
-  // 4. Headline with flanking brass rules
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = accentHex;
@@ -1081,7 +1075,6 @@ export function plaqueTexture(
     ctx.stroke();
   }
 
-  // 5. Hero serif value figure / grade
   const valLen = valueText.length;
   const valFontSize = valLen <= 4 ? 116 : valLen <= 8 ? 92 : valLen <= 12 ? 72 : 56;
   ctx.font = `700 ${valFontSize}px Georgia, "Times New Roman", "Songti SC", serif`;
@@ -1098,7 +1091,6 @@ export function plaqueTexture(
   ctx.fillText(valueText, w * 0.5, 274, w - 120);
   ctx.restore();
 
-  // 6. Ornamental divider flourish
   const divY = 346;
   ctx.strokeStyle = 'rgba(218, 182, 98, 0.58)';
   ctx.lineWidth = 1.6;
@@ -1118,7 +1110,6 @@ export function plaqueTexture(
   ctx.closePath();
   ctx.fill();
 
-  // 7. Crisp subtitle & museum archive footer
   ctx.fillStyle = '#e5dac0';
   ctx.font = '500 26px Georgia, "Songti SC", "PingFang SC", "Microsoft YaHei", serif';
   ctx.fillText(subline, w * 0.5, 396, w - 120);

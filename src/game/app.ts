@@ -2054,7 +2054,6 @@ export class SnookerApp {
       return;
     }
 
-    // Standard AI mode
     if (!this.account.isLoggedIn()) {
       if (matchWinner >= 0) this.syncHud();
       return;

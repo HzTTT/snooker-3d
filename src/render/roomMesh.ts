@@ -322,7 +322,6 @@ function buildTrophySilverware(): TrophySilverwareRig {
     return m;
   };
 
-  // 1. club_cup — Bronze chalice (lathed cup + knopped stem + stepped dark plinth)
   const clubCup = new THREE.Group();
   clubCup.name = 'trophy_club_cup';
   clubCup.position.set(0.13, 0, 0.02);
@@ -362,19 +361,15 @@ function buildTrophySilverware(): TrophySilverwareRig {
     );
   }
 
-  // 2. ranking_shield — Silver octagonal shield mounted on a dark wood easel stand
   const rankingShield = new THREE.Group();
   rankingShield.name = 'trophy_ranking_shield';
   rankingShield.position.set(-0.125, 0, 0.04);
   rankingShield.rotation.y = 0.28;
   {
     const easelParts: THREE.BufferGeometry[] = [
-      // Left and right front A-frame legs leaning gently back (+z)
       new THREE.BoxGeometry(0.011, 0.185, 0.011).rotateZ(0.14).rotateX(0.22).translate(-0.034, 0.088, 0.006),
       new THREE.BoxGeometry(0.011, 0.185, 0.011).rotateZ(-0.14).rotateX(0.22).translate(0.034, 0.088, 0.006),
-      // Rear hinged support strut
       new THREE.BoxGeometry(0.011, 0.165, 0.011).rotateX(-0.34).translate(0, 0.078, 0.048),
-      // Horizontal display ledge supporting the shield base
       new THREE.BoxGeometry(0.105, 0.012, 0.022).translate(0, 0.028, -0.010),
     ];
     rankingShield.add(makeMesh(mergeParts(easelParts), walnutMat));
@@ -405,7 +400,6 @@ function buildTrophySilverware(): TrophySilverwareRig {
     rankingShield.add(shieldTilt);
   }
 
-  // 3. masters_bowl — Footed brushed-silver & crystal wide bowl
   const mastersBowl = new THREE.Group();
   mastersBowl.name = 'trophy_masters_bowl';
   mastersBowl.position.set(0, 0, -0.11);
@@ -443,7 +437,6 @@ function buildTrophySilverware(): TrophySilverwareRig {
     );
   }
 
-  // 4. crucible_trophy — Tall gold championship cup with dual curved handles on dark ebony base
   const crucibleTrophy = new THREE.Group();
   crucibleTrophy.name = 'trophy_crucible_trophy';
   crucibleTrophy.position.set(0, 0, 0.055);
@@ -543,7 +536,6 @@ function resolveFrameSpecs(state: TrophyRoomState | null): readonly [FramePlaque
 
   const playerTag = state.username.trim() || 'CLUB MEMBER';
 
-  // Frame 0 (left): Break milestones
   let frame0: FramePlaqueSpec = { key: 'painting:0', plaque: null };
   if (state.maximum147s > 0) {
     const val = state.maximum147s > 1 ? `147 ×${state.maximum147s}` : '147';
@@ -569,7 +561,6 @@ function resolveFrameSpecs(state: TrophyRoomState | null): readonly [FramePlaque
     };
   }
 
-  // Frame 1 (center): Order of Merit / Champion honours
   let frame1: FramePlaqueSpec = { key: 'painting:1', plaque: null };
   if (state.trophies.length > 0 || state.orderOfMerit > 0) {
     const hasTrophy = state.trophies.length > 0;
@@ -589,7 +580,6 @@ function resolveFrameSpecs(state: TrophyRoomState | null): readonly [FramePlaque
     };
   }
 
-  // Frame 2 (right): PAT / BU Certified Diploma or Big Gold Master
   let frame2: FramePlaqueSpec = { key: 'painting:2', plaque: null };
   if (state.passedExams > 0) {
     const val = EXAM_GRADE_LABEL[state.bestExamGrade] ?? 'PASSED';
@@ -776,7 +766,6 @@ export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Roo
   scoreboard.group.rotation.y = -Math.PI / 2;
   group.add(scoreboard.group);
 
-  // Cue rack on the baulk-end wall (-ROOM_HX) with 6 individual slots + brass clips.
   const rack = [
     box(0.04, 1.75, 0.86, -ROOM_HX + 0.045, FLOOR_Y + 1.02, 0),
     box(0.09, 0.05, 0.8, -ROOM_HX + 0.1, FLOOR_Y + 1.5, 0),
@@ -787,13 +776,11 @@ export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Roo
   const rackClips: THREE.BufferGeometry[] = [];
   const rackCups: THREE.BufferGeometry[] = [];
   for (const slotZ of RACK_SLOT_ZS) {
-    // Open brass C-clip prongs on the upper shelf so empty locked slots visibly show clips
     rackClips.push(
       box(0.022, 0.018, 0.005, -ROOM_HX + 0.149, FLOOR_Y + 1.5, slotZ - 0.011),
       box(0.022, 0.018, 0.005, -ROOM_HX + 0.149, FLOOR_Y + 1.5, slotZ + 0.011),
       box(0.006, 0.020, 0.026, -ROOM_HX + 0.138, FLOOR_Y + 1.5, slotZ),
     );
-    // Butt rest collar on the lower shelf
     rackCups.push(
       new THREE.CylinderGeometry(0.021, 0.022, 0.006, 16).translate(-ROOM_HX + 0.099, FLOOR_Y + 0.248, slotZ),
     );
@@ -826,7 +813,6 @@ export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Roo
     const slotStyles: (CueStyleId | null)[] = RACK_SLOT_ZS.map(() => null);
 
     if (!state) {
-      // Guest default: classic cue + 1 house cue
       slotStyles[0] = 'classic';
       slotStyles[1] = 'classic';
     } else {
@@ -890,7 +876,6 @@ export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Roo
     }
   };
 
-  // Two armchairs and a small side table against the long wall (+ROOM_HZ), pictures/plaques on the other (-ROOM_HZ).
   const seats = [-1.15, 1.15].map((x) => armchair().translate(x, FLOOR_Y, ROOM_HZ - 0.5));
   mesh(mergeGeometries(seats), 'upholstery');
   const side = [
@@ -933,7 +918,6 @@ export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Roo
     lastStateSig = sig;
     trophyVersion += 1;
 
-    // 1. Update baulk-wall cue rack only when unlocked cues or texture scale changed
     const rackSig = state
       ? `user|${textureScale}|${RACK_CUE_ORDER.filter((id) => state.unlockedCues.includes(id)).join(',')}`
       : `guest|${textureScale}`;
@@ -942,7 +926,6 @@ export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Roo
       rebuildRackCues(state, textureScale);
     }
 
-    // 2. Update the 3 framed wall paintings/plaques individually with zero texture leaks
     const nextSpecs = resolveFrameSpecs(state);
     for (let i = 0; i < frameArts.length; i++) {
       const slot = frameArts[i];
@@ -970,14 +953,12 @@ export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Roo
       prevTex.dispose();
     }
 
-    // 3. Toggle side-table 3D silverware trophies
     const ownedTrophies = new Set<TrophyId>(state?.trophies ?? []);
     for (const [id, trophyMeshGroup] of Object.entries(trophyRig.byId) as [TrophyId, THREE.Group][]) {
       trophyMeshGroup.visible = ownedTrophies.has(id);
     }
   };
 
-  // Populate initial guest cue rack & default trophy visibility
   updateTrophyRoom(null, initialTextureScale);
 
   return {

@@ -498,7 +498,6 @@ function chalkWrapperTexture(): THREE.CanvasTexture | null {
   ctx.fillStyle = '#d6dae0';
   ctx.fillRect(0, 0, n, n);
 
-  // Subtle top paper band & bottom trim matching classic wrapped billiard chalk
   ctx.fillStyle = '#f4f0e4';
   ctx.fillRect(0, 0, n, 14);
   ctx.fillRect(0, n - 12, n, 12);
@@ -507,7 +506,6 @@ function chalkWrapperTexture(): THREE.CanvasTexture | null {
   ctx.lineWidth = 3;
   ctx.strokeRect(10, 22, n - 20, n - 42);
 
-  // Small central diamond crest
   ctx.fillStyle = 'rgba(255, 250, 236, 0.85)';
   ctx.beginPath();
   ctx.moveTo(n * 0.5, 42);
@@ -563,7 +561,6 @@ function railChalkCubeGeometry(): THREE.BufferGeometry {
     pushTri(bl, tr, tl, n, n, n, [0, 0], [1, 1], [0, 1]);
   };
 
-  // Group 0: 4 vertical paper-wrapped faces + bottom face
   pushQuad([-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h], [0, 0, 1]);
   pushQuad([h, -h, -h], [-h, -h, -h], [-h, h, -h], [h, h, -h], [0, 0, -1]);
   pushQuad([h, -h, h], [h, -h, -h], [h, h, -h], [h, h, h], [1, 0, 0]);
@@ -571,7 +568,6 @@ function railChalkCubeGeometry(): THREE.BufferGeometry {
   pushQuad([-h, -h, -h], [h, -h, -h], [h, -h, h], [-h, -h, h], [0, -1, 0]);
   const wrapperVerts = pos.length / 3;
 
-  // Group 1: subdivided top face with smooth concave tip hollow
   const segs = 14;
   const cupR2 = CHALK_CUP_RADIUS * CHALK_CUP_RADIUS;
   const sampleTop = (x: number, z: number): {

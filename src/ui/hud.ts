@@ -1205,7 +1205,6 @@ export class Hud {
         <div class="tour-list">${eventCards}</div>
       `;
     } else {
-      // challenge tab
       const dailyTier = getTableTier(todaySpec.tableTier);
       const dailyVariantZh = getVariant(todaySpec.variant).nameZh;
       const dailyBadge = todayRec?.cleared
@@ -1798,7 +1797,6 @@ export class Hud {
     const matchOver = st.phase.matchWinner >= 0;
     const matchSummaryHtml = matchOver ? renderMatchSummaryHtml(st.lastMatchSummary) : '';
 
-    // 1. PAT / BU Exam End Modal
     if (st.mode === 'exam' && st.activeExam) {
       const ex = st.activeExam;
       const def = getExamDef(ex.examId);
@@ -1819,7 +1817,6 @@ export class Hud {
       return;
     }
 
-    // 2. Daily Challenge End Modal
     if (st.mode === 'daily' && st.activeDaily) {
       const d = st.activeDaily;
       const badge = EXAM_GRADE_BADGE[d.grade];
@@ -1839,7 +1836,6 @@ export class Hud {
       return;
     }
 
-    // 3. Playing the Ghost End Modal
     if (st.mode === 'ghost' && st.activeGhost) {
       const gh = st.activeGhost.ghost;
       const def = getGhostDef(gh.ghostId);
@@ -1870,7 +1866,6 @@ export class Hud {
       return;
     }
 
-    // 4. Career Tour End Modal (when match ends)
     if (st.mode === 'tour' && st.activeTour && matchOver) {
       const run = st.activeTour.run;
       const ev = getTourEvent(run.eventId);
@@ -1901,7 +1896,6 @@ export class Hud {
       return;
     }
 
-    // 5. Standard AI / Online / Practice / Mid-round Tour Modal
     const winnerName = st.players[st.phase.winner]?.name || `Player ${st.phase.winner + 1}`;
     const matchWinnerName = matchOver
       ? st.players[st.phase.matchWinner]?.name || `Player ${st.phase.matchWinner + 1}`

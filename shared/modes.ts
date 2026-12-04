@@ -8,7 +8,6 @@ import type { ShotTelemetry } from './telemetry.ts';
 import { getVariant } from './variants.ts';
 import type { GameVariant } from './variants.ts';
 
-// ─── 1. PAT / BU Playing Ability Exams ───────────────────────────────────────────────────────────
 
 export const EXAM_IDS = [
   'bu_straight_stop',
@@ -418,7 +417,6 @@ export function createExamStep(examId: ExamId, stepIndex: number, seed = 1): Exa
     s.inHand = true;
     s.inHandZone = 'd';
     s.on[CUE] = false;
-    // Start opponent at 20 so potting Pink (reaching 20-20) never ends the frame before Black.
     s.scores = [0, 20];
     return {
       state: s,
@@ -428,7 +426,6 @@ export function createExamStep(examId: ExamId, stepIndex: number, seed = 1): Exa
     };
   }
 
-  // snooker_escape_exam
   const layout = SNOOKER_ESCAPE_STEPS[idx];
   const s = createClearedState('snooker', seed + idx * 53);
   s.phase = layout.phase;
@@ -509,7 +506,6 @@ export function scoreExamShot(
     return { points, stepDone, summary };
   }
 
-  // escape
   if (telemetry.hadFoul) {
     return { points: 0, stepDone: true, summary: '解球犯规（0/20）' };
   }
@@ -525,7 +521,6 @@ export function scoreExamShot(
   return { points, stepDone: true, summary };
 }
 
-// ─── 2. Playing the Ghost ────────────────────────────────────────────────────────────────────────
 
 export const GHOST_IDS = ['ghost4', 'ghost6', 'ghost9', 'ghost8'] as const;
 export type GhostId = (typeof GHOST_IDS)[number];
@@ -744,7 +739,6 @@ export function applyGhostShotResult(
   };
 }
 
-// ─── 3. Daily Deterministic Challenge ────────────────────────────────────────────────────────────
 
 export interface DailyChallengeSpec {
   readonly dateKey: string;
@@ -815,7 +809,6 @@ function placeRandomClearBall(
       return;
     }
   }
-  // Deterministic fallback scan around fallback point
   const [fx, fz] = fallback;
   for (let ring = 0; ring <= 12; ring++) {
     const step = ring * (2 * ballR + 0.04);
@@ -842,7 +835,6 @@ export function createDailyChallenge(dateKey: string): DailyChallengeSpec {
   const template = seed % 3;
 
   if (template === 0) {
-    // Snooker 1-red + 6-colours endgame clearance
     const s = createClearedState('snooker', seed);
     placeSnookerColoursOnSpots(s);
     placeRandomClearBall(s, RED_FIRST, rand, -0.45, 1.2, -0.62, 0.62, [0.45, 0.32]);
@@ -850,7 +842,6 @@ export function createDailyChallenge(dateKey: string): DailyChallengeSpec {
     s.phase = 'reds';
     s.onColour = false;
     s.nextColour = YELLOW;
-    // Opponent starts at 24 so any red+colour+Y..P total (23..28) keeps black playable and winnable.
     s.scores = [0, 24];
     return {
       dateKey,
@@ -866,7 +857,6 @@ export function createDailyChallenge(dateKey: string): DailyChallengeSpec {
   }
 
   if (template === 1) {
-    // Chinese 8-Ball 5-ball clearance (4 solids + 8-ball, with 2 opponent stripes as blockers)
     const s = createClearedState('chinese8', seed);
     s.suits = ['solids', 'stripes'];
     s.scores = [3, 5];
@@ -899,7 +889,6 @@ export function createDailyChallenge(dateKey: string): DailyChallengeSpec {
     };
   }
 
-  // Chase 9-Ball 5-ball runout (balls 5..9)
   const s = createClearedState('chase9', seed);
   const fallbacks: readonly (readonly [number, number])[] = [
     [-0.84, -0.3],
@@ -940,7 +929,6 @@ export function gradeDailyChallenge(
   return 'bronze';
 }
 
-// ─── 4. Order of Merit Career Tour & Trophies ────────────────────────────────────────────────────
 
 export const TROPHY_IDS = [
   'club_cup',

@@ -185,9 +185,6 @@ function createProgressionHooks(store: ProfileStore): LobbyHooks {
     onOnlineFrame(event) {
       for (const seat of event.seats) {
         if (!store.isTrackableOnlinePlayer(seat.name)) continue;
-        // Frame-ending shot specials (bigGold/smallGold/goldenBreak/respotBlackWin/
-        // totalClearance/comebackSnookers) are already recorded authoritatively in
-        // onOnlineShot, so only record frame win/loss, cleanFrame, and chaseDelta here.
         store.recordProgressForExistingOrEnsure(
           seat.name,
           {
