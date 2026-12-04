@@ -23,6 +23,8 @@ export const EV_POCKET = 6;
 export const EV_JUMP = 7;
 export const EV_MISCUE = 8;
 
+export type PocketSurface = 'jaw' | 'leather' | 'rim';
+
 export interface SimEvent {
   t: number;
   kind: number;
@@ -30,7 +32,14 @@ export interface SimEvent {
   b: number;
   speed: number;
   x: number; y: number; z: number;
+  oa?: number;
+  ob?: number;
+  es?: number;
+  tanSpeed?: number;
+  surface?: PocketSurface;
 }
+
+type SimEventMeta = Pick<SimEvent, 'oa' | 'ob' | 'es' | 'tanSpeed' | 'surface'>;
 
 export interface Shot {
   dx: number; dz: number;
@@ -282,7 +291,7 @@ export class World {
     this.jumped.fill(0);
     this.settleVertical(CUE);
     const vx = this.vel[k], vy = this.vel[k + 1], vz = this.vel[k + 2];
-    this.emit(miscue ? EV_MISCUE : EV_STRIKE, CUE, -1, Math.sqrt(vx * vx + vy * vy + vz * vz));
+    this.emit(miscue ? EV_MISCUE : EV_STRIKE, CUE, -1, Math.sqrt(vx * vx + vy * vy + vz * vz), { oa, ob, es });
     return true;
   }
 
@@ -349,12 +358,20 @@ export class World {
     }
   }
 
-  private emit(kind: number, a: number, b: number, speed: number): void {
+  private emit(kind: number, a: number, b: number, speed: number, meta?: SimEventMeta): void {
     const k = a * 3;
-    this.events.push({
+    const ev: SimEvent = {
       t: this.steps * PHYS.dt, kind, a, b, speed,
       x: this.pos[k], y: this.pos[k + 1], z: this.pos[k + 2],
-    });
+    };
+    if (meta) {
+      if (meta.oa !== undefined) ev.oa = meta.oa;
+      if (meta.ob !== undefined) ev.ob = meta.ob;
+      if (meta.es !== undefined) ev.es = meta.es;
+      if (meta.tanSpeed !== undefined) ev.tanSpeed = meta.tanSpeed;
+      if (meta.surface !== undefined) ev.surface = meta.surface;
+    }
+    this.events.push(ev);
   }
 
   private evolveOnBed(i: number, dt: number): void {
@@ -551,12 +568,21 @@ export class World {
     } else if (this.pendKind === PEND_CUSHION) {
       const i = this.pendA;
       const k = i * 3;
+      const tanSpeed = Math.abs(vel[k] * -this.pendNz + vel[k + 2] * this.pendNx);
       const speed = this.cushionImpact(i, this.pendNx, this.pendNz, this.pendJaw);
       pos[k] += this.pendNx * this.pendPen;
       pos[k + 2] += this.pendNz * this.pendPen;
       disp[k] = vel[k];
       disp[k + 2] = vel[k + 2];
-      if (speed > 0.02) this.emit(this.pendJaw ? EV_POCKET : EV_CUSHION, i, -1, speed);
+      if (speed > 0.02) {
+        this.emit(
+          this.pendJaw ? EV_POCKET : EV_CUSHION,
+          i,
+          -1,
+          speed,
+          this.pendJaw ? { tanSpeed, surface: 'jaw' } : { tanSpeed },
+        );
+      }
     }
   }
 
@@ -606,7 +632,7 @@ export class World {
     ang[kj + 2] += dwz;
     if (state[i] === ST_REST) state[i] = ST_MOVE;
     if (state[j] === ST_REST) state[j] = ST_MOVE;
-    this.emit(EV_BALL, i, j, vn);
+    this.emit(EV_BALL, i, j, vn, { tanSpeed: ut });
   }
 
   private settleVertical(i: number): void {
@@ -981,7 +1007,7 @@ export class World {
         pos[k] += nx * pen;
         pos[k + 1] += ny * pen;
         pos[k + 2] += nz * pen;
-        if (sp > 0.15) this.emit(EV_POCKET, i, h, sp);
+        if (sp > 0.15) this.emit(EV_POCKET, i, h, sp, { surface: 'leather' });
         dx = pos[k] - p.cx;
         dz = pos[k + 2] - p.cz;
         d = Math.sqrt(dx * dx + dz * dz);
@@ -992,7 +1018,7 @@ export class World {
         const sp = this.contact(i, nx, 0, nz, PHYS.eLeather, PHYS.muLeather);
         pos[k] += nx * (d - lim);
         pos[k + 2] += nz * (d - lim);
-        if (sp > 0.15) this.emit(EV_POCKET, i, h, sp);
+        if (sp > 0.15) this.emit(EV_POCKET, i, h, sp, { surface: 'leather' });
         dx = pos[k] - p.cx;
         dz = pos[k + 2] - p.cz;
         d = Math.sqrt(dx * dx + dz * dz);
@@ -1012,23 +1038,24 @@ export class World {
           pos[k] += nx * pen;
           pos[k + 1] += ny * pen;
           pos[k + 2] += nz * pen;
-          if (sp > 0.25) this.emit(EV_POCKET, i, h, sp);
+          if (sp > 0.25) this.emit(EV_POCKET, i, h, sp, { surface: 'rim' });
         }
       } else if (gap < r) {
         const nx = -dx / d, nz = -dz / d;
         const sp = this.contact(i, nx, 0, nz, PHYS.eLeather, PHYS.muLeather);
         pos[k] += nx * (r - gap);
         pos[k + 2] += nz * (r - gap);
-        if (sp > 0.25) this.emit(EV_POCKET, i, h, sp);
+        if (sp > 0.25) this.emit(EV_POCKET, i, h, sp, { surface: 'leather' });
       }
     }
 
     if (pos[k + 1] < -potDepth) {
       const potSpeed = Math.sqrt(vel[k] * vel[k] + vel[k + 1] * vel[k + 1] + vel[k + 2] * vel[k + 2]);
+      const tanSpeed = Math.sqrt(vel[k] * vel[k] + vel[k + 2] * vel[k + 2]);
       state[i] = ST_POTTED;
       vel[k] = vel[k + 1] = vel[k + 2] = 0;
       ang[k] = ang[k + 1] = ang[k + 2] = 0;
-      this.emit(EV_POT, i, h, potSpeed);
+      this.emit(EV_POT, i, h, potSpeed, { tanSpeed });
     }
   }
 }

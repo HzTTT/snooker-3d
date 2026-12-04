@@ -90,7 +90,7 @@ import { SHOT_TAG_LABELS_ZH, computeTpa } from '../../shared/telemetry.ts';
 import type { ShotTag, ShotTelemetry } from '../../shared/telemetry.ts';
 import { VARIANTS, getVariant } from '../../shared/variants.ts';
 import type { GameVariant, InHandZone, TableSpec, VariantSpec } from '../../shared/variants.ts';
-import { SoundEngine } from '../audio/sound.ts';
+import { SoundEngine, tableStyleForVariant } from '../audio/sound.ts';
 import type { CuePose } from '../render/cueMesh.ts';
 import { Engine, QUALITY, detectRecommendedQuality } from '../render/engine.ts';
 import type { QualityName } from '../render/engine.ts';
@@ -864,6 +864,7 @@ export class SnookerApp {
       this.bedPlane.constant = -tableSpec.ballR;
       this.stage.setTableConfig(variant, nextTier, this.settings.clothStyle);
       this.cameraRig.setTableSpec(tableSpec);
+      this.sound.setTableStyle(tableStyleForVariant(variant));
     }
   }
 
@@ -2875,14 +2876,29 @@ export class SnookerApp {
   private drainPhysicsEvents(): void {
     this.camRight.set(1, 0, 0).applyQuaternion(this.stage.camera.quaternion);
     const camPos = this.stage.camera.position;
-    const shooterChalk = this.game ? (this.game.chalk[this.game.turn] ?? this.myChalkLevel()) : this.myChalkLevel();
+    const strokeShot = this.phase.kind === 'stroke' ? this.phase.cmd.shot : null;
+    const strokeSeat = this.phase.kind === 'stroke' ? this.phase.seat : null;
+    const shooterChalk =
+      this.strokePreState && strokeSeat !== null
+        ? (this.strokePreState.chalk[strokeSeat] ?? this.myChalkLevel())
+        : this.game
+          ? (this.game.chalk[this.game.turn] ?? this.myChalkLevel())
+          : this.myChalkLevel();
+    const tableStyle = tableStyleForVariant(this.strokePreState?.variant ?? this.variant);
+    const shotEl = strokeShot ? Math.atan2(Math.abs(strokeShot.es), Math.abs(strokeShot.ec)) : undefined;
 
     for (let i = this.strokeEventCursor; i < this.world.events.length; i++) {
       const ev = this.world.events[i];
       this.tmpVec.set(ev.x - camPos.x, 0, ev.z - camPos.z);
       const dist = this.tmpVec.length() || 1;
       const pan = this.tmpVec.dot(this.camRight) / dist;
-      this.sound.playEvent(ev, pan, shooterChalk);
+      this.sound.playEvent(ev, pan, {
+        chalkLevel: shooterChalk,
+        tableStyle,
+        oa: ev.oa ?? strokeShot?.oa,
+        ob: ev.ob ?? strokeShot?.ob,
+        el: ev.es !== undefined ? Math.asin(Math.min(1, Math.max(0, ev.es))) : shotEl,
+      });
       if (ev.kind === EV_POT) this.stage.effects.flashPocket(ev.b);
     }
     this.strokeEventCursor = this.world.events.length;
