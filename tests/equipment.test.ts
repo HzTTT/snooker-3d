@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { CHALK_INITIAL, chalkToMuTip } from '../shared/chalk.ts';
 import { CUE, PHYS } from '../shared/constants.ts';
 import { minElevation } from '../shared/cue.ts';
 import {
   BREAK_CUE_DEFS, BREAK_CUE_IDS, CHALK_BRAND_DEFS, CHALK_BRAND_IDS, CLOTH_STYLE_DEFS, CLOTH_STYLE_IDS,
   CUE_TIP_DEFS, CUE_TIP_IDS, DEFAULT_CUE_BAG, FIXED_CUE_PHYSICS, FULL_CUE_MAINTENANCE,
   IDENTITY_MAINTENANCE_FACTORS, REST_STYLE_DEFS, REST_STYLE_IDS, SETUP_MODES, TABLE_TIERS, TABLE_TIER_DEFS,
-  applyMaintenanceToPhysics, composeEffectiveMuTip, computeMaintenanceFactors, computeTableTdf,
+  applyInFrameChalkToPhysics, applyMaintenanceToPhysics, composeEffectiveMuTip, computeMaintenanceFactors,
+  computeTableTdf,
   getBreakCue, getChalkBrand, getClothStyle, getCueTip, getRestStyle, getSetupMode, getTableTier,
   isBreakCueId, isChalkBrandId, isClothStyleId, isCueTipId, isRestStyleId, isSetupMode, isTableTierId,
   resolveShotPhysics, resolveTableSpec,
@@ -408,4 +410,65 @@ test('chalkCondition and tipHealth measurably affect miscue tolerance, ball spee
   assert.equal(resFresh.telemetry.miscued, false);
   assert.equal(resWorn.telemetry.miscued, true);
   assert.notEqual(resFresh.hash, resWorn.hash);
+});
+
+test('applyInFrameChalkToPhysics composes shared/chalk.ts wear with Open Setup CueBag and career maintenance bit-deterministically', () => {
+  // Exact 0-ULP parity with chalkToMuTip for default fixed physics
+  for (const lvl of [0, 0.25, 0.5, 0.75, 1]) {
+    assert.equal(applyInFrameChalkToPhysics(undefined, lvl).muTip, chalkToMuTip(lvl));
+    assert.equal(applyInFrameChalkToPhysics(FIXED_CUE_PHYSICS, lvl).muTip, chalkToMuTip(lvl));
+  }
+
+  // Open Setup premium chalk/tip + partial career maintenance + partial in-frame chalk compose monotonically
+  const proBag: CueBagSpec = {
+    cueStyle: 'carbon',
+    breakCue: 'carbon_breaker',
+    tipId: 'kamui_pro',
+    chalkId: 'taom_pro',
+  };
+  const freshBase = resolveShotPhysics('open', proBag, false, { chalkCondition: 100, tipHealth: 100 });
+  const wornBase = resolveShotPhysics('open', proBag, false, { chalkCondition: 40, tipHealth: 60 });
+  assert.ok(freshBase.muTip > FIXED_CUE_PHYSICS.muTip);
+  assert.ok(wornBase.muTip < freshBase.muTip);
+
+  const freshFullChalk = applyInFrameChalkToPhysics(freshBase, CHALK_INITIAL);
+  const freshLowChalk = applyInFrameChalkToPhysics(freshBase, 0.25);
+  const wornLowChalk = applyInFrameChalkToPhysics(wornBase, 0.25);
+  assert.equal(freshFullChalk.muTip, freshBase.muTip);
+  assert.ok(freshLowChalk.muTip < freshFullChalk.muTip);
+  assert.ok(wornLowChalk.muTip < freshLowChalk.muTip);
+  assert.ok(wornLowChalk.muTip >= 0.24);
+
+  // Live Match with Open Setup + worn career maintenance + reduced in-frame chalk replays bit-for-bit
+  const match = new Match(3, 2026, {
+    variant: 'snooker',
+    setupMode: 'open',
+    seatBags: [proBag, { ...DEFAULT_CUE_BAG }],
+    seatMaintenance: [
+      { chalkCondition: 40, tipHealth: 60 },
+      { chalkCondition: 100, tipHealth: 100 },
+    ],
+  });
+  const striker = match.state.turn;
+  match.state.chalk[striker] = 0.25;
+  const preState: GameState = JSON.parse(JSON.stringify(match.state));
+  const cue = defaultCuePlacement(match.state);
+  const cmd = strokeFor(match.state, 1, -0.04, 2.8, cue, 0.42, 0);
+  const res = match.shoot(striker, cmd);
+  assert.ok(res);
+  assert.ok(res.state.chalk[striker] < 0.25, 'in-frame chalk still wears down on strike');
+
+  const replayWorld = World.forVariant('snooker');
+  const basePhysics = match.resolvePhysicsFor(striker, false);
+  assert.ok(startShot(replayWorld, preState, cmd, basePhysics));
+  let steps = 0;
+  while (replayWorld.moving && steps < MAX_SHOT_STEPS) {
+    replayWorld.step();
+    steps++;
+  }
+  assert.equal(replayWorld.hash(), res.hash, 'fused chalk + maintenance + open CueBag replays bit-for-bit');
+
+  // Re-chalking restores in-frame chalk cleanly
+  const refilled = match.chalk(striker, 1);
+  assert.equal(refilled, 1);
 });

@@ -60,9 +60,6 @@ import {
   HAND_GESTURES,
   ROBUSTNESS_ESTABLISHED,
   TIP_RESHAPE_COST,
-  getCueStyle,
-  getHandAccessory,
-  getHandGesture,
   isCueStyleId,
   isHandAccessoryId,
   isHandGestureId,
@@ -82,7 +79,7 @@ import type {
   UserProfile,
 } from '../../shared/progression.ts';
 import { BEST_OF } from '../../shared/protocol.ts';
-import type { PlayerInfo } from '../../shared/protocol.ts';
+import type { PlayerInfo, RoomRole, SpectatorInfo } from '../../shared/protocol.ts';
 import { ballsOn, pointsRemaining } from '../../shared/rules.ts';
 import type { ChaseOutcomeKind, GameState, Suit } from '../../shared/rules.ts';
 import { SHOT_TAG_LABELS_ZH, computeTpa } from '../../shared/telemetry.ts';
@@ -90,7 +87,7 @@ import { getVariant } from '../../shared/variants.ts';
 import type { GameVariant, VariantSpec } from '../../shared/variants.ts';
 import type { QualityName } from '../render/engine.ts';
 import { formatUnlockNotices } from '../game/account.ts';
-import type { UnlockNotice } from '../game/account.ts';
+import type { AuthState, UnlockNotice } from '../game/account.ts';
 import { getBridgePostureMeta } from '../game/bridge.ts';
 import type { BridgeAccessoryId, BridgePosture, RestPreference } from '../game/bridge.ts';
 import type { CameraMode } from '../game/camera.ts';
@@ -108,7 +105,7 @@ import type {
   PracticeDrill,
   ScreenState,
   Settings,
-  Stance,
+  TableStance,
 } from '../game/types.ts';
 import type { ViewportProfile } from './viewport.ts';
 
@@ -174,121 +171,208 @@ const UNLOCK_KIND_META: Record<UnlockNotice['kind'], { eyebrow: string; tag: str
   trophy: { eyebrow: 'TROPHY EARNED · 荣誉奖杯', tag: '奖杯' },
 };
 
-type MenuTab = 'ai' | 'practice' | 'online' | 'tour' | 'challenge';
-type HubTab = 'armory' | 'achievements' | 'trophies' | 'leaderboard';
-type AchFilter = 'all' | AchievementCategory;
+const ICONS = {
+  trophy: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9H4a2 2 0 0 1-2-2V5h4"/><path d="M18 9h2a2 2 0 0 0 2-2V5h-4"/><path d="M6 4h12v6a6 6 0 0 1-12 0V4Z"/><path d="M12 16v4"/><path d="M8 20h8"/></svg>',
+  sliders: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16"/><circle cx="9" cy="6" r="2"/><path d="M4 12h16"/><circle cx="15" cy="12" r="2"/><path d="M4 18h16"/><circle cx="11" cy="18" r="2"/></svg>',
+  help: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 .7c0 1.8-2.5 2.1-2.5 3.8"/><circle cx="12" cy="17.2" r="0.6" fill="currentColor"/></svg>',
+  pause: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>',
+  close: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>',
+  walk: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6Z"/></svg>',
+  down: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3"/><path d="M12 19v3"/><path d="M2 12h3"/><path d="M19 12h3"/></svg>',
+  overhead: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="8" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/></svg>',
+  replay: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>',
+  undo: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>',
+  rerack: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 4 19h16L12 4Z"/></svg>',
+  rest: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18 19 6"/><path d="M12 11v8"/><path d="M8 19h8"/></svg>',
+  focus: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V5h4"/><path d="M20 9V5h-4"/><path d="M4 15v4h4"/><path d="M20 15v4h-4"/><circle cx="12" cy="12" r="2.5"/></svg>',
+  fine: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v8"/><path d="M8 12h8"/></svg>',
+  feather: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 16h16"/><path d="m16 12 4 4-4 4"/><path d="M8 8H4"/><path d="M14 8h-3"/></svg>',
+  chevLeft: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>',
+  chevRight: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>',
+  check: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>',
+  spark: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v4"/><path d="M12 17v4"/><path d="M3 12h4"/><path d="M17 12h4"/><circle cx="12" cy="12" r="2.5"/></svg>',
+  lock: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
+  spectate: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="3"/></svg>',
+} as const;
 
-const HUB_SHELL_HTML = `
-  <div class="hub-card">
-    <div class="hub-header">
+type MenuTab = 'ai' | 'practice' | 'online' | 'tour' | 'challenge';
+type DrawerTab = 'account' | 'armory' | 'achievements' | 'trophies' | 'leaderboard' | 'settings';
+type AchFilter = 'all' | AchievementCategory;
+type ChaseVariant = 'chase9' | 'chase6' | 'chase4';
+
+function isDrawerTab(value: string | undefined): value is DrawerTab {
+  return (
+    value === 'account' ||
+    value === 'armory' ||
+    value === 'achievements' ||
+    value === 'trophies' ||
+    value === 'leaderboard' ||
+    value === 'settings'
+  );
+}
+
+function isChaseVariant(variant: GameVariant): variant is ChaseVariant {
+  return variant === 'chase9' || variant === 'chase6' || variant === 'chase4';
+}
+
+const DRAWER_SHELL_HTML = `
+  <div class="drawer-panel" role="dialog" aria-modal="true" aria-label="球厅档案与设置">
+    <div class="drawer-header">
       <div>
         <div class="brand-eyebrow">CLUB ARCHIVE · 球厅档案</div>
-        <h2>球厅档案与荣耀</h2>
+        <h2>球厅中心</h2>
       </div>
-      <div class="hub-header-right">
+      <div class="drawer-header-right">
         <div data-role="hub-user-slot"></div>
-        <button class="mini-btn hub-close-btn" data-act="close-hub">关闭 [Esc]</button>
+        <button class="ui-icon-btn" data-act="close-hub" aria-label="关闭">${ICONS.close}</button>
       </div>
     </div>
     <div class="hub-economy-strip" data-role="hub-economy-slot"></div>
-    <div class="hub-tabs" data-role="hub-tabs"></div>
-    <div class="hub-body" data-role="hub-body"></div>
+    <div class="drawer-tabs-wrap">
+      <div class="ui-seg-group" data-role="hub-tabs"></div>
+    </div>
+    <div class="drawer-body" data-role="hub-body"></div>
   </div>
 `;
 
-type MenuPresetId = 'snooker' | 'chinese8' | 'chase9' | 'chase3p' | 'chase6' | 'chase4';
-
-interface MenuPreset {
-  readonly id: MenuPresetId;
-  readonly variant: GameVariant;
-  readonly players: number | null;
-  readonly title: string;
-  readonly meta: string;
+interface MiniBallSlot {
+  readonly el: HTMLElement;
+  readonly num: HTMLElement;
 }
 
-const MENU_PRESETS: readonly MenuPreset[] = [
-  { id: 'snooker', variant: 'snooker', players: 2, title: '斯诺克', meta: '12FT · 22球' },
-  { id: 'chinese8', variant: 'chinese8', players: 2, title: '中式八球', meta: '9FT · 黑八' },
-  { id: 'chase9', variant: 'chase9', players: 2, title: '九球追分', meta: '1-9号 · 追分' },
-  { id: 'chase3p', variant: 'chase9', players: 3, title: '三人追分', meta: '3人轮转 · 追分' },
-  { id: 'chase6', variant: 'chase6', players: null, title: '六球追分', meta: '1-6号 · 快局' },
-  { id: 'chase4', variant: 'chase4', players: null, title: '四球追分', meta: '1-4号 · 极速' },
-];
+interface ChaseCellSlot {
+  readonly root: HTMLElement;
+  readonly name: HTMLElement;
+  readonly wins: HTMLElement;
+  readonly score: HTMLElement;
+  readonly delta: HTMLElement;
+}
+
+interface HudNodes {
+  readonly bannerLane: HTMLElement;
+  readonly eventBanner: HTMLElement;
+  readonly callout: HTMLElement;
+  readonly calloutTitle: HTMLElement;
+  readonly calloutSub: HTMLElement;
+  readonly scorebug: HTMLElement;
+  readonly sbDuel: HTMLElement;
+  readonly sbP0: HTMLElement;
+  readonly sbP0Name: HTMLElement;
+  readonly sbP0Suit: HTMLElement;
+  readonly sbS0: HTMLElement;
+  readonly sbF0: HTMLElement;
+  readonly sbBo: HTMLElement;
+  readonly sbCenterSep: HTMLElement;
+  readonly sbF1: HTMLElement;
+  readonly sbS1: HTMLElement;
+  readonly sbP1: HTMLElement;
+  readonly sbP1Name: HTMLElement;
+  readonly sbP1Suit: HTMLElement;
+  readonly sbTargetDot: HTMLElement;
+  readonly sbTargetBall: HTMLElement;
+  readonly sbTargetBallNum: HTMLElement;
+  readonly sbTargetLabel: HTMLElement;
+  readonly sbBreakWrap: HTMLElement;
+  readonly sbBreak: HTMLElement;
+  readonly sbRemWrap: HTMLElement;
+  readonly sbRemPrefix: HTMLElement;
+  readonly sbRem: HTMLElement;
+  readonly sbC8Strip: HTMLElement;
+  readonly sbC8Balls: readonly MiniBallSlot[];
+  readonly sbDuelSpec: HTMLElement;
+  readonly sbDuelSpecCount: HTMLElement;
+  readonly sbDuelNet: HTMLElement;
+  readonly sbDuelNetDot: HTMLElement;
+  readonly sbDuelNetMs: HTMLElement;
+  readonly sbChase: HTMLElement;
+  readonly sbChaseTag: HTMLElement;
+  readonly sbChaseCells: readonly ChaseCellSlot[];
+  readonly sbChaseBalls: readonly MiniBallSlot[];
+  readonly sbChaseSpec: HTMLElement;
+  readonly sbChaseSpecCount: HTMLElement;
+  readonly sbChaseNet: HTMLElement;
+  readonly sbChaseNetDot: HTMLElement;
+  readonly sbChaseNetMs: HTMLElement;
+  readonly stanceWalk: HTMLButtonElement;
+  readonly stanceDown: HTMLButtonElement;
+  readonly stanceDownLabel: HTMLElement;
+  readonly stanceOverhead: HTMLButtonElement;
+  readonly toolbarUtils: HTMLElement;
+  readonly btnReplay: HTMLButtonElement;
+  readonly btnUndo: HTMLButtonElement;
+  readonly btnRerack: HTMLButtonElement;
+  readonly btnRetryChallenge: HTMLButtonElement;
+  readonly btnRest: HTMLButtonElement;
+  readonly restLabel: HTMLElement;
+  readonly btnHelp: HTMLButtonElement;
+  readonly power: HTMLElement;
+  readonly powerTrack: HTMLElement;
+  readonly powerLabel: HTMLElement;
+  readonly powerFill: HTMLElement;
+  readonly powerKnob: HTMLElement;
+  readonly powerVal: HTMLElement;
+  readonly spin: HTMLElement;
+  readonly spinPad: HTMLElement;
+  readonly spinDot: HTMLElement;
+  readonly spinFabDot: HTMLElement;
+  readonly elevVal: HTMLElement;
+  readonly spinFabElev: HTMLElement;
+  readonly nomBar: HTMLElement;
+  readonly nomLabel: HTMLElement;
+  readonly nomBtns: ReadonlyMap<number, HTMLButtonElement>;
+  readonly actionDock: HTMLElement;
+  readonly btnConfirmPlace: HTMLButtonElement;
+  readonly btnAutoPlace: HTMLButtonElement;
+  readonly autoPlaceLabel: HTMLElement;
+  readonly btnCancelStroke: HTMLButtonElement;
+  readonly btnNudgeLeft: HTMLButtonElement;
+  readonly btnFineAim: HTMLButtonElement;
+  readonly btnSightFocus: HTMLButtonElement;
+  readonly btnFeather: HTMLButtonElement;
+  readonly btnNudgeRight: HTMLButtonElement;
+  readonly btnEnterAim: HTMLButtonElement;
+  readonly dockStatus: HTMLElement;
+}
 
 const ACHIEVEMENT_DEF_BY_ID = new Map(ACHIEVEMENTS.map((a) => [a.id, a]));
 
 function drillsForVariant(variant: GameVariant): readonly (readonly [PracticeDrill, string])[] {
   if (variant === 'snooker') {
     return [
-      ['standard', '标准 147 开局'],
-      ['lineup', '一字蛇彩练习'],
+      ['standard', '标准 147'],
+      ['lineup', '一字蛇彩'],
       ['colours', '六彩清台'],
     ];
   }
   if (variant === 'chinese8') {
     return [
-      ['standard', '标准黑八开局'],
-      ['endgame', '残局清台练习'],
+      ['standard', '标准开局'],
+      ['endgame', '残局清台'],
     ];
   }
   return [
-    ['standard', '标准开球局'],
-    ['endgame', '清台走位练习'],
+    ['standard', '标准开球'],
+    ['endgame', '清台走位'],
   ];
 }
 
-function brandMeta(variant: GameVariant, players: number): {
-  eyebrow: string;
-  title: string;
-  sub: string;
-  footer: string;
-} {
+function brandMeta(variant: GameVariant, players: number): { eyebrow: string; title: string } {
   if (variant === 'snooker') {
-    return {
-      eyebrow: 'JOY Gold Leg · 乔氏金腿 12FT 旗舰台',
-      title: 'SNOOKER · 斯诺克',
-      sub: '乔氏钢库响袋手感 · 第一人称 3D 确定性物理引擎 · 完整斯诺克规则',
-      footer: 'JOY 金腿 · WPBSA',
-    };
+    return { eyebrow: 'JOY GOLD LEG · 12FT', title: 'SNOOKER · 斯诺克' };
   }
   if (variant === 'chinese8') {
-    return {
-      eyebrow: 'JOY Gold Leg Q8 · 乔氏金腿 9FT 赛台',
-      title: 'CHINESE 8-BALL · 中式八球',
-      sub: '乔氏金腿钢库响袋 · 全色与花色对决 · 自由球规则',
-      footer: 'JOY 金腿 Q8 · 中式八球',
-    };
-  }
-  if (variant === 'chase9' && players === 3) {
-    return {
-      eyebrow: 'JOY Gold Leg Q8 · 乔氏金腿 9FT 赛台',
-      title: '3P CHASE · 三人追分',
-      sub: '同款乔氏金腿打感 · 1-9号清台 · 普胜4 / 小金7 / 大金10',
-      footer: 'JOY 金腿 Q8 · 三人追分',
-    };
+    return { eyebrow: 'JOY GOLD LEG Q8 · 9FT', title: 'CHINESE 8-BALL · 中式八球' };
   }
   if (variant === 'chase9') {
     return {
-      eyebrow: 'JOY Gold Leg Q8 · 乔氏金腿 9FT 赛台',
-      title: '9-BALL CHASE · 九球追分',
-      sub: '同款乔氏金腿钢库响袋 · 1-9号顺序清台 · 支持双人/三人追分',
-      footer: 'JOY 金腿 Q8 · 九球追分',
+      eyebrow: `JOY GOLD LEG Q8 · 9FT · ${players}P`,
+      title: players === 3 ? '3P CHASE · 三人九球追分' : '9-BALL CHASE · 九球追分',
     };
   }
   if (variant === 'chase6') {
-    return {
-      eyebrow: `JOY Gold Leg Q8 · 乔氏金腿 9FT${players === 3 ? ' · 3P' : ''}`,
-      title: '6-BALL CHASE · 六球追分',
-      sub: `同款乔氏金腿打感 · 1-6号紧凑快局 · ${players}人追分`,
-      footer: 'JOY 金腿 Q8 · 六球追分',
-    };
+    return { eyebrow: `JOY GOLD LEG Q8 · 9FT · ${players}P`, title: '6-BALL CHASE · 六球追分' };
   }
-  return {
-    eyebrow: `JOY Gold Leg Q8 · 乔氏金腿 9FT${players === 3 ? ' · 3P' : ''}`,
-    title: '4-BALL CHASE · 四球追分',
-    sub: `同款乔氏金腿打感 · 1-4号极速追分 · ${players}人追分`,
-    footer: 'JOY 金腿 Q8 · 四球追分',
-  };
+  return { eyebrow: `JOY GOLD LEG Q8 · 9FT · ${players}P`, title: '4-BALL CHASE · 四球追分' };
 }
 
 function hexCss(hex: number): string {
@@ -304,23 +388,49 @@ function formatSignedFloat(n: number, digits = 2): string {
   return n.toFixed(digits);
 }
 
-function renderSuitBadge(suit: Suit): string {
-  if (suit === 'solids') return '<span class="suit-badge solid">全色 1-7</span>';
-  if (suit === 'stripes') return '<span class="suit-badge stripe">花色 9-15</span>';
-  return '<span class="suit-badge open">自由球</span>';
+function updateSuitBadge(el: HTMLElement, suit: Suit | null): void {
+  if (suit === null) {
+    el.classList.add('hidden');
+    return;
+  }
+  el.classList.remove('hidden', 'solid', 'stripe', 'open');
+  if (suit === 'solids') {
+    el.classList.add('solid');
+    el.textContent = '全色';
+  } else if (suit === 'stripes') {
+    el.classList.add('stripe');
+    el.textContent = '花色';
+  } else {
+    el.classList.add('open');
+    el.textContent = '自由';
+  }
 }
 
-function renderMiniBall(spec: VariantSpec, ballNum: number, extraClass = ''): string {
+function updateMiniBall(
+  slot: MiniBallSlot,
+  spec: VariantSpec,
+  ballNum: number,
+  flags: { potted?: boolean; target?: boolean; money?: boolean } = {},
+): void {
   const b = spec.balls[ballNum];
-  if (!b) return '';
-  const patternCls = b.pattern === 'stripe' ? 'stripe' : 'solid';
-  const darkText = b.number === 1 || b.pattern === 'stripe' ? ' dark-num' : '';
-  return `<span class="mini-ball ${patternCls}${darkText}${extraClass ? ` ${extraClass}` : ''}" style="--ball-c:${hexCss(b.color)}"><span>${b.number}</span></span>`;
+  if (!b) {
+    slot.el.classList.add('hidden');
+    return;
+  }
+  slot.el.classList.remove('hidden');
+  slot.el.classList.toggle('stripe', b.pattern === 'stripe');
+  slot.el.classList.toggle('solid', b.pattern !== 'stripe');
+  slot.el.classList.toggle('is-potted', Boolean(flags.potted));
+  slot.el.classList.toggle('is-target', Boolean(flags.target));
+  slot.el.classList.toggle('is-money', Boolean(flags.money));
+  slot.el.style.setProperty('--ball-c', hexCss(b.color));
+  slot.num.textContent = String(b.number);
 }
 
 export interface HudActions {
   onSelectVariant(variant: GameVariant, playerCount: number): void;
   onLogin(username: string): Promise<{ ok: true } | { ok: false; error: string }>;
+  onRerollUsername(): string;
   onLogout(): void;
   onSelectCueStyle(id: CueStyleId): void;
   onSelectBreakCue(id: BreakCueId): void;
@@ -331,6 +441,7 @@ export interface HudActions {
   onSelectHandGesture(id: HandGestureId): void;
   onSelectBridgeAccessory(id: BridgeAccessoryId): void;
   onCycleCueStyle(): void;
+  onOpenArmory?: () => void;
   onBuyShopItem(itemKey: string): Promise<void>;
   onClaimStipend(): Promise<void>;
   onRefillChalk(): Promise<void>;
@@ -343,7 +454,6 @@ export interface HudActions {
   onRetryChallenge(): void;
   onFetchLeaderboard(scope: LeaderboardScope, variant: LeaderboardVariant): Promise<LeaderboardResponse>;
   onStartAi(
-    name: string,
     bestOf: number,
     difficulty: AiDifficulty,
     variant: GameVariant,
@@ -352,7 +462,6 @@ export interface HudActions {
     setupMode: SetupMode,
   ): void;
   onStartPractice(
-    name: string,
     drill: PracticeDrill,
     variant: GameVariant,
     playerCount: number,
@@ -360,7 +469,6 @@ export interface HudActions {
     setupMode: SetupMode,
   ): void;
   onCreateOnline(
-    name: string,
     bestOf: number,
     variant: GameVariant,
     playerCount: number,
@@ -368,10 +476,11 @@ export interface HudActions {
     setupMode: SetupMode,
     handicap: boolean,
   ): void;
-  onJoinOnline(name: string, code: string): void;
+  onJoinOnline(code: string): void;
+  onSpectateOnline(code: string): void;
   onRejoinOnline(): void;
   onLeaveToMenu(): void;
-  onSetStance(stance: Stance): void;
+  onSetStance(stance: TableStance): void;
   onAutoPlace(): void;
   onConfirmPlace(): void;
   onNominate(ball: number): void;
@@ -412,9 +521,11 @@ export interface HudState {
   activeDaily: ActiveDailyState | null;
   activeTour: ActiveTourState | null;
   roomCode: string;
-  seat: number;
+  role: RoomRole;
+  seat: number | null;
   bestOf: number;
   players: PlayerInfo[];
+  spectators: SpectatorInfo[];
   game: GameState | null;
   phase: PlayPhase;
   cameraMode: CameraMode;
@@ -439,11 +550,13 @@ export interface HudState {
   rttMs: number;
   savedRoomCode: string | null;
   initialJoinCode: string;
+  authState: AuthState;
   user: UserProfile | null;
   unlocks: UnlockSnapshot;
   recentUsers: readonly string[];
   accountOnline: boolean;
   lastMatchSummary: MatchEndSummary | null;
+  cuePreviews: Readonly<Partial<Record<CueStyleId, string>>>;
 }
 
 export class Hud {
@@ -452,6 +565,8 @@ export class Hud {
 
   private selectedVariant: GameVariant = 'snooker';
   private selectedPlayers = 2;
+  private lastChaseVariant: ChaseVariant = 'chase9';
+  private lastChasePlayers = 2;
   private menuTab: MenuTab = 'ai';
   private selectedBestOf = 3;
   private selectedDiff: AiDifficulty = 'county';
@@ -461,29 +576,36 @@ export class Hud {
   private onlineHandicap = false;
   private selectedGhostId: GhostId = 'ghost9';
   private selectedGhostRace = 5;
-  private playerName = 'Player 1';
   private joinCode = '';
+  private preferWatch = false;
 
   private readonly menuEl: HTMLElement;
   private readonly lobbyEl: HTMLElement;
   private readonly hudEl: HTMLElement;
+  private readonly helpEl: HTMLElement;
   private readonly pauseEl: HTMLElement;
   private readonly decideEl: HTMLElement;
   private readonly overEl: HTMLElement;
   private readonly hubEl: HTMLElement;
+  private readonly authGateEl: HTMLElement;
   private readonly unlockStackEl: HTMLElement;
-  private readonly calloutEl: HTMLElement;
   private readonly toastEl: HTMLElement;
+  private readonly nodes: HudNodes;
 
-  private hubTab: HubTab | null = null;
-  private lastRenderedHubTab: HubTab | null = null;
+  private hubTab: DrawerTab | null = null;
+  private lastRenderedHubTab: DrawerTab | null = null;
+  private lastHubBodyKey = '';
   private achFilter: AchFilter = 'all';
+  private helpOpen = false;
+  private lastHelpKey = '';
   private leaderboardScope: LeaderboardScope = 'all';
   private leaderboardVariant: LeaderboardVariant = 'all';
   private leaderboardData: LeaderboardResponse | null = null;
   private leaderboardLoading = false;
   private leaderboardReqSeq = 0;
   private cachedDailySpec: DailyChallengeSpec | null = null;
+  private lastSuggestedUsername = '';
+  private lastAuthGateKey = '';
   private loginDraft = '';
   private loginError = '';
   private loginPending = false;
@@ -507,36 +629,137 @@ export class Hud {
   private suppressHoldClickUntil = 0;
   private lastRoomKey = '';
   private lastPauseKey = '';
+  private currentAmbience = true;
   private readonly htmlCache = new WeakMap<HTMLElement, string>();
 
-  constructor(root: HTMLElement, actions: HudActions, initialJoinCode: string) {
+  constructor(root: HTMLElement, actions: HudActions, initialJoinCode: string, initialPreferWatch = false) {
     this.root = root;
     this.actions = actions;
     this.joinCode = initialJoinCode;
+    this.preferWatch = initialPreferWatch;
     if (initialJoinCode) this.menuTab = 'online';
 
-    try {
-      const saved = localStorage.getItem('snooker_player_name');
-      if (saved) this.playerName = saved;
-    } catch {
-      this.playerName = 'Player 1';
-    }
+    const c8SlotsHtml = Array.from({ length: 7 }, (_, i) =>
+      `<span class="mini-ball hidden" data-c8-slot="${i}"><span></span></span>`,
+    ).join('');
+
+    const chaseCellSlotsHtml = Array.from({ length: 3 }, (_, i) => `
+      <div class="chase-cell" data-chase-cell="${i}">
+        <span class="turn-pip"></span>
+        <span class="chase-name"></span>
+        <span class="chase-wins"></span>
+        <span class="chase-score"></span>
+        <span class="chase-delta hidden"></span>
+      </div>
+    `).join('');
+
+    const chaseBallSlotsHtml = Array.from({ length: 9 }, (_, i) =>
+      `<span class="mini-ball hidden" data-chase-ball="${i}"><span>${i + 1}</span></span>`,
+    ).join('');
+
+    const nomBtnsHtml = Array.from({ length: BLACK - YELLOW + 1 }, (_, idx) => {
+      const b = YELLOW + idx;
+      return `<button class="ui-ghost" data-nom="${b}"><i class="ball-dot" style="background:${hexCss(BALL_COLOR[b])}"></i><span>${BALL_LABEL_ZH[b]}</span></button>`;
+    }).join('');
 
     this.root.innerHTML = `
       <div class="vignette"></div>
       <div class="menu-screen interactive" data-role="menu"></div>
-      <div class="lobby-screen interactive hidden" data-role="lobby"></div>
-      <div class="hidden" data-role="hud">
-        <div class="hud-header" data-role="header">
-          <div class="hud-toolbar interactive" data-role="toolbar"></div>
-          <div class="hud-top">
-            <div class="scorebug" data-role="scorebug"></div>
-            <div class="sub-strip" data-role="substrip"></div>
+      <div class="modal-backdrop interactive hidden" data-role="lobby"></div>
+      <div class="hud-stage hidden" data-role="hud" data-declutter="none">
+        <div class="hud-scrim-top"></div>
+        <div class="hud-scrim-bottom"></div>
+
+        <div class="hud-toolbar interactive" data-role="toolbar">
+          <div class="ui-seg-group stance-group">
+            <button class="ui-seg" data-stance="walk" data-tip="环视球厅 (1)" data-tip-pos="bottom">${ICONS.walk}<span>环视</span></button>
+            <button class="ui-seg" data-stance="down" data-tip="伏身瞄准 (2)" data-tip-pos="bottom">${ICONS.down}<span data-role="stance-down-label">瞄准</span></button>
+            <button class="ui-seg" data-stance="overhead" data-tip="俯视全局 (Tab)" data-tip-pos="bottom">${ICONS.overhead}<span>俯视</span></button>
           </div>
-          <div class="hud-topright interactive" data-role="topright"></div>
+          <div class="toolbar-utils hidden" data-role="toolbar-utils">
+            <button class="ui-ghost hidden" data-act="replay" data-tip="回放上一杆 (R)" data-tip-pos="bottom">${ICONS.replay}<span>回放</span></button>
+            <button class="ui-ghost hidden" data-act="undo" data-tip="撤销上一杆 (Z)" data-tip-pos="bottom">${ICONS.undo}<span>撤销</span></button>
+            <button class="ui-ghost hidden" data-act="rerack" data-tip="重新摆球" data-tip-pos="bottom">${ICONS.rerack}<span>重摆</span></button>
+            <button class="ui-ghost hidden" data-act="retry-challenge" data-tip="重新开始当前挑战" data-tip-pos="bottom">${ICONS.rerack}<span>重开</span></button>
+          </div>
         </div>
-        <div class="power-gauge interactive" data-role="power">
-          <div class="power-label" data-role="power-label">下拉出杆</div>
+
+        <div class="scorebug" data-role="scorebug">
+          <div class="sb-duel" data-role="sb-duel">
+            <div class="sb-duel-core">
+              <div class="sb-player" data-role="sb-p0">
+                <span class="turn-pip"></span>
+                <span class="sb-name" data-role="sb-p0-name"></span>
+                <span class="suit-badge hidden" data-role="sb-p0-suit"></span>
+              </div>
+              <div class="sb-points" data-role="sb-s0">0</div>
+              <div class="sb-center" data-role="sb-center"><span data-role="sb-f0">0</span><span class="sb-bo" data-role="sb-bo"> · BO3 · </span><span class="sb-center-sep" data-role="sb-center-sep">-</span><span data-role="sb-f1">0</span></div>
+              <div class="sb-points" data-role="sb-s1">0</div>
+              <div class="sb-player right" data-role="sb-p1">
+                <span class="suit-badge hidden" data-role="sb-p1-suit"></span>
+                <span class="sb-name" data-role="sb-p1-name"></span>
+                <span class="turn-pip"></span>
+              </div>
+            </div>
+            <span class="sb-divider" aria-hidden="true"></span>
+            <div class="sb-tele">
+              <span class="sb-tele-item">
+                <i class="ball-dot" data-role="sb-target-dot"></i>
+                <span class="mini-ball hidden" data-role="sb-target-ball"><span>8</span></span>
+                <strong data-role="sb-target-label"></strong>
+              </span>
+              <span class="sb-tele-item hidden" data-role="sb-break-wrap">
+                <span>杆</span><strong data-role="sb-break">0</strong>
+              </span>
+              <span class="sb-tele-item" data-role="sb-rem-wrap">
+                <span data-role="sb-rem-prefix">余</span><strong data-role="sb-rem">0</strong>
+              </span>
+              <span class="ball-strip hidden" data-role="sb-c8-strip">${c8SlotsHtml}</span>
+              <span class="sb-spec hidden" data-role="sb-duel-spec">
+                ${ICONS.spectate}
+                <span data-role="sb-duel-spec-count">0</span>
+              </span>
+              <span class="sb-net hidden" data-role="sb-duel-net">
+                <i class="dot" data-role="sb-duel-net-dot"></i>
+                <span data-role="sb-duel-net-ms"></span>
+              </span>
+            </div>
+          </div>
+
+          <div class="sb-chase hidden" data-role="sb-chase">
+            <span class="sb-chase-tag" data-role="sb-chase-tag">追分</span>
+            <div class="sb-chase-cells">${chaseCellSlotsHtml}</div>
+            <span class="sb-divider" aria-hidden="true"></span>
+            <span class="ball-strip" data-role="sb-chase-balls">${chaseBallSlotsHtml}</span>
+            <span class="sb-spec hidden" data-role="sb-chase-spec">
+              ${ICONS.spectate}
+              <span data-role="sb-chase-spec-count">0</span>
+            </span>
+            <span class="sb-net hidden" data-role="sb-chase-net">
+              <i class="dot" data-role="sb-chase-net-dot"></i>
+              <span data-role="sb-chase-net-ms"></span>
+            </span>
+          </div>
+        </div>
+
+        <div class="hud-topright interactive" data-role="topright">
+          <button class="ui-ghost hidden" data-act="cycle-rest" data-tip="切换手架/架杆器 (G)" data-tip-pos="bottom">
+            ${ICONS.rest}<span class="rest-toggle-text" data-role="rest-label"></span>
+          </button>
+          <button class="ui-icon-btn" data-act="toggle-help" aria-label="操作与规则说明" data-tip="操作与规则" data-tip-pos="bottom">${ICONS.help}</button>
+          <button class="ui-icon-btn" data-act="pause" aria-label="暂停与设置" data-tip="暂停与设置 (Esc)" data-tip-pos="bottom">${ICONS.pause}</button>
+        </div>
+
+        <div class="hud-banner-lane" data-role="banner-lane">
+          <div class="event-banner" data-role="event-banner" data-tone="gold"></div>
+          <div class="callout" data-role="callout" data-tone="gold">
+            <div class="callout-title" data-role="callout-title"></div>
+            <div class="callout-sub" data-role="callout-sub"></div>
+          </div>
+        </div>
+
+        <div class="power-rail interactive hidden" data-role="power">
+          <div class="power-label" data-role="power-label">拉杆</div>
           <div class="power-track" data-role="power-track">
             <div class="power-tick" style="top:25%"></div>
             <div class="power-tick" style="top:50%"></div>
@@ -544,14 +767,30 @@ export class Hud {
             <div class="power-fill" data-role="power-fill"></div>
             <div class="power-knob" data-role="power-knob"></div>
           </div>
-          <div class="power-val" data-role="power-val">0.0m/s</div>
+          <div class="power-val" data-role="power-val">0.0</div>
         </div>
+
         <div class="hud-bottom">
-          <div class="nom-bar interactive hidden" data-role="nombar"></div>
-          <div class="hint-bar interactive" data-role="hintbar"></div>
+          <div class="nom-bar interactive hidden" data-role="nombar">
+            <span class="nom-label" data-role="nom-label">指定彩球</span>
+            ${nomBtnsHtml}
+          </div>
+          <div class="action-dock interactive hidden" data-role="action-dock">
+            <button class="ui-btn ui-btn--primary ui-btn--sm hidden" data-act="confirm-place">${ICONS.check}<span>确认摆球</span></button>
+            <button class="ui-ghost hidden" data-act="auto-place" data-tip="自动摆球 (Enter)" data-tip-pos="top">${ICONS.spark}<span data-role="auto-place-label">标准开球位</span></button>
+            <button class="ui-ghost ui-ghost--danger hidden" data-act="cancel-stroke" data-tip="取消出杆 (Esc / 右键)" data-tip-pos="top">${ICONS.close}<span>取消出杆</span></button>
+            <button class="ui-icon-btn hidden" data-act="nudge-left" aria-label="向左微调" data-tip="向左微调" data-tip-pos="top">${ICONS.chevLeft}</button>
+            <button class="ui-ghost hidden" data-act="fine-aim" data-tip="慢速精调 (Shift)" data-tip-pos="top">${ICONS.fine}<span>精调</span></button>
+            <button class="ui-ghost hidden" data-act="sight-focus" data-tip="贴杆聚焦 (F)" data-tip-pos="top">${ICONS.focus}<span>聚焦</span></button>
+            <button class="ui-ghost hidden" data-act="feather" data-tip="试杆预演 (C)" data-tip-pos="top">${ICONS.feather}<span>试杆</span></button>
+            <button class="ui-icon-btn hidden" data-act="nudge-right" aria-label="向右微调" data-tip="向右微调" data-tip-pos="top">${ICONS.chevRight}</button>
+            <button class="ui-btn ui-btn--primary ui-btn--sm hidden" data-stance="down" data-role="enter-aim" data-tip="伏身瞄准 (2 / Space)" data-tip-pos="top">${ICONS.down}<span>伏身瞄准</span></button>
+            <span class="dock-status hidden" data-role="dock-status"></span>
+          </div>
         </div>
-        <div class="spin-widget interactive" data-role="spin">
-          <button class="spin-fab" data-act="toggle-spin" aria-label="调整击球点与仰角">
+
+        <div class="spin-widget interactive hidden" data-role="spin">
+          <button class="ui-icon-btn ui-icon-btn--round spin-fab" data-act="toggle-spin" aria-label="调整击球点与仰角" data-tip="击球点与仰角 (IJKL / QE)" data-tip-pos="left">
             <span class="spin-fab-ball">
               <span class="spin-fab-dot" data-role="spin-fab-dot" style="left:50%;top:50%"></span>
             </span>
@@ -561,8 +800,8 @@ export class Hud {
             <div class="spin-title">
               <span>击球点 SPIN</span>
               <div class="spin-title-actions">
-                <button class="mini-btn" data-act="reset-spin" title="重置中心球 [X]">归中</button>
-                <button class="mini-btn spin-close" data-act="toggle-spin">完成</button>
+                <button class="ui-ghost" data-act="reset-spin" data-tip="重置中心球 (X)">归中</button>
+                <button class="ui-icon-btn" data-act="toggle-spin" aria-label="收起">${ICONS.close}</button>
               </div>
             </div>
             <div class="spin-pad" data-role="spin-pad">
@@ -572,21 +811,20 @@ export class Hud {
               <div class="spin-dot" data-role="spin-dot" style="left:50%;top:50%"></div>
             </div>
             <div class="elev-row">
-              <button class="mini-btn" data-act="el-down">−</button>
+              <button class="ui-icon-btn" data-act="el-down" aria-label="降低仰角" data-tip="降低仰角 (E)">−</button>
               <span data-role="elev-val">仰角 3°</span>
-              <button class="mini-btn" data-act="el-up">+</button>
+              <button class="ui-icon-btn" data-act="el-up" aria-label="抬高仰角" data-tip="抬高仰角 (Q)">+</button>
             </div>
           </div>
         </div>
       </div>
-      <div class="callout" data-role="callout">
-        <div class="callout-title" data-role="callout-title"></div>
-        <div class="callout-sub" data-role="callout-sub"></div>
-      </div>
+
+      <div class="help-popover interactive hidden" data-role="help-popover"></div>
       <div class="modal-backdrop interactive hidden" data-role="decide"></div>
       <div class="modal-backdrop interactive hidden" data-role="over"></div>
       <div class="modal-backdrop interactive hidden" data-role="pause"></div>
-      <div class="modal-backdrop hub-backdrop interactive hidden" data-role="hub"></div>
+      <div class="drawer-backdrop interactive hidden" data-role="hub"></div>
+      <div class="modal-backdrop auth-gate-backdrop interactive hidden" data-role="auth-gate"></div>
       <div class="unlock-stack" data-role="unlock-stack"></div>
       <div class="toast" data-role="toast"></div>
     `;
@@ -594,13 +832,136 @@ export class Hud {
     this.menuEl = this.q('[data-role="menu"]');
     this.lobbyEl = this.q('[data-role="lobby"]');
     this.hudEl = this.q('[data-role="hud"]');
+    this.helpEl = this.q('[data-role="help-popover"]');
     this.pauseEl = this.q('[data-role="pause"]');
     this.decideEl = this.q('[data-role="decide"]');
     this.overEl = this.q('[data-role="over"]');
     this.hubEl = this.q('[data-role="hub"]');
+    this.authGateEl = this.q('[data-role="auth-gate"]');
     this.unlockStackEl = this.q('[data-role="unlock-stack"]');
-    this.calloutEl = this.q('[data-role="callout"]');
     this.toastEl = this.q('[data-role="toast"]');
+
+    const sbC8Balls: MiniBallSlot[] = [];
+    for (let i = 0; i < 7; i++) {
+      const el = this.q(`[data-c8-slot="${i}"]`);
+      const num = el.querySelector<HTMLElement>('span');
+      if (!num) throw new Error(`Missing c8 ball span ${i}`);
+      sbC8Balls.push({ el, num });
+    }
+
+    const sbChaseCells: ChaseCellSlot[] = [];
+    for (let i = 0; i < 3; i++) {
+      const rootEl = this.q(`[data-chase-cell="${i}"]`);
+      const name = rootEl.querySelector<HTMLElement>('.chase-name');
+      const wins = rootEl.querySelector<HTMLElement>('.chase-wins');
+      const score = rootEl.querySelector<HTMLElement>('.chase-score');
+      const delta = rootEl.querySelector<HTMLElement>('.chase-delta');
+      if (!name || !wins || !score || !delta) throw new Error(`Missing chase cell slot ${i}`);
+      sbChaseCells.push({ root: rootEl, name, wins, score, delta });
+    }
+
+    const sbChaseBalls: MiniBallSlot[] = [];
+    for (let i = 0; i < 9; i++) {
+      const el = this.q(`[data-chase-ball="${i}"]`);
+      const num = el.querySelector<HTMLElement>('span');
+      if (!num) throw new Error(`Missing chase ball span ${i}`);
+      sbChaseBalls.push({ el, num });
+    }
+
+    const nomBtns = new Map<number, HTMLButtonElement>();
+    for (let c = YELLOW; c <= BLACK; c++) {
+      nomBtns.set(c, this.qb(`[data-role="nombar"] button[data-nom="${c}"]`));
+    }
+
+    const targetBall = this.q('[data-role="sb-target-ball"]');
+    const targetBallNum = targetBall.querySelector<HTMLElement>('span');
+    if (!targetBallNum) throw new Error('Missing target ball num span');
+
+    this.nodes = {
+      bannerLane: this.q('[data-role="banner-lane"]'),
+      eventBanner: this.q('[data-role="event-banner"]'),
+      callout: this.q('[data-role="callout"]'),
+      calloutTitle: this.q('[data-role="callout-title"]'),
+      calloutSub: this.q('[data-role="callout-sub"]'),
+      scorebug: this.q('[data-role="scorebug"]'),
+      sbDuel: this.q('[data-role="sb-duel"]'),
+      sbP0: this.q('[data-role="sb-p0"]'),
+      sbP0Name: this.q('[data-role="sb-p0-name"]'),
+      sbP0Suit: this.q('[data-role="sb-p0-suit"]'),
+      sbS0: this.q('[data-role="sb-s0"]'),
+      sbF0: this.q('[data-role="sb-f0"]'),
+      sbBo: this.q('[data-role="sb-bo"]'),
+      sbCenterSep: this.q('[data-role="sb-center-sep"]'),
+      sbF1: this.q('[data-role="sb-f1"]'),
+      sbS1: this.q('[data-role="sb-s1"]'),
+      sbP1: this.q('[data-role="sb-p1"]'),
+      sbP1Name: this.q('[data-role="sb-p1-name"]'),
+      sbP1Suit: this.q('[data-role="sb-p1-suit"]'),
+      sbTargetDot: this.q('[data-role="sb-target-dot"]'),
+      sbTargetBall: targetBall,
+      sbTargetBallNum: targetBallNum,
+      sbTargetLabel: this.q('[data-role="sb-target-label"]'),
+      sbBreakWrap: this.q('[data-role="sb-break-wrap"]'),
+      sbBreak: this.q('[data-role="sb-break"]'),
+      sbRemWrap: this.q('[data-role="sb-rem-wrap"]'),
+      sbRemPrefix: this.q('[data-role="sb-rem-prefix"]'),
+      sbRem: this.q('[data-role="sb-rem"]'),
+      sbC8Strip: this.q('[data-role="sb-c8-strip"]'),
+      sbC8Balls,
+      sbDuelSpec: this.q('[data-role="sb-duel-spec"]'),
+      sbDuelSpecCount: this.q('[data-role="sb-duel-spec-count"]'),
+      sbDuelNet: this.q('[data-role="sb-duel-net"]'),
+      sbDuelNetDot: this.q('[data-role="sb-duel-net-dot"]'),
+      sbDuelNetMs: this.q('[data-role="sb-duel-net-ms"]'),
+      sbChase: this.q('[data-role="sb-chase"]'),
+      sbChaseTag: this.q('[data-role="sb-chase-tag"]'),
+      sbChaseCells,
+      sbChaseBalls,
+      sbChaseSpec: this.q('[data-role="sb-chase-spec"]'),
+      sbChaseSpecCount: this.q('[data-role="sb-chase-spec-count"]'),
+      sbChaseNet: this.q('[data-role="sb-chase-net"]'),
+      sbChaseNetDot: this.q('[data-role="sb-chase-net-dot"]'),
+      sbChaseNetMs: this.q('[data-role="sb-chase-net-ms"]'),
+      stanceWalk: this.qb('[data-role="toolbar"] button[data-stance="walk"]'),
+      stanceDown: this.qb('[data-role="toolbar"] button[data-stance="down"]'),
+      stanceDownLabel: this.q('[data-role="stance-down-label"]'),
+      stanceOverhead: this.qb('[data-role="toolbar"] button[data-stance="overhead"]'),
+      toolbarUtils: this.q('[data-role="toolbar-utils"]'),
+      btnReplay: this.qb('[data-role="toolbar"] button[data-act="replay"]'),
+      btnUndo: this.qb('[data-role="toolbar"] button[data-act="undo"]'),
+      btnRerack: this.qb('[data-role="toolbar"] button[data-act="rerack"]'),
+      btnRetryChallenge: this.qb('[data-role="toolbar"] button[data-act="retry-challenge"]'),
+      btnRest: this.qb('[data-role="topright"] button[data-act="cycle-rest"]'),
+      restLabel: this.q('[data-role="rest-label"]'),
+      btnHelp: this.qb('[data-role="topright"] button[data-act="toggle-help"]'),
+      power: this.q('[data-role="power"]'),
+      powerTrack: this.q('[data-role="power-track"]'),
+      powerLabel: this.q('[data-role="power-label"]'),
+      powerFill: this.q('[data-role="power-fill"]'),
+      powerKnob: this.q('[data-role="power-knob"]'),
+      powerVal: this.q('[data-role="power-val"]'),
+      spin: this.q('[data-role="spin"]'),
+      spinPad: this.q('[data-role="spin-pad"]'),
+      spinDot: this.q('[data-role="spin-dot"]'),
+      spinFabDot: this.q('[data-role="spin-fab-dot"]'),
+      elevVal: this.q('[data-role="elev-val"]'),
+      spinFabElev: this.q('[data-role="spin-fab-elev"]'),
+      nomBar: this.q('[data-role="nombar"]'),
+      nomLabel: this.q('[data-role="nom-label"]'),
+      nomBtns,
+      actionDock: this.q('[data-role="action-dock"]'),
+      btnConfirmPlace: this.qb('[data-role="action-dock"] button[data-act="confirm-place"]'),
+      btnAutoPlace: this.qb('[data-role="action-dock"] button[data-act="auto-place"]'),
+      autoPlaceLabel: this.q('[data-role="auto-place-label"]'),
+      btnCancelStroke: this.qb('[data-role="action-dock"] button[data-act="cancel-stroke"]'),
+      btnNudgeLeft: this.qb('[data-role="action-dock"] button[data-act="nudge-left"]'),
+      btnFineAim: this.qb('[data-role="action-dock"] button[data-act="fine-aim"]'),
+      btnSightFocus: this.qb('[data-role="action-dock"] button[data-act="sight-focus"]'),
+      btnFeather: this.qb('[data-role="action-dock"] button[data-act="feather"]'),
+      btnNudgeRight: this.qb('[data-role="action-dock"] button[data-act="nudge-right"]'),
+      btnEnterAim: this.qb('[data-role="action-dock"] button[data-role="enter-aim"]'),
+      dockStatus: this.q('[data-role="dock-status"]'),
+    };
 
     this.bindSpinPad();
     this.bindPowerBar();
@@ -610,6 +971,12 @@ export class Hud {
   private q(sel: string): HTMLElement {
     const el = this.root.querySelector<HTMLElement>(sel);
     if (!el) throw new Error(`Missing HUD element: ${sel}`);
+    return el;
+  }
+
+  private qb(sel: string): HTMLButtonElement {
+    const el = this.root.querySelector<HTMLButtonElement>(sel);
+    if (!el) throw new Error(`Missing HUD button: ${sel}`);
     return el;
   }
 
@@ -628,12 +995,15 @@ export class Hud {
   }
 
   showCallout(c: Callout, durationMs = 2400): void {
-    this.q('[data-role="callout-title"]').textContent = c.title;
-    this.q('[data-role="callout-sub"]').textContent = c.subtitle;
-    this.calloutEl.className = `callout show ${c.tone}`;
+    this.nodes.calloutTitle.textContent = c.title;
+    this.nodes.calloutSub.textContent = c.subtitle;
+    this.nodes.callout.dataset.tone = c.tone;
+    this.nodes.callout.classList.add('is-visible');
+    this.nodes.bannerLane.classList.add('has-callout');
     if (this.calloutTimer !== null) clearTimeout(this.calloutTimer);
     this.calloutTimer = setTimeout(() => {
-      this.calloutEl.classList.remove('show');
+      this.nodes.callout.classList.remove('is-visible');
+      this.nodes.bannerLane.classList.remove('has-callout');
     }, durationMs);
   }
 
@@ -681,23 +1051,68 @@ export class Hud {
   }
 
   isHubOpen(): boolean {
-    return this.hubTab !== null;
+    return this.hubTab !== null || this.helpOpen;
+  }
+
+  isArmoryOpen(): boolean {
+    return this.hubTab === 'armory';
   }
 
   closeHub(): void {
-    if (this.hubTab === null) return;
-    this.hubTab = null;
-    this.lastRenderedHubTab = null;
-    this.hubEl.classList.add('hidden');
-    this.setHtml(this.hubEl, '');
+    if (this.hubTab !== null) {
+      this.hubTab = null;
+      this.lastRenderedHubTab = null;
+      this.lastHubBodyKey = '';
+      this.hubEl.classList.add('hidden');
+      this.setHtml(this.hubEl, '');
+    }
+    if (this.helpOpen) {
+      this.closeHelp();
+    }
   }
 
-  private openHub(tab: HubTab): void {
+  private closeHelp(): void {
+    if (!this.helpOpen) return;
+    this.helpOpen = false;
+    this.lastHelpKey = '';
+    this.helpEl.classList.add('hidden');
+    this.nodes.btnHelp.classList.remove('is-active');
+    if (document.activeElement === this.nodes.btnHelp) {
+      this.nodes.btnHelp.blur();
+    }
+  }
+
+  private toggleHelp(): void {
+    if (this.helpOpen) {
+      this.closeHelp();
+      return;
+    }
+    if (this.hubTab !== null) {
+      this.hubTab = null;
+      this.lastRenderedHubTab = null;
+      this.lastHubBodyKey = '';
+      this.hubEl.classList.add('hidden');
+      this.setHtml(this.hubEl, '');
+    }
+    this.spinExpanded = false;
+    this.nodes.spin.classList.remove('is-expanded');
+    this.helpOpen = true;
+    this.nodes.btnHelp.classList.add('is-active');
+    if (this.lastState) {
+      this.renderHelpPopover(this.lastState);
+    }
+  }
+
+  private openHub(tab: DrawerTab): void {
+    this.closeHelp();
     this.hubTab = tab;
     if (tab === 'leaderboard') {
       void this.loadLeaderboard(this.leaderboardScope, this.leaderboardVariant);
     }
-    if (this.lastState) {
+    if (tab === 'armory') {
+      this.actions.onOpenArmory?.();
+    }
+    if (this.lastState && this.lastRenderedHubTab !== tab) {
       this.renderHubModal(this.lastState);
     }
   }
@@ -728,10 +1143,10 @@ export class Hud {
     if (this.loginPending) return;
     this.loginPending = true;
     this.loginError = '';
-    const submitBtn = this.menuEl.querySelector<HTMLButtonElement>('button[data-act="login"]');
+    const submitBtn = this.authGateEl.querySelector<HTMLButtonElement>('button[data-act="login"]');
     if (submitBtn) {
       submitBtn.disabled = true;
-      submitBtn.textContent = '登录中';
+      submitBtn.textContent = '登录中...';
     }
     try {
       const res = await this.actions.onLogin(rawUsername);
@@ -739,27 +1154,24 @@ export class Hud {
         this.loginDraft = '';
         this.loginError = '';
         const name = this.lastState?.user?.username ?? rawUsername.trim();
-        this.showToast(`欢迎回到球厅 · ${name}`, 2000);
+        this.showToast(`欢迎进入球厅 · ${name}`, 2000);
         if (this.hubTab === 'leaderboard') {
           void this.loadLeaderboard(this.leaderboardScope, this.leaderboardVariant);
         }
       } else {
         this.loginError = res.error;
-        const errEl = this.menuEl.querySelector<HTMLElement>('[data-role="login-error"]');
+        const errEl = this.authGateEl.querySelector<HTMLElement>('[data-role="login-error"]');
         if (errEl) {
           errEl.textContent = res.error;
           errEl.classList.remove('hidden');
-        } else if (this.lastState && this.lastState.screen === 'menu') {
-          this.lastRoomKey = '';
-          this.renderMenu(this.lastState);
         }
       }
     } finally {
       this.loginPending = false;
-      const btn = this.menuEl.querySelector<HTMLButtonElement>('button[data-act="login"]');
+      const btn = this.authGateEl.querySelector<HTMLButtonElement>('button[data-act="login"]');
       if (btn) {
         btn.disabled = false;
-        btn.textContent = '登录';
+        btn.textContent = '登录进入球厅';
       }
     }
   }
@@ -768,8 +1180,45 @@ export class Hud {
     this.lastState = st;
     this.syncSettingsMirror(st.settings);
 
+    if (st.authState.status !== 'authenticated') {
+      this.spinExpanded = false;
+      this.stopHoldRepeat();
+      this.closeHub();
+      this.menuEl.classList.add('hidden');
+      if (this.menuEl.childElementCount > 0) {
+        this.menuEl.innerHTML = '';
+        this.lastRoomKey = '';
+      }
+      this.lobbyEl.classList.add('hidden');
+      this.setHtml(this.lobbyEl, '');
+      this.hudEl.classList.add('hidden');
+      this.hudEl.dataset.declutter = 'none';
+      this.pauseEl.classList.add('hidden');
+      if (this.pauseEl.childElementCount > 0) {
+        this.pauseEl.innerHTML = '';
+        this.lastPauseKey = '';
+      }
+      this.decideEl.classList.add('hidden');
+      this.setHtml(this.decideEl, '');
+      this.overEl.classList.add('hidden');
+      this.setHtml(this.overEl, '');
+      this.authGateEl.classList.remove('hidden');
+      this.renderAuthGate(st);
+      return;
+    }
+
+    this.authGateEl.classList.add('hidden');
+    this.setHtml(this.authGateEl, '');
+    this.lastAuthGateKey = '';
+    this.lastSuggestedUsername = '';
+    this.loginDraft = '';
+    this.loginError = '';
+
     if (st.screen !== 'table' || st.paused || st.phase.kind !== 'aim' || st.drawing) {
       this.spinExpanded = false;
+    }
+    if (st.screen !== 'table' || st.paused) {
+      this.closeHelp();
     }
     if (st.screen !== 'table' || st.paused || st.phase.kind !== 'aim') {
       this.stopHoldRepeat();
@@ -780,9 +1229,14 @@ export class Hud {
     this.hudEl.classList.toggle('hidden', st.screen !== 'table');
 
     if (st.screen === 'menu') {
+      this.hudEl.dataset.declutter = 'none';
       if (this.selectedVariant !== st.variant || this.selectedPlayers !== st.playerCount) {
         this.selectedVariant = st.variant;
         this.selectedPlayers = st.playerCount;
+        if (isChaseVariant(st.variant)) {
+          this.lastChaseVariant = st.variant;
+          this.lastChasePlayers = st.playerCount;
+        }
         this.ensureValidDrill();
       }
       this.selectedTableTier = st.settings.tableTier;
@@ -800,13 +1254,13 @@ export class Hud {
       return;
     }
 
-    this.loginError = '';
     if (this.menuEl.childElementCount > 0) {
       this.menuEl.innerHTML = '';
       this.lastRoomKey = '';
     }
 
     if (st.screen === 'lobby') {
+      this.hudEl.dataset.declutter = 'none';
       this.renderLobby(st);
       this.pauseEl.innerHTML = '';
       this.lastPauseKey = '';
@@ -821,10 +1275,105 @@ export class Hud {
 
     this.setHtml(this.lobbyEl, '');
     this.renderTableHud(st);
+    this.renderHelpPopover(st);
     this.renderDecideModal(st);
     this.renderFrameOverModal(st);
     this.renderPauseModal(st);
     this.renderHubModal(st);
+  }
+
+  private renderAuthGate(st: HudState): void {
+    const auth = st.authState;
+    if (auth.status === 'restoring') {
+      const key = `restoring|${auth.username}`;
+      if (key === this.lastAuthGateKey && this.authGateEl.childElementCount > 0) return;
+      this.lastAuthGateKey = key;
+      this.setHtml(
+        this.authGateEl,
+        `
+          <div class="modal-card auth-gate-card auth-gate-card--restoring" role="dialog" aria-modal="true" aria-label="球手登录">
+            <div class="brand-eyebrow">CLUB ENTRY · 球厅入场</div>
+            <h2>正在恢复登录</h2>
+            <p class="modal-desc">正在连接球手 ${escapeHtml(auth.username)}...</p>
+          </div>
+        `,
+      );
+      return;
+    }
+
+    if (auth.status !== 'unauthenticated') return;
+
+    const suggestedChanged = auth.suggestedUsername !== this.lastSuggestedUsername;
+    if (suggestedChanged) {
+      this.lastSuggestedUsername = auth.suggestedUsername;
+      this.loginDraft = auth.suggestedUsername;
+    }
+
+    const key = [
+      'unauthenticated',
+      this.joinCode,
+      this.preferWatch ? '1' : '0',
+      this.loginPending ? '1' : '0',
+      st.recentUsers.join(','),
+    ].join('|');
+
+    if (key === this.lastAuthGateKey && this.authGateEl.childElementCount > 0) {
+      if (suggestedChanged) {
+        const input = this.authGateEl.querySelector<HTMLInputElement>('input[data-input="login-username"]');
+        if (input) input.value = this.loginDraft;
+      }
+      return;
+    }
+    this.lastAuthGateKey = key;
+
+    const inviteHtml = this.joinCode
+      ? `<div class="auth-invite-pill">登录后将${this.preferWatch ? '观战' : '加入'}房间 <strong>${escapeHtml(this.joinCode)}</strong></div>`
+      : '';
+
+    const recentHtml =
+      st.recentUsers.length > 0
+        ? `<div class="recent-row">
+             <span class="recent-label">最近登录</span>
+             ${st.recentUsers
+               .map(
+                 (name) =>
+                   `<button type="button" class="ui-ghost" data-act="quick-login" data-username="${escapeAttr(name)}">${escapeHtml(name)}</button>`,
+               )
+               .join('')}
+           </div>`
+        : '';
+
+    this.setHtml(
+      this.authGateEl,
+      `
+        <div class="modal-card auth-gate-card" role="dialog" aria-modal="true" aria-label="球手登录">
+          <div class="brand-eyebrow">CLUB ENTRY · 球厅入场</div>
+          <h2>登录球手账号</h2>
+          ${inviteHtml}
+          <p class="modal-desc">已为你生成默认随机用户名，可直接登录或自行修改；下次输入相同用户名即可登录并同步战绩。</p>
+          <div class="auth-input-row">
+            <input
+              class="text-input"
+              data-input="login-username"
+              maxlength="16"
+              autocomplete="username"
+              value="${escapeAttr(this.loginDraft)}"
+              placeholder="输入 1-16 位用户名"
+            />
+            <button type="button" class="ui-ghost auth-reroll-btn" data-act="reroll-username" title="换一个随机用户名">
+              ${ICONS.replay}<span>换一个</span>
+            </button>
+          </div>
+          <div class="login-error ${this.loginError ? '' : 'hidden'}" data-role="login-error">${escapeHtml(this.loginError)}</div>
+          <div class="modal-actions">
+            <button type="button" class="ui-btn ui-btn--primary ui-btn--block" data-act="login" ${this.loginPending ? 'disabled' : ''}>
+              ${this.loginPending ? '登录中...' : '登录进入球厅'}
+            </button>
+          </div>
+          ${recentHtml}
+        </div>
+      `,
+    );
   }
 
   private ensureValidDrill(): void {
@@ -832,12 +1381,6 @@ export class Hud {
     if (!valid.some(([id]) => id === this.selectedDrill)) {
       this.selectedDrill = 'standard';
     }
-  }
-
-  private isPresetActive(preset: MenuPreset): boolean {
-    if (preset.id === 'chase3p') return this.selectedVariant === 'chase9' && this.selectedPlayers === 3;
-    if (preset.id === 'chase9') return this.selectedVariant === 'chase9' && this.selectedPlayers === 2;
-    return this.selectedVariant === preset.variant;
   }
 
   private renderTierAndSetupRows(variant: GameVariant, showHandicap = false): string {
@@ -882,7 +1425,6 @@ export class Hud {
   private renderMenu(st: HudState): void {
     const savedRoomCode = st.savedRoomCode;
     const quality = st.settings.quality;
-    const touchUi = st.viewport.touchCapable || st.viewport.compactHud;
     const user = st.user;
     const unlocks = st.unlocks;
     const spec = getVariant(this.selectedVariant);
@@ -891,6 +1433,7 @@ export class Hud {
     const examSig = user
       ? EXAM_IDS.map((id) => `${user.economy.examBest[id]?.bestScore ?? 0}:${user.economy.examBest[id]?.bestGrade ?? ''}`).join(',')
       : '';
+    const hasJoinCode = this.joinCode.trim().length === 5;
     const key = [
       this.selectedVariant,
       this.selectedPlayers,
@@ -905,7 +1448,6 @@ export class Hud {
       this.selectedGhostRace,
       savedRoomCode ?? '',
       quality,
-      touchUi ? '1' : '0',
       user?.key ?? '',
       user?.username ?? '',
       user?.stats.rating ?? 0,
@@ -921,8 +1463,9 @@ export class Hud {
       st.settings.bridgeAccessory,
       st.settings.clothStyle,
       unlocks.unlockedAchievementCount,
-      st.recentUsers.join(','),
-      st.accountOnline ? '1' : '0',
+      unlocks.totalAchievementCount,
+      hasJoinCode ? '1' : '0',
+      this.preferWatch ? '1' : '0',
     ].join('|');
     if (key === this.lastRoomKey && this.menuEl.children.length > 0) return;
     this.lastRoomKey = key;
@@ -931,222 +1474,84 @@ export class Hud {
     const drills = drillsForVariant(this.selectedVariant);
     const isChase = spec.carryScores;
     const isThreePlayer = this.selectedPlayers === 3;
-    const cueMeta = getCueStyle(st.settings.cueStyle);
-    const clothMeta = getClothStyle(st.settings.clothStyle);
     const trophyCount = user?.economy.trophies.length ?? 0;
 
-    const accountCardHtml = user
-      ? `<div class="account-card logged-in">
-           <div class="account-profile-row">
-             <div class="account-avatar">${escapeHtml(Array.from(user.username)[0]?.toUpperCase() ?? 'P')}</div>
-             <div class="account-info">
-               <div class="account-name-line">
-                 <span class="account-name">${escapeHtml(user.username)}</span>
-                 ${!st.accountOnline ? '<span class="account-mode-tag">本地缓存</span>' : ''}
-               </div>
-               <div class="account-stats-line">
-                 <span>积分 <strong>${user.stats.rating}</strong></span>
-                 <span>筹码 <strong>${user.economy.chips}</strong></span>
-                 <span>奖金分 <strong>${user.economy.orderOfMerit}</strong></span>
-                 <span>${user.stats.wins}胜 ${user.stats.losses}负</span>
-               </div>
-             </div>
-             <button class="mini-btn" data-act="logout">切换账号</button>
-           </div>
-         </div>`
-      : `<div class="account-card">
-           <div class="account-strip-head">
-             <span class="account-eyebrow">球手登录 · 输入用户名即刻开打</span>
-             <span class="account-guest-tag">游客模式</span>
-           </div>
-           <div class="login-row">
-             <input
-               class="text-input login-input"
-               data-input="login-username"
-               maxlength="16"
-               placeholder="输入用户名直接登录"
-               value="${escapeAttr(this.loginDraft)}"
-             />
-             <button class="btn btn-primary btn-sm login-submit" data-act="login" ${this.loginPending ? 'disabled' : ''}>
-               ${this.loginPending ? '登录中' : '登录'}
-             </button>
-           </div>
-           <div class="login-error ${this.loginError ? '' : 'hidden'}" data-role="login-error">${escapeHtml(this.loginError)}</div>
-           ${
-             st.recentUsers.length > 0
-               ? `<div class="recent-row">
-                    <span class="recent-label">最近登录:</span>
-                    ${st.recentUsers
-                      .map(
-                        (name) =>
-                          `<button class="recent-chip" data-act="quick-login" data-username="${escapeAttr(name)}">${escapeHtml(name)}</button>`,
-                      )
-                      .join('')}
-                  </div>`
-               : ''
-           }
-         </div>`;
-
-    const clubNavHtml = `
-      <div class="club-nav club-nav-4">
-        <button class="club-nav-btn" data-act="open-hub" data-hub="armory">
-          <span class="club-nav-title">球杆包</span>
-          <span class="club-meta">${cueMeta.shortLabel} · ${clothMeta.shortLabel}</span>
-        </button>
-        <button class="club-nav-btn" data-act="open-hub" data-hub="achievements">
-          <span class="club-nav-title">成就殿堂</span>
-          <span class="club-meta">${unlocks.unlockedAchievementCount}/${unlocks.totalAchievementCount}</span>
-        </button>
-        <button class="club-nav-btn" data-act="open-hub" data-hub="trophies">
-          <span class="club-nav-title">荣誉考级</span>
-          <span class="club-meta">奖杯 ${trophyCount}/${TROPHY_IDS.length}</span>
-        </button>
-        <button class="club-nav-btn" data-act="open-hub" data-hub="leaderboard">
-          <span class="club-nav-title">排行榜</span>
-          <span class="club-meta">${user ? `积分 ${user.stats.rating}` : '查看榜单'}</span>
-        </button>
-      </div>
-    `;
+    const accountCornerHtml = user
+      ? `<button class="ui-ghost menu-corner-btn" data-act="open-drawer" data-drawer="account">
+           <span class="corner-avatar">${escapeHtml(Array.from(user.username)[0]?.toUpperCase() ?? 'P')}</span>
+           <span class="corner-label">${escapeHtml(user.username)}</span>
+           <span class="corner-meta">${user.stats.rating} · 💰${user.economy.chips}</span>
+         </button>`
+      : '';
 
     const rejoinHtml = savedRoomCode
-      ? `<div class="rejoin-bar">
-           <span>检测到未结束的联机房间 <strong>${savedRoomCode}</strong></span>
-           <button class="btn btn-sm" data-act="rejoin">立即重连</button>
+      ? `<div class="rejoin-strip">
+           <span>未结束联机房间 <strong>${savedRoomCode}</strong></span>
+           <button class="ui-btn ui-btn--sm ui-btn--primary" data-act="rejoin">立即重连</button>
          </div>`
       : '';
 
-    const showPresets = this.menuTab === 'ai' || this.menuTab === 'practice' || this.menuTab === 'online';
-    const presetGridHtml = showPresets
-      ? `
-      <div class="field preset-field">
-        <label>玩法选择</label>
-        <div class="preset-grid">
-          ${MENU_PRESETS.map(
-            (p) =>
-              `<button class="preset-card ${this.isPresetActive(p) ? 'active' : ''}" data-preset="${p.id}">
-                <span class="preset-name">${p.title}</span>
-                <span class="preset-meta">${p.meta}</span>
-              </button>`,
-          ).join('')}
-        </div>
-      </div>
-    `
-      : '';
-
-    const playersRowHtml =
-      showPresets && spec.supportedPlayers.length > 1
-        ? `<div class="field players-field">
-             <label>对局人数</label>
-             <div class="pill-row">
-               ${spec.supportedPlayers
-                 .map(
-                   (n) =>
-                     `<button class="pill ${this.selectedPlayers === n ? 'active' : ''}" data-players="${n}">${
-                       n === 3 ? '3人追分' : '2人对战'
-                     }</button>`,
-                 )
-                 .join('')}
-             </div>
-           </div>`
-        : '';
-
-    const boLabel = isChase ? '局数 (总盘数)' : '赛制 (抢局)';
-    const boPills = BEST_OF.map(
+    const boButtons = BEST_OF.map(
       (n) =>
-        `<button class="pill ${this.selectedBestOf === n ? 'active' : ''}" data-bo="${n}">${
+        `<button class="ui-seg ${this.selectedBestOf === n ? 'is-active' : ''}" data-bo="${n}">${
           isChase ? `${n}局` : `BO${n}`
         }</button>`,
     ).join('');
 
     const aiStartLabel =
       this.selectedVariant === 'snooker'
-        ? '进入克鲁斯堡球厅 · 开始对局'
+        ? '开始斯诺克对局'
         : isThreePlayer
-          ? `进入球厅 · 开始三人${this.selectedVariant === 'chase9' ? '追分' : spec.nameZh}`
-          : `进入球厅 · 开始${spec.nameZh}`;
+          ? `开始三人${spec.nameZh}`
+          : `开始${spec.nameZh}`;
 
-    const onlineTabLabel = isThreePlayer ? '三人联机' : '联机对战';
     const createOnlineLabel = isThreePlayer
       ? '创建 3 人追分房间'
       : this.selectedVariant === 'snooker'
         ? '创建联机房间'
         : `创建${spec.nameZh}房间`;
 
-    const playerNameFieldHtml = user
-      ? `<div class="active-player-pill">
-           <span>当前出战账号</span>
-           <strong>${escapeHtml(user.username)}</strong>
-         </div>`
-      : `<div class="field">
-           <label>球手昵称</label>
-           <input class="text-input" data-input="name" maxlength="16" value="${escapeAttr(this.playerName)}" placeholder="输入你的名字" />
-         </div>`;
-
-    let bodyHtml = '';
+    let controlsHtml = '';
     if (this.menuTab === 'ai') {
-      bodyHtml = `
-        ${playerNameFieldHtml}
-        <div class="field">
-          <label>${isThreePlayer ? 'AI 对手水平 (2位电脑)' : 'AI 对手水平'}</label>
-          <div class="pill-row">
-            ${(['club', 'county', 'pro'] as const)
-              .map(
-                (d) =>
-                  `<button class="pill ${this.selectedDiff === d ? 'active' : ''}" data-diff="${d}">${
-                    d === 'club'
-                      ? '俱乐部'
-                      : d === 'county'
-                        ? '郡级职业'
-                        : this.selectedVariant === 'snooker'
-                          ? '克鲁斯堡大师'
-                          : '职业大师'
-                  }</button>`,
-              )
-              .join('')}
-          </div>
+      controlsHtml = `
+        <div class="ui-seg-group">
+          ${(['club', 'county', 'pro'] as const)
+            .map(
+              (d) =>
+                `<button class="ui-seg ${this.selectedDiff === d ? 'is-active' : ''}" data-diff="${d}">${
+                  d === 'club' ? '俱乐部' : d === 'county' ? '郡级职业' : this.selectedVariant === 'snooker' ? '克鲁斯堡大师' : '职业大师'
+                }</button>`,
+            )
+            .join('')}
         </div>
-        <div class="field">
-          <label>${boLabel}</label>
-          <div class="pill-row">${boPills}</div>
-        </div>
+        <div class="ui-seg-group">${boButtons}</div>
         ${this.renderTierAndSetupRows(this.selectedVariant, false)}
-        <button class="btn btn-primary" data-act="start-ai">${aiStartLabel}</button>
+        <button class="ui-btn ui-btn--primary ui-btn--block" data-act="start-ai">${aiStartLabel}</button>
       `;
     } else if (this.menuTab === 'practice') {
-      bodyHtml = `
-        <div class="practice-badge">自由练习 · 支持撤销 · 不计成就与排行</div>
-        <div class="field">
-          <label>练习球型预设</label>
-          <div class="pill-row">
-            ${drills
-              .map(
-                ([id, label]) =>
-                  `<button class="pill ${this.selectedDrill === id ? 'active' : ''}" data-drill="${id}">${label}</button>`,
-              )
-              .join('')}
-          </div>
+      controlsHtml = `
+        <div class="ui-seg-group">
+          ${drills
+            .map(
+              ([id, label]) =>
+                `<button class="ui-seg ${this.selectedDrill === id ? 'is-active' : ''}" data-drill="${id}">${label}</button>`,
+            )
+            .join('')}
         </div>
         ${this.renderTierAndSetupRows(this.selectedVariant, false)}
-        <p class="modal-desc" style="margin: 4px 0 10px;">${
-          touchUi
-            ? '自由练球支持随时撤销上一杆、重放击球轨迹与切换球型预设。'
-            : '自由练球支持随时撤销上一杆 (Z)、重放击球轨迹 (R) 与切换球型预设。'
-        }</p>
-        <button class="btn btn-primary" data-act="start-practice">开始${spec.nameZh}练习</button>
+        <button class="ui-btn ui-btn--primary ui-btn--block" data-act="start-practice">开始${spec.nameZh}练习</button>
       `;
     } else if (this.menuTab === 'online') {
-      bodyHtml = `
-        ${playerNameFieldHtml}
-        <div class="field">
-          <label>${isThreePlayer ? '创建 3 人房间 · 总盘数' : isChase ? '创建追分房间 · 总盘数' : '创建双人房间 · 赛制'}</label>
-          <div class="pill-row">${boPills}</div>
-        </div>
+      const primaryJoin = hasJoinCode && !this.preferWatch;
+      const primaryWatch = hasJoinCode && this.preferWatch;
+      controlsHtml = `
+        <div class="ui-seg-group">${boButtons}</div>
         ${this.renderTierAndSetupRows(this.selectedVariant, true)}
-        <button class="btn btn-primary" data-act="create-online">${createOnlineLabel}</button>
-        <div class="divider">或加入好友房间</div>
-        <div class="split-row">
+        <button class="ui-btn ${hasJoinCode ? '' : 'ui-btn--primary'} ui-btn--block" data-act="create-online">${createOnlineLabel}</button>
+        <div class="online-join-row">
           <input class="text-input code-input" data-input="code" maxlength="5" value="${escapeAttr(this.joinCode)}" placeholder="5位房间码" />
-          <button class="btn" data-act="join-online">加入房间</button>
+          <button class="ui-btn ${primaryJoin ? 'ui-btn--primary' : ''}" data-act="join-online">加入房间</button>
+          <button class="ui-btn ${primaryWatch ? 'ui-btn--primary' : ''}" data-act="spectate-online">${ICONS.spectate}<span>观战</span></button>
         </div>
       `;
     } else if (this.menuTab === 'tour') {
@@ -1183,7 +1588,7 @@ export class Hud {
                 <span>总奖金 <strong>${totalPrize}</strong></span>
                 ${ev.minOrderOfMerit > 0 ? `<span class="${lockedByMerit ? 'req-miss' : ''}">门槛 ${ev.minOrderOfMerit} 积分</span>` : '<span>无门槛</span>'}
               </div>
-              <button class="mini-btn ${lockedByMerit ? 'locked-btn' : 'btn-primary'}" data-start-tour="${ev.id}">
+              <button class="ui-btn ui-btn--sm ${lockedByMerit ? 'is-locked' : 'ui-btn--primary'}" data-start-tour="${ev.id}">
                 ${lockedByMerit ? '未达积分' : '报名参赛'}
               </button>
             </div>
@@ -1191,12 +1596,12 @@ export class Hud {
         `;
       }).join('');
 
-      bodyHtml = `
+      controlsHtml = `
         <div class="tour-bankroll">
-          <span>筹码 <strong>${user ? chips : '游客'}</strong></span>
+          <span>筹码 <strong>${chips}</strong></span>
           <span>奖金积分 <strong>${merit}</strong></span>
           <span>奖杯 <strong>${trophyCount}/${TROPHY_IDS.length}</strong></span>
-          ${showStipend ? '<button class="mini-btn btn-primary" data-act="claim-stipend">领免费补贴</button>' : ''}
+          ${showStipend ? '<button class="ui-btn ui-btn--sm ui-btn--primary" data-act="claim-stipend">领免费补贴</button>' : ''}
         </div>
         <div class="field compact-field">
           <label>巡回赛器材配置</label>
@@ -1241,12 +1646,12 @@ export class Hud {
               <span class="grade-badge ${gBadge.cls}">${rec ? `${gBadge.label} ${rec.bestScore}` : '未考'}</span>
             </div>
             <div class="exam-card-meta">${getVariant(ex.variant).nameZh} · ${tier.shortLabel}</div>
-            <button class="mini-btn btn-primary" data-start-exam="${ex.id}">参加考级</button>
+            <button class="ui-btn ui-btn--sm ui-btn--primary" data-start-exam="${ex.id}">参加考级</button>
           </div>
         `;
       }).join('');
 
-      bodyHtml = `
+      controlsHtml = `
         <div class="challenge-stack">
           <div class="challenge-card daily-card">
             <div class="challenge-head">
@@ -1257,7 +1662,7 @@ export class Hud {
               ${dailyBadge}
             </div>
             <div class="challenge-meta">${dailyVariantZh} · ${dailyTier.shortLabel} · 标准杆 ${todaySpec.parShots} 杆 · 奖励 ${todaySpec.rewardChips} 筹码</div>
-            <button class="btn btn-primary btn-sm" data-act="start-daily">开始今日挑战</button>
+            <button class="ui-btn ui-btn--sm ui-btn--primary ui-btn--block" data-act="start-daily">开始今日挑战</button>
           </div>
 
           <div class="challenge-card ghost-card">
@@ -1273,7 +1678,7 @@ export class Hud {
               <div class="pill-row compact-pills">${ghostRacePills}</div>
               <div class="pill-row compact-pills">${ghostTierPills}</div>
             </div>
-            <button class="btn btn-primary btn-sm" data-act="start-ghost">迎战${ghostDef.shortLabel}</button>
+            <button class="ui-btn ui-btn--sm ui-btn--primary ui-btn--block" data-act="start-ghost">迎战${ghostDef.shortLabel}</button>
           </div>
 
           <div class="challenge-card exam-panel">
@@ -1290,39 +1695,63 @@ export class Hud {
       `;
     }
 
+    const showVariantSelector = this.menuTab === 'ai' || this.menuTab === 'practice' || this.menuTab === 'online';
+    const isWideMenu = this.menuTab === 'tour' || this.menuTab === 'challenge';
+
     this.menuEl.innerHTML = `
-      <div class="menu-panel">
-        <div class="brand-eyebrow">${brand.eyebrow}</div>
-        <h1 class="brand-title">${brand.title}</h1>
-        <p class="brand-sub">${brand.sub}</p>
-        ${accountCardHtml}
-        ${clubNavHtml}
+      <div class="menu-topbar">
+        <div class="menu-brand">
+          <div class="brand-eyebrow">${brand.eyebrow}</div>
+          <h1 class="brand-title">${brand.title}</h1>
+        </div>
+        <div class="menu-corners">
+          ${accountCornerHtml}
+          <button class="ui-ghost menu-corner-btn" data-act="open-hub" data-hub="armory">
+            ${ICONS.trophy}
+            <span class="corner-label">馆藏</span>
+            <span class="corner-meta">${unlocks.unlockedAchievementCount}/${unlocks.totalAchievementCount}</span>
+          </button>
+          <button class="ui-ghost menu-corner-btn" data-act="open-hub" data-hub="trophies">
+            <span class="corner-label">荣誉</span>
+            <span class="corner-meta">${trophyCount}/${TROPHY_IDS.length}</span>
+          </button>
+          <button class="ui-ghost menu-corner-btn" data-act="open-drawer" data-drawer="settings">
+            ${ICONS.sliders}
+            <span class="corner-label">${QUALITY_LABEL_ZH[quality]}</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="menu-launch ${isWideMenu ? 'is-wide' : ''}">
         ${rejoinHtml}
-        <div class="mode-tabs mode-tabs-5">
-          <button class="mode-tab ${this.menuTab === 'ai' ? 'active' : ''}" data-tab="ai">对战 AI</button>
-          <button class="mode-tab ${this.menuTab === 'practice' ? 'active' : ''}" data-tab="practice">单人练习</button>
-          <button class="mode-tab ${this.menuTab === 'online' ? 'active' : ''}" data-tab="online">${onlineTabLabel}</button>
-          <button class="mode-tab ${this.menuTab === 'tour' ? 'active' : ''}" data-tab="tour">巡回赛</button>
-          <button class="mode-tab ${this.menuTab === 'challenge' ? 'active' : ''}" data-tab="challenge">考级挑战</button>
+        ${
+          showVariantSelector
+            ? `<div class="ui-seg-group menu-family-group">
+                 <button class="ui-seg ${this.selectedVariant === 'snooker' ? 'is-active' : ''}" data-preset="snooker">斯诺克</button>
+                 <button class="ui-seg ${this.selectedVariant === 'chinese8' ? 'is-active' : ''}" data-preset="chinese8">中式八球</button>
+                 <button class="ui-seg ${isChase ? 'is-active' : ''}" data-family="chase">追分</button>
+               </div>
+               <div class="chase-subrow ${isChase ? '' : 'hidden'}" data-role="chase-options">
+                 <div class="ui-seg-group">
+                   <button class="ui-seg ${this.selectedVariant === 'chase9' ? 'is-active' : ''}" data-preset="chase9">9球</button>
+                   <button class="ui-seg ${this.selectedVariant === 'chase6' ? 'is-active' : ''}" data-preset="chase6">6球</button>
+                   <button class="ui-seg ${this.selectedVariant === 'chase4' ? 'is-active' : ''}" data-preset="chase4">4球</button>
+                 </div>
+                 <div class="ui-seg-group">
+                   <button class="ui-seg ${this.selectedPlayers === 2 ? 'is-active' : ''}" data-players="2">2人</button>
+                   <button class="ui-seg ${this.selectedPlayers === 3 ? 'is-active' : ''}" data-players="3">3人</button>
+                 </div>
+               </div>`
+            : ''
+        }
+        <div class="ui-seg-group">
+          <button class="ui-seg ${this.menuTab === 'ai' ? 'is-active' : ''}" data-tab="ai">对战 AI</button>
+          <button class="ui-seg ${this.menuTab === 'practice' ? 'is-active' : ''}" data-tab="practice">练习</button>
+          <button class="ui-seg ${this.menuTab === 'online' ? 'is-active' : ''}" data-tab="online">${isThreePlayer ? '三人联机' : '联机'}</button>
+          <button class="ui-seg ${this.menuTab === 'tour' ? 'is-active' : ''}" data-tab="tour">巡回赛</button>
+          <button class="ui-seg ${this.menuTab === 'challenge' ? 'is-active' : ''}" data-tab="challenge">考级挑战</button>
         </div>
-        ${presetGridHtml}
-        ${playersRowHtml}
-        ${bodyHtml}
-        <div class="menu-quality">
-          <span>画面画质</span>
-          <div class="pill-row">
-            ${(['low', 'medium', 'high', 'ultra'] as QualityName[])
-              .map(
-                (q) =>
-                  `<button class="mini-btn ${quality === q ? 'btn-primary' : ''}" data-q="${q}">${QUALITY_LABEL_ZH[q]}</button>`,
-              )
-              .join('')}
-          </div>
-        </div>
-        <div class="menu-footer">
-          <span>${touchUi ? '贴杆真实瞄准 · 双指缩放侧看 · 下拉出杆' : '贴杆真实瞄准 · Shift 精调 · Tab 俯视'}</span>
-          <span>${brand.footer}</span>
-        </div>
+        <div class="menu-controls">${controlsHtml}</div>
       </div>
     `;
   }
@@ -1332,6 +1761,7 @@ export class Hud {
     const tier = getTableTier(st.tableTier);
     const matchTag = spec.carryScores ? `共 ${st.bestOf} 局` : `BEST OF ${st.bestOf}`;
     const setupTag = st.setupMode === 'open' ? '开放球包' : '统一器材';
+    const isSpectator = st.role === 'spectator';
     const seatRows: string[] = [];
     for (let i = 0; i < st.playerCount; i++) {
       const p = st.players[i];
@@ -1349,55 +1779,43 @@ export class Hud {
       ? `<div class="handicap-banner">${escapeHtml(st.handicapPlan.description)}</div>`
       : '';
 
+    const spectatorStripHtml =
+      st.spectators.length > 0
+        ? `<div class="spectator-strip">
+             <span class="spectator-strip-label">${ICONS.spectate}<span>观战席 (${st.spectators.length})</span></span>
+             <span class="spectator-strip-names">${st.spectators.map((s) => escapeHtml(s.name)).join(' · ')}</span>
+           </div>`
+        : '';
+
+    const eyebrowBase = `${spec.nameZh} · ${st.playerCount}人 · ${matchTag} · ${tier.shortLabel} (TDF ${st.tableTdf.toFixed(2)}) · ${setupTag}`;
+    const eyebrow = isSpectator ? `观战席 · ${eyebrowBase}` : eyebrowBase;
+
+    const desc = isSpectator
+      ? `你正在观战席等候，${st.playerCount}位球手全部入座后将自动进入球台观战。`
+      : `将房间码或邀请链接发送给好友，${st.playerCount}位球手全部入座后立即开局。`;
+
+    const actionsHtml = isSpectator
+      ? `
+          <button class="ui-btn ui-btn--primary ui-btn--block" data-act="copy-watch">复制观战链接</button>
+          <button class="ui-btn ui-btn--block" data-act="leave-menu">退出观战</button>
+        `
+      : `
+          <button class="ui-btn ui-btn--primary ui-btn--block" data-act="copy-invite">复制邀请链接</button>
+          <button class="ui-btn ui-btn--block" data-act="copy-watch">复制观战链接</button>
+          <button class="ui-btn ui-btn--block" data-act="leave-menu">返回主菜单</button>
+        `;
+
     this.setHtml(this.lobbyEl, `
       <div class="lobby-card">
-        <div class="brand-eyebrow">${spec.nameZh} · ${st.playerCount}人 · ${matchTag} · ${tier.shortLabel} (TDF ${st.tableTdf.toFixed(2)}) · ${setupTag}</div>
+        <div class="brand-eyebrow">${eyebrow}</div>
         <div class="room-code">${st.roomCode || '-----'}</div>
-        <p class="modal-desc">将房间码或邀请链接发送给好友，${st.playerCount}位球手全部入座后立即开局。</p>
+        <p class="modal-desc">${desc}</p>
         ${handicapLine}
         <div class="seat-list">${seatRows.join('')}</div>
-        <div class="modal-actions">
-          <button class="btn btn-primary" data-act="copy-invite">复制邀请链接</button>
-          <button class="btn" data-act="leave-menu">返回主菜单</button>
-        </div>
+        ${spectatorStripHtml}
+        <div class="modal-actions">${actionsHtml}</div>
       </div>
     `);
-  }
-
-  private renderModeContextTags(st: HudState): string {
-    if (st.mode === 'exam' && st.activeExam) {
-      const ex = st.activeExam;
-      return `<span class="mode-ctx-pill exam">考级 第 ${ex.stepIndex + 1}/${ex.totalSteps} 关 · 得分 <strong>${ex.score}</strong></span><span class="mode-goal-text">${escapeHtml(ex.step.goalText)}</span>`;
-    }
-    if (st.mode === 'ghost' && st.activeGhost) {
-      const g = st.activeGhost.ghost;
-      return `<span class="mode-ctx-pill ghost">打幽灵 · 你 <strong>${g.playerRacks}</strong> : <strong>${g.ghostRacks}</strong> 幽灵 (抢${g.raceTo}) · 连清 ${g.currentStreak}</span>`;
-    }
-    if (st.mode === 'daily' && st.activeDaily) {
-      const d = st.activeDaily;
-      return `<span class="mode-ctx-pill daily">每日残局 · 第 <strong>${d.shotsTaken}</strong> 杆 / Par ${d.spec.parShots}</span>`;
-    }
-    if (st.mode === 'tour' && st.activeTour) {
-      const ev = getTourEvent(st.activeTour.run.eventId);
-      const roundLabel =
-        st.activeTour.run.round === 0
-          ? '1/4 决赛'
-          : st.activeTour.run.round === 1
-            ? '半决赛'
-            : '冠军决赛';
-      return `<span class="mode-ctx-pill tour">${escapeHtml(ev.title)} · ${roundLabel}</span>`;
-    }
-    if (st.mode === 'online') {
-      const setupLabel = st.setupMode === 'open' ? 'Open' : 'Fixed';
-      const hc = st.handicapPlan?.enabled
-        ? ` · <em title="${escapeAttr(st.handicapPlan.description)}">让分生效</em>`
-        : '';
-      return `<span class="mode-ctx-pill meta">${setupLabel} · TDF ${st.tableTdf.toFixed(2)}${hc}</span>`;
-    }
-    if (st.mode === 'ai' && (st.tableTier !== 'club' || st.setupMode !== 'fixed')) {
-      return `<span class="mode-ctx-pill meta">${st.setupMode === 'open' ? '开放球包' : '统一器材'} · TDF ${st.tableTdf.toFixed(2)}</span>`;
-    }
-    return '';
   }
 
   private renderTableHud(st: HudState): void {
@@ -1405,428 +1823,580 @@ export class Hud {
     if (!g) return;
     const spec = getVariant(g.variant);
     const touchUi = st.viewport.touchCapable || st.viewport.compactHud;
-    const netTag =
-      st.mode === 'online'
-        ? `<span><i class="dot ${st.connection === 'connected' ? 'online' : ''}"></i>${st.rttMs}ms</span>`
-        : '';
-    const modeCtxHtml = this.renderModeContextTags(st);
+    const n = this.nodes;
 
-    const scorebugEl = this.q('[data-role="scorebug"]');
-    scorebugEl.classList.toggle('chinese8', spec.family === 'eightBall' && st.mode !== 'exam' && st.mode !== 'daily');
-    scorebugEl.classList.toggle('chase', spec.family === 'chase' && st.mode !== 'ghost' && st.mode !== 'exam' && st.mode !== 'daily');
-    scorebugEl.classList.toggle('players-3', spec.family === 'chase' && g.playerCount === 3 && st.mode !== 'exam' && st.mode !== 'daily');
-
-    if (st.mode === 'exam' && st.activeExam) {
-      const ex = st.activeExam;
-      const def = getExamDef(ex.examId);
-      const p0 = st.players[0]?.name || '考生';
-      scorebugEl.classList.remove('chinese8', 'chase', 'players-3');
-      this.setHtml(scorebugEl, `
-        <div class="sb-player active">
-          <span class="turn-pip"></span><span class="sb-name">${escapeHtml(p0)}</span>
-        </div>
-        <div class="sb-points">${ex.score}</div>
-        <div class="sb-center">考级 · ${ex.stepIndex + 1}/${ex.totalSteps}</div>
-        <div class="sb-points">100</div>
-        <div class="sb-player right">
-          <span class="sb-name">${escapeHtml(def.shortLabel)}</span><span class="turn-pip"></span>
-        </div>
-      `);
-      if (spec.family === 'snooker') {
-        const rem = pointsRemaining(g);
-        const targetInfo = describeTarget(g, st.nominated);
-        this.setHtml(this.q('[data-role="substrip"]'), `
-          ${modeCtxHtml}
-          <span>单杆 <strong>${g.breakPts}</strong></span>
-          <span>台面剩余 <strong>${rem}</strong></span>
-          <span>目标 <i class="ball-dot" style="background:${targetInfo.color}"></i><strong>${targetInfo.label}</strong></span>
-        `);
-      } else {
-        const targets = ballsOn(g);
-        const lowest = targets[0] ?? -1;
-        const ballIcons = targets.slice(0, 9).map((b) => renderMiniBall(spec, b, b === lowest ? 'target' : '')).join('');
-        this.setHtml(this.q('[data-role="substrip"]'), `
-          ${modeCtxHtml}
-          ${ballIcons ? `<span class="ball-strip">${ballIcons}</span>` : ''}
-        `);
-      }
-    } else if (st.mode === 'daily' && st.activeDaily) {
-      const d = st.activeDaily;
-      const p0 = st.players[0]?.name || '挑战者';
-      scorebugEl.classList.remove('chinese8', 'chase', 'players-3');
-      this.setHtml(scorebugEl, `
-        <div class="sb-player active">
-          <span class="turn-pip"></span><span class="sb-name">${escapeHtml(p0)}</span>
-        </div>
-        <div class="sb-points">${d.shotsTaken}</div>
-        <div class="sb-center">每日残局 · PAR ${d.spec.parShots}</div>
-        <div class="sb-points">${d.spec.parShots}</div>
-        <div class="sb-player right">
-          <span class="sb-name">标准杆</span><span class="turn-pip"></span>
-        </div>
-      `);
-      if (spec.family === 'snooker') {
-        const rem = pointsRemaining(g);
-        const targetInfo = describeTarget(g, st.nominated);
-        this.setHtml(this.q('[data-role="substrip"]'), `
-          ${modeCtxHtml}
-          <span>台面剩余 <strong>${rem}</strong></span>
-          <span>目标 <i class="ball-dot" style="background:${targetInfo.color}"></i><strong>${targetInfo.label}</strong></span>
-        `);
-      } else {
-        const targets = ballsOn(g);
-        const lowest = targets[0] ?? -1;
-        const ballIcons = targets.slice(0, 9).map((b) => renderMiniBall(spec, b, b === lowest ? 'target' : '')).join('');
-        this.setHtml(this.q('[data-role="substrip"]'), `
-          ${modeCtxHtml}
-          ${ballIcons ? `<span class="ball-strip">${ballIcons}</span>` : ''}
-        `);
-      }
-    } else if (st.mode === 'ghost' && st.activeGhost) {
-      const gh = st.activeGhost.ghost;
-      const p0 = st.players[0]?.name || '挑战者';
-      scorebugEl.classList.remove('chinese8', 'chase', 'players-3');
-      this.setHtml(scorebugEl, `
-        <div class="sb-player active">
-          <span class="turn-pip"></span><span class="sb-name">${escapeHtml(p0)}</span>
-        </div>
-        <div class="sb-points">${gh.playerRacks}</div>
-        <div class="sb-center">GHOST · 抢${gh.raceTo}</div>
-        <div class="sb-points">${gh.ghostRacks}</div>
-        <div class="sb-player right">
-          <span class="sb-name">幽灵 (Ghost)</span><span class="turn-pip"></span>
-        </div>
-      `);
-      const targets = ballsOn(g);
-      const lowest = targets[0] ?? -1;
-      const ballIcons = targets.slice(0, 9).map((b) => renderMiniBall(spec, b, b === lowest ? 'target' : '')).join('');
-      this.setHtml(this.q('[data-role="substrip"]'), `
-        ${modeCtxHtml}
-        ${ballIcons ? `<span class="ball-strip">${ballIcons}</span>` : ''}
-      `);
-    } else if (spec.family === 'snooker') {
-      const p0 = st.players[0]?.name || 'Player 1';
-      const p1 = st.players[1]?.name || 'Player 2';
-      const rem = pointsRemaining(g);
-      const diff = Math.abs(g.scores[0] - g.scores[1]);
-      const needSnookers = g.phase !== 'over' && diff > rem && st.mode !== 'exam' && st.mode !== 'daily';
-
-      this.setHtml(scorebugEl, `
-        <div class="sb-player ${g.turn === 0 ? 'active' : ''}">
-          <span class="turn-pip"></span><span class="sb-name">${escapeHtml(p0)}</span>
-        </div>
-        <div class="sb-points">${g.scores[0]}</div>
-        <div class="sb-center">(${g.frames[0]}) · BO${st.bestOf} · (${g.frames[1]})</div>
-        <div class="sb-points">${g.scores[1]}</div>
-        <div class="sb-player right ${g.turn === 1 ? 'active' : ''}">
-          <span class="sb-name">${escapeHtml(p1)}</span><span class="turn-pip"></span>
-        </div>
-      `);
-
-      const targetInfo = describeTarget(g, st.nominated);
-      this.setHtml(this.q('[data-role="substrip"]'), `
-        ${modeCtxHtml}
-        <span>单杆 <strong>${g.breakPts}</strong></span>
-        <span>台面剩余 <strong>${rem}</strong></span>
-        <span>目标 <i class="ball-dot" style="background:${targetInfo.color}"></i><strong>${targetInfo.label}</strong></span>
-        ${needSnookers ? `<span class="snooker-tag">需做斯诺克 (${diff - rem})</span>` : ''}
-        ${netTag}
-      `);
-    } else if (spec.family === 'eightBall') {
-      const p0 = st.players[0]?.name || 'Player 1';
-      const p1 = st.players[1]?.name || 'Player 2';
-      const s0 = g.suits[0] ?? 'open';
-      const s1 = g.suits[1] ?? 'open';
-
-      this.setHtml(scorebugEl, `
-        <div class="sb-player ${g.turn === 0 ? 'active' : ''}">
-          <span class="turn-pip"></span>
-          <span class="sb-name">${escapeHtml(p0)}</span>
-          ${renderSuitBadge(s0)}
-        </div>
-        <div class="sb-points">${g.scores[0]}</div>
-        <div class="sb-center">(${g.frames[0]}) · BO${st.bestOf} · (${g.frames[1]})</div>
-        <div class="sb-points">${g.scores[1]}</div>
-        <div class="sb-player right ${g.turn === 1 ? 'active' : ''}">
-          ${renderSuitBadge(s1)}
-          <span class="sb-name">${escapeHtml(p1)}</span>
-          <span class="turn-pip"></span>
-        </div>
-      `);
-
-      const activeSuit = g.suits[g.turn] ?? 'open';
-      let targetHtml = '';
-      let stripHtml = '';
-      if (g.phase === 'over') {
-        targetHtml = '<span>目标 <strong>本局结束</strong></span>';
-      } else if (activeSuit === 'open') {
-        targetHtml = '<span>目标 <strong>自由球 (全色/花色)</strong></span>';
-        const rem = pointsRemaining(g);
-        stripHtml = `<span>台面剩余 <strong>${rem}</strong> 球</span>`;
-      } else {
-        const rangeStart = activeSuit === 'solids' ? 1 : 9;
-        const rangeEnd = activeSuit === 'solids' ? 7 : 15;
-        const left: number[] = [];
-        for (let b = rangeStart; b <= rangeEnd; b++) {
-          if (g.on[b]) left.push(b);
-        }
-        if (left.length === 0) {
-          targetHtml = `<span>目标 ${renderMiniBall(spec, 8, 'target')}<strong>8号黑球</strong></span>`;
-        } else {
-          targetHtml = `<span>目标 <strong>${activeSuit === 'solids' ? '全色 1-7' : '花色 9-15'}</strong></span>`;
-          stripHtml = `<span class="ball-strip">${left.map((b) => renderMiniBall(spec, b)).join('')}</span>`;
-        }
-      }
-
-      this.setHtml(this.q('[data-role="substrip"]'), `
-        ${modeCtxHtml}
-        ${targetHtml}
-        ${stripHtml}
-        ${netTag}
-      `);
-    } else {
-      const cfg = spec.chase!;
-      const cards: string[] = [];
-      for (let i = 0; i < g.playerCount; i++) {
-        const name = st.players[i]?.name || `Player ${i + 1}`;
-        const score = g.scores[i] ?? 0;
-        const delta = g.lastDeltas[i] ?? 0;
-        const scoreCls = score > 0 ? 'pos' : score < 0 ? 'neg' : '';
-        const deltaHtml =
-          delta !== 0
-            ? `<span class="chase-delta ${delta > 0 ? 'pos' : 'neg'}">${formatSigned(delta)}</span>`
-            : '';
-        cards.push(`
-          <div class="chase-card ${g.turn === i && g.phase !== 'over' ? 'active' : ''}">
-            <div class="chase-top">
-              <span class="turn-pip"></span>
-              <span class="chase-name">${escapeHtml(name)}</span>
-              <span class="chase-wins">胜${g.frames[i] ?? 0}</span>
-            </div>
-            <div class="chase-bot">
-              <span class="chase-score ${scoreCls}">${formatSigned(score)}</span>
-              ${deltaHtml}
-            </div>
-          </div>
-        `);
-      }
-
-      const chaseHeader = g.playerCount === 3 ? `三人追分 · ${spec.nameZh}` : `追分 · ${spec.nameZh}`;
-      this.setHtml(scorebugEl, `
-        <div class="chase-head">
-          <span>${chaseHeader}</span>
-          <span>第 ${g.frameNo}/${st.bestOf} 局</span>
-        </div>
-        <div class="chase-players">${cards.join('')}</div>
-      `);
-
-      const lowest = ballsOn(g)[0] ?? -1;
-      const ballIcons: string[] = [];
-      for (let b = 1; b <= cfg.objectCount; b++) {
-        const cls: string[] = [];
-        if (!g.on[b]) cls.push('potted');
-        if (b === lowest) cls.push('target');
-        if (b === cfg.moneyBall) cls.push('money');
-        ballIcons.push(renderMiniBall(spec, b, cls.join(' ')));
-      }
-      const consec = g.consecFouls[g.turn] ?? 0;
-      const foulTag = consec > 0 ? `<span class="foul-warn">连犯 ${consec}/3</span>` : '';
-      const hideChasePayout = st.mode === 'exam' || st.mode === 'ghost' || st.mode === 'daily';
-      this.setHtml(this.q('[data-role="substrip"]'), `
-        ${modeCtxHtml}
-        <span>目标 <strong>${lowest > 0 ? `${lowest}号球` : '本盘结束'}</strong></span>
-        <span class="ball-strip">${ballIcons.join('')}</span>
-        ${hideChasePayout ? '' : `<span class="payout-tag">普胜${cfg.winPts} · 小金${cfg.smallGoldPts} · 大金${cfg.bigGoldPts} · 犯规${cfg.foulPts}</span>`}
-        ${foulTag}
-        ${netTag}
-      `);
-    }
+    this.hudEl.dataset.declutter = st.drawing ? 'drawing' : st.sightFocus ? 'focus' : 'none';
 
     const isChallengeMode = st.mode === 'exam' || st.mode === 'ghost' || st.mode === 'daily';
-    const extraBtns = [
-      st.canReplay ? `<button class="chip" data-act="replay">${touchUi ? '回放' : '回放 [R]'}</button>` : '',
-      st.mode === 'practice'
-        ? `<button class="chip" data-act="undo" ${st.canUndo ? '' : 'disabled'}>${touchUi ? '撤销' : '撤销 [Z]'}</button>`
-        : '',
-      st.mode === 'practice' ? `<button class="chip" data-act="rerack">重摆</button>` : '',
-      isChallengeMode ? `<button class="chip" data-act="retry-challenge">重开挑战</button>` : '',
-    ].filter(Boolean);
-    this.setHtml(this.q('[data-role="toolbar"]'), `
-      <div class="hud-row">
-        <button class="chip ${st.cameraMode === 'walk' ? 'active' : ''}" data-stance="walk">${touchUi ? '环视' : '环视 [1]'}</button>
-        <button class="chip ${st.cameraMode === 'down' ? 'active' : ''}" data-stance="down">${touchUi ? '瞄准' : '瞄准 [2]'}</button>
-        <button class="chip ${st.cameraMode === 'overhead' ? 'active' : ''}" data-stance="overhead">${touchUi ? '俯视' : '俯视 [Tab]'}</button>
-      </div>
-      ${extraBtns.length > 0 ? `<div class="hud-row">${extraBtns.join('')}</div>` : ''}
-    `);
+    const isChase = spec.family === 'chase' && !isChallengeMode;
+    n.sbDuel.classList.toggle('hidden', isChase);
+    n.sbChase.classList.toggle('hidden', !isChase);
 
-    const bridgeMeta = getHandAccessory(st.settings.bridgeAccessory);
-    const cueMeta = getCueStyle(st.settings.cueStyle);
-    const postureMeta = getBridgePostureMeta(st.bridgePosture);
-    const restModeHint =
-      st.restPreference === 'auto' ? '' : st.restPreference === 'rest' ? ' · 锁架杆' : ' · 锁徒手';
-    const postureChip =
-      st.phase.kind === 'aim'
-        ? `<button class="chip ${st.usingRest ? 'active' : ''}" data-act="cycle-rest" title="切换自动/架杆器/徒手 [G]">${postureMeta.label}${restModeHint}${touchUi ? '' : ' [G]'}</button>`
-        : '';
-    this.setHtml(this.q('[data-role="topright"]'), `
-      <div class="hud-row">
-        ${postureChip}
-        <button class="chip" data-act="pause">${touchUi ? '设置' : '设置 [Esc]'}</button>
-      </div>
-      <div class="hud-row hide-narrow">
-        <button class="chip" data-act="cycle-bridge" title="切换已解锁手架装饰 [H]">手架: ${bridgeMeta.shortLabel}${touchUi ? '' : ' [H]'}</button>
-        <button class="chip" data-act="cycle-cue" title="切换已解锁球杆外观 [B]">球杆: ${cueMeta.shortLabel}${touchUi ? '' : ' [B]'}</button>
-      </div>
-    `);
+    const onlineMode = st.mode === 'online';
+    const isSpectator = st.role === 'spectator';
+    const isConnected = st.connection === 'connected';
+    const rttLabel = `${st.rttMs}ms`;
+    const showSpecPill = onlineMode && (st.spectators.length > 0 || isSpectator);
+    const specTooltip =
+      st.spectators.length > 0
+        ? `观战 (${st.spectators.length}): ${st.spectators.map((s) => s.name).join('、')}`
+        : '观战中';
 
-    const powerWrap = this.q('[data-role="power"]');
+    let bannerText = '';
+    let bannerTone: 'gold' | 'warn' | 'foul' = 'gold';
+
+    if (!isChase) {
+      n.sbDuelSpec.classList.toggle('hidden', !showSpecPill);
+      if (showSpecPill) {
+        n.sbDuelSpec.classList.toggle('is-spectating', isSpectator);
+        n.sbDuelSpecCount.textContent = String(st.spectators.length);
+        n.sbDuelSpec.title = specTooltip;
+      }
+
+      n.sbDuelNet.classList.toggle('hidden', !onlineMode);
+      if (onlineMode) {
+        n.sbDuelNetDot.classList.toggle('online', isConnected);
+        n.sbDuelNetMs.textContent = rttLabel;
+      }
+
+      if (st.mode === 'exam' && st.activeExam) {
+        const ex = st.activeExam;
+        const def = getExamDef(ex.examId);
+        n.sbP0.classList.toggle('is-active', !ex.finished);
+        n.sbP1.classList.remove('is-active');
+        n.sbP0Name.textContent = st.players[0]?.name || '考生';
+        n.sbP1Name.textContent = def.shortLabel;
+        n.sbS0.textContent = String(ex.score);
+        n.sbS1.textContent = '100';
+        n.sbF0.textContent = '';
+        n.sbCenterSep.classList.add('hidden');
+        n.sbBo.textContent = `考级 ${ex.stepIndex + 1}/${ex.totalSteps}`;
+        n.sbF1.textContent = '';
+        updateSuitBadge(n.sbP0Suit, null);
+        updateSuitBadge(n.sbP1Suit, null);
+        bannerText = ex.step.goalText;
+        bannerTone = 'gold';
+
+        if (spec.family === 'snooker') {
+          const targetInfo = describeTarget(g, st.nominated);
+          n.sbTargetDot.classList.remove('hidden');
+          n.sbTargetDot.style.background = targetInfo.color;
+          n.sbTargetBall.classList.add('hidden');
+          n.sbTargetLabel.textContent = targetInfo.label;
+          n.sbBreakWrap.classList.toggle('hidden', g.breakPts <= 0);
+          if (g.breakPts > 0) n.sbBreak.textContent = String(g.breakPts);
+          n.sbRemWrap.classList.remove('hidden');
+          n.sbRemPrefix.textContent = '余';
+          n.sbRem.textContent = String(pointsRemaining(g));
+          n.sbC8Strip.classList.add('hidden');
+        } else {
+          const targets = ballsOn(g);
+          const lowest = targets[0] ?? -1;
+          n.sbTargetDot.classList.add('hidden');
+          n.sbBreakWrap.classList.add('hidden');
+          n.sbRemWrap.classList.add('hidden');
+          if (lowest > 0) {
+            updateMiniBall({ el: n.sbTargetBall, num: n.sbTargetBallNum }, spec, lowest, { target: true });
+            n.sbTargetLabel.textContent = `${lowest}号`;
+          } else {
+            n.sbTargetBall.classList.add('hidden');
+            n.sbTargetLabel.textContent = '完成';
+          }
+          n.sbC8Strip.classList.toggle('hidden', targets.length <= 1);
+          for (let i = 0; i < 7; i++) {
+            const slot = n.sbC8Balls[i];
+            if (i < targets.length) {
+              updateMiniBall(slot, spec, targets[i], { target: targets[i] === lowest });
+            } else {
+              slot.el.classList.add('hidden');
+            }
+          }
+        }
+      } else if (st.mode === 'daily' && st.activeDaily) {
+        const d = st.activeDaily;
+        n.sbP0.classList.toggle('is-active', !d.finished);
+        n.sbP1.classList.remove('is-active');
+        n.sbP0Name.textContent = st.players[0]?.name || '挑战者';
+        n.sbP1Name.textContent = '标准杆';
+        n.sbS0.textContent = String(d.shotsTaken);
+        n.sbS1.textContent = String(d.spec.parShots);
+        n.sbF0.textContent = '';
+        n.sbCenterSep.classList.add('hidden');
+        n.sbBo.textContent = `每日残局 · PAR ${d.spec.parShots}`;
+        n.sbF1.textContent = '';
+        updateSuitBadge(n.sbP0Suit, null);
+        updateSuitBadge(n.sbP1Suit, null);
+        bannerText = `每日残局 · 第 ${d.shotsTaken} 杆 / Par ${d.spec.parShots}`;
+        bannerTone = 'gold';
+
+        if (spec.family === 'snooker') {
+          const targetInfo = describeTarget(g, st.nominated);
+          n.sbTargetDot.classList.remove('hidden');
+          n.sbTargetDot.style.background = targetInfo.color;
+          n.sbTargetBall.classList.add('hidden');
+          n.sbTargetLabel.textContent = targetInfo.label;
+          n.sbBreakWrap.classList.add('hidden');
+          n.sbRemWrap.classList.remove('hidden');
+          n.sbRemPrefix.textContent = '余';
+          n.sbRem.textContent = String(pointsRemaining(g));
+          n.sbC8Strip.classList.add('hidden');
+        } else {
+          const targets = ballsOn(g);
+          const lowest = targets[0] ?? -1;
+          n.sbTargetDot.classList.add('hidden');
+          n.sbBreakWrap.classList.add('hidden');
+          n.sbRemWrap.classList.add('hidden');
+          if (lowest > 0) {
+            updateMiniBall({ el: n.sbTargetBall, num: n.sbTargetBallNum }, spec, lowest, { target: true });
+            n.sbTargetLabel.textContent = `${lowest}号`;
+          } else {
+            n.sbTargetBall.classList.add('hidden');
+            n.sbTargetLabel.textContent = '清台';
+          }
+          n.sbC8Strip.classList.toggle('hidden', targets.length <= 1);
+          for (let i = 0; i < 7; i++) {
+            const slot = n.sbC8Balls[i];
+            if (i < targets.length) {
+              updateMiniBall(slot, spec, targets[i], { target: targets[i] === lowest });
+            } else {
+              slot.el.classList.add('hidden');
+            }
+          }
+        }
+      } else if (st.mode === 'ghost' && st.activeGhost) {
+        const gh = st.activeGhost.ghost;
+        n.sbP0.classList.toggle('is-active', !gh.over);
+        n.sbP1.classList.remove('is-active');
+        n.sbP0Name.textContent = st.players[0]?.name || '挑战者';
+        n.sbP1Name.textContent = '幽灵 (Ghost)';
+        n.sbS0.textContent = String(gh.playerRacks);
+        n.sbS1.textContent = String(gh.ghostRacks);
+        n.sbF0.textContent = '';
+        n.sbCenterSep.classList.add('hidden');
+        n.sbBo.textContent = `GHOST · 抢${gh.raceTo}`;
+        n.sbF1.textContent = '';
+        updateSuitBadge(n.sbP0Suit, null);
+        updateSuitBadge(n.sbP1Suit, null);
+        if (gh.currentStreak > 0) {
+          bannerText = `打幽灵 · 当前连清 ${gh.currentStreak} 盘`;
+          bannerTone = 'gold';
+        }
+        const targets = ballsOn(g);
+        const lowest = targets[0] ?? -1;
+        n.sbTargetDot.classList.add('hidden');
+        n.sbBreakWrap.classList.add('hidden');
+        n.sbRemWrap.classList.add('hidden');
+        if (lowest > 0) {
+          updateMiniBall({ el: n.sbTargetBall, num: n.sbTargetBallNum }, spec, lowest, { target: true });
+          n.sbTargetLabel.textContent = `${lowest}号`;
+        } else {
+          n.sbTargetBall.classList.add('hidden');
+          n.sbTargetLabel.textContent = '本盘结束';
+        }
+        n.sbC8Strip.classList.toggle('hidden', targets.length <= 1);
+        for (let i = 0; i < 7; i++) {
+          const slot = n.sbC8Balls[i];
+          if (i < targets.length) {
+            updateMiniBall(slot, spec, targets[i], { target: targets[i] === lowest });
+          } else {
+            slot.el.classList.add('hidden');
+          }
+        }
+      } else {
+        const p0 = st.players[0]?.name || 'Player 1';
+        const p1 = st.players[1]?.name || 'Player 2';
+        n.sbP0.classList.toggle('is-active', g.turn === 0 && g.phase !== 'over');
+        n.sbP1.classList.toggle('is-active', g.turn === 1 && g.phase !== 'over');
+        n.sbP0Name.textContent = p0;
+        n.sbP1Name.textContent = p1;
+        n.sbS0.textContent = String(g.scores[0]);
+        n.sbS1.textContent = String(g.scores[1]);
+        n.sbF0.textContent = String(g.frames[0]);
+        n.sbCenterSep.classList.remove('hidden');
+        n.sbBo.textContent = ` · BO${st.bestOf} · `;
+        n.sbF1.textContent = String(g.frames[1]);
+
+        if (spec.family === 'snooker') {
+          updateSuitBadge(n.sbP0Suit, null);
+          updateSuitBadge(n.sbP1Suit, null);
+
+          const targetInfo = describeTarget(g, st.nominated);
+          n.sbTargetDot.classList.remove('hidden');
+          n.sbTargetDot.style.background = targetInfo.color;
+          n.sbTargetBall.classList.add('hidden');
+          n.sbTargetLabel.textContent = targetInfo.label;
+
+          n.sbBreakWrap.classList.toggle('hidden', g.breakPts <= 0);
+          if (g.breakPts > 0) n.sbBreak.textContent = String(g.breakPts);
+
+          const rem = pointsRemaining(g);
+          n.sbRemWrap.classList.remove('hidden');
+          n.sbRemPrefix.textContent = '余';
+          n.sbRem.textContent = String(rem);
+          n.sbC8Strip.classList.add('hidden');
+
+          const diff = Math.abs(g.scores[0] - g.scores[1]);
+          if (g.phase !== 'over' && g.freeBall) {
+            bannerText = '自由球权 · 可指定任意彩球';
+            bannerTone = 'gold';
+          } else if (g.phase !== 'over' && diff > rem) {
+            bannerText = `需做斯诺克 · 差 ${diff - rem} 分`;
+            bannerTone = 'warn';
+          }
+        } else {
+          updateSuitBadge(n.sbP0Suit, g.suits[0] ?? 'open');
+          updateSuitBadge(n.sbP1Suit, g.suits[1] ?? 'open');
+          n.sbBreakWrap.classList.add('hidden');
+          n.sbTargetDot.classList.add('hidden');
+
+          const activeSuit = g.suits[g.turn] ?? 'open';
+          if (g.phase === 'over') {
+            n.sbTargetBall.classList.add('hidden');
+            n.sbTargetLabel.textContent = '本局结束';
+            n.sbRemWrap.classList.add('hidden');
+            n.sbC8Strip.classList.add('hidden');
+          } else if (activeSuit === 'open') {
+            n.sbTargetBall.classList.add('hidden');
+            n.sbTargetLabel.textContent = '自由球';
+            n.sbRemWrap.classList.remove('hidden');
+            n.sbRemPrefix.textContent = '余';
+            n.sbRem.textContent = `${pointsRemaining(g)}球`;
+            n.sbC8Strip.classList.add('hidden');
+          } else {
+            const rangeStart = activeSuit === 'solids' ? 1 : 9;
+            const rangeEnd = activeSuit === 'solids' ? 7 : 15;
+            const left: number[] = [];
+            for (let b = rangeStart; b <= rangeEnd; b++) {
+              if (g.on[b]) left.push(b);
+            }
+            if (left.length === 0) {
+              updateMiniBall({ el: n.sbTargetBall, num: n.sbTargetBallNum }, spec, 8, { target: true });
+              n.sbTargetLabel.textContent = '黑8';
+              n.sbRemWrap.classList.add('hidden');
+              n.sbC8Strip.classList.add('hidden');
+            } else {
+              n.sbTargetBall.classList.add('hidden');
+              n.sbTargetLabel.textContent = activeSuit === 'solids' ? '全色' : '花色';
+              n.sbRemWrap.classList.add('hidden');
+              n.sbC8Strip.classList.remove('hidden');
+              for (let i = 0; i < 7; i++) {
+                const slot = n.sbC8Balls[i];
+                if (i < left.length) {
+                  updateMiniBall(slot, spec, left[i]);
+                } else {
+                  slot.el.classList.add('hidden');
+                }
+              }
+            }
+          }
+        }
+      }
+    } else {
+      const cfg = spec.chase!;
+      n.sbChaseTag.textContent = `追分 R${g.frameNo}/${st.bestOf}`;
+
+      for (let i = 0; i < 3; i++) {
+        const cell = n.sbChaseCells[i];
+        if (i >= g.playerCount) {
+          cell.root.classList.add('hidden');
+          continue;
+        }
+        cell.root.classList.remove('hidden');
+        cell.root.classList.toggle('is-active', g.turn === i && g.phase !== 'over');
+        cell.name.textContent = st.players[i]?.name || `Player ${i + 1}`;
+        const wins = g.frames[i] ?? 0;
+        cell.wins.classList.toggle('hidden', wins <= 0);
+        if (wins > 0) cell.wins.textContent = `胜${wins}`;
+        const score = g.scores[i] ?? 0;
+        cell.score.textContent = formatSigned(score);
+        cell.score.classList.toggle('pos', score > 0);
+        cell.score.classList.toggle('neg', score < 0);
+
+        const delta = g.lastDeltas[i] ?? 0;
+        cell.delta.classList.toggle('hidden', delta === 0);
+        if (delta !== 0) {
+          cell.delta.textContent = formatSigned(delta);
+          cell.delta.classList.toggle('pos', delta > 0);
+          cell.delta.classList.toggle('neg', delta < 0);
+        }
+      }
+
+      const lowest = ballsOn(g)[0] ?? -1;
+      for (let i = 0; i < 9; i++) {
+        const b = i + 1;
+        const slot = n.sbChaseBalls[i];
+        if (b > cfg.objectCount) {
+          slot.el.classList.add('hidden');
+          continue;
+        }
+        updateMiniBall(slot, spec, b, {
+          potted: !g.on[b],
+          target: b === lowest,
+          money: b === cfg.moneyBall,
+        });
+      }
+
+      n.sbChaseSpec.classList.toggle('hidden', !showSpecPill);
+      if (showSpecPill) {
+        n.sbChaseSpec.classList.toggle('is-spectating', isSpectator);
+        n.sbChaseSpecCount.textContent = String(st.spectators.length);
+        n.sbChaseSpec.title = specTooltip;
+      }
+
+      n.sbChaseNet.classList.toggle('hidden', !onlineMode);
+      if (onlineMode) {
+        n.sbChaseNetDot.classList.toggle('online', isConnected);
+        n.sbChaseNetMs.textContent = rttLabel;
+      }
+
+      const consec = g.consecFouls[g.turn] ?? 0;
+      if (g.phase !== 'over' && consec > 0) {
+        bannerText = `连犯 ${consec}/3 · 三连犯判负`;
+        bannerTone = 'foul';
+      }
+    }
+
+    if (!bannerText && st.mode === 'tour' && st.activeTour && g.phase !== 'over') {
+      const ev = getTourEvent(st.activeTour.run.eventId);
+      const roundLabel =
+        st.activeTour.run.round === 0
+          ? '1/4 决赛'
+          : st.activeTour.run.round === 1
+            ? '半决赛'
+            : '冠军决赛';
+      bannerText = `${ev.title} · ${roundLabel}`;
+      bannerTone = 'gold';
+    }
+
+    if (st.phase.kind === 'place') {
+      const zone = g.inHandZone ?? (spec.table.marking === 'baulkD' ? 'd' : 'kitchen');
+      bannerText = zone === 'd' ? 'D区摆球' : zone === 'kitchen' ? '开球线后摆球' : '全台自由球';
+      bannerTone = 'gold';
+    }
+
+    n.eventBanner.textContent = bannerText;
+    n.eventBanner.dataset.tone = bannerTone;
+    n.eventBanner.classList.toggle('is-visible', bannerText.length > 0);
+
+    n.stanceWalk.classList.toggle('is-active', st.cameraMode === 'walk');
+    n.stanceDown.dataset.stance = isSpectator ? 'broadcast' : 'down';
+    n.stanceDown.dataset.tip = isSpectator ? '导播跟随 (2)' : '伏身瞄准 (2)';
+    n.stanceDownLabel.textContent = isSpectator ? '跟随' : '瞄准';
+    n.stanceDown.classList.toggle(
+      'is-active',
+      isSpectator
+        ? st.cameraMode === 'broadcast' || st.cameraMode === 'follow'
+        : st.cameraMode === 'down',
+    );
+    n.stanceOverhead.classList.toggle('is-active', st.cameraMode === 'overhead');
+
+    const showPracticeUtils = st.mode === 'practice';
+    const hasAnyUtil = st.canReplay || showPracticeUtils || isChallengeMode;
+    n.toolbarUtils.classList.toggle('hidden', !hasAnyUtil);
+    n.btnReplay.classList.toggle('hidden', !st.canReplay);
+    n.btnUndo.classList.toggle('hidden', !showPracticeUtils);
+    n.btnUndo.disabled = !st.canUndo;
+    n.btnRerack.classList.toggle('hidden', !showPracticeUtils);
+    n.btnRetryChallenge.classList.toggle('hidden', !isChallengeMode);
+
+    const showRest = st.phase.kind === 'aim';
+    n.btnRest.classList.toggle('hidden', !showRest);
+    if (showRest) {
+      const postureMeta = getBridgePostureMeta(st.bridgePosture);
+      const lockSuffix =
+        st.restPreference === 'auto' ? '' : st.restPreference === 'rest' ? ' · 架杆' : ' · 徒手';
+      n.restLabel.textContent = `${postureMeta.label}${lockSuffix}`;
+      n.btnRest.classList.toggle('is-active', st.usingRest);
+    }
+    n.btnHelp.classList.toggle('is-active', this.helpOpen);
+
     const showPower = st.phase.kind === 'aim' && (st.phase.stance === 'down' || st.phase.stance === 'overhead');
-    powerWrap.classList.toggle('hidden', !showPower);
-    powerWrap.classList.toggle('active', st.drawing);
+    n.power.classList.toggle('hidden', !showPower);
+    n.power.classList.toggle('is-active', st.drawing);
     const maxCueSpeed = st.maxCueSpeed || spec.table.maxCueSpeed;
     const pct = st.drawing ? Math.min(100, Math.max(0, (st.power / maxCueSpeed) * 100)) : 0;
     const cancelZone = st.drawing && this.powerDragging && this.powerFrac <= 0.06;
-    powerWrap.classList.toggle('cancel', cancelZone);
-    this.q('[data-role="power-label"]').textContent = cancelZone ? '松开取消' : st.drawing ? '松开出杆' : '下拉出杆';
-    this.q('[data-role="power-fill"]').style.height = `${pct.toFixed(1)}%`;
-    this.q('[data-role="power-knob"]').style.top = `${pct.toFixed(1)}%`;
-    this.q('[data-role="power-val"]').textContent = st.drawing ? `${st.power.toFixed(1)}m/s` : '拉杆';
+    n.power.classList.toggle('is-cancel', cancelZone);
+    n.powerLabel.textContent = cancelZone ? '取消' : st.drawing ? '松手' : '拉杆';
+    n.powerFill.style.height = `${pct.toFixed(1)}%`;
+    n.powerKnob.style.top = `${pct.toFixed(1)}%`;
+    n.powerVal.textContent = st.drawing ? `${st.power.toFixed(1)}m/s` : '0.0';
 
-    const spinWrap = this.q('[data-role="spin"]');
-    spinWrap.classList.toggle('hidden', st.phase.kind !== 'aim');
-    spinWrap.classList.toggle('expanded', this.spinExpanded);
-    const dot = this.q('[data-role="spin-dot"]');
-    const fabDot = this.q('[data-role="spin-fab-dot"]');
+    n.spin.classList.toggle('hidden', st.phase.kind !== 'aim');
+    n.spin.classList.toggle('is-expanded', this.spinExpanded);
     const sx = `${(50 + (st.aimOa / 1) * 42).toFixed(1)}%`;
     const sy = `${(50 - (st.aimOb / 1) * 42).toFixed(1)}%`;
-    dot.style.left = sx;
-    dot.style.top = sy;
-    dot.classList.toggle('warn', st.aimMiscue);
-    fabDot.style.left = sx;
-    fabDot.style.top = sy;
-    fabDot.classList.toggle('warn', st.aimMiscue);
+    n.spinDot.style.left = sx;
+    n.spinDot.style.top = sy;
+    n.spinDot.classList.toggle('warn', st.aimMiscue);
+    n.spinFabDot.style.left = sx;
+    n.spinFabDot.style.top = sy;
+    n.spinFabDot.classList.toggle('warn', st.aimMiscue);
     const deg = Math.round((st.aimEl * 180) / Math.PI);
-    this.q('[data-role="elev-val"]').textContent = `仰角 ${deg}°`;
-    this.q('[data-role="spin-fab-elev"]').textContent = `${deg}°`;
+    n.elevVal.textContent = `仰角 ${deg}°`;
+    n.spinFabElev.textContent = `${deg}°`;
 
-    const nomBar = this.q('[data-role="nombar"]');
     const isSnooker = g.variant === 'snooker';
     const needColourNom = isSnooker && st.phase.kind === 'aim' && g.phase === 'reds' && g.onColour;
     const needFreeNom = isSnooker && st.phase.kind === 'aim' && g.freeBall;
-    if (needColourNom || needFreeNom) {
-      nomBar.classList.remove('hidden');
-      const balls: number[] = [];
-      for (let c = YELLOW; c <= BLACK; c++) if (g.on[c]) balls.push(c);
-      this.setHtml(nomBar, `
-        <span class="nom-label">${needFreeNom ? '自由球指定' : '指定彩球'}</span>
-        ${balls
-          .map(
-            (b) =>
-              `<button class="nom-btn ${st.nominated === b ? 'active' : ''}" data-nom="${b}">
-                <i class="ball-dot" style="background:${hexCss(BALL_COLOR[b])}"></i>${BALL_LABEL_ZH[b]}
-              </button>`,
-          )
-          .join('')}
-      `);
-    } else {
-      nomBar.classList.add('hidden');
-      this.setHtml(nomBar, '');
+    const showNom = needColourNom || needFreeNom;
+    n.nomBar.classList.toggle('hidden', !showNom);
+    if (showNom) {
+      n.nomLabel.textContent = needFreeNom ? '自由球指定' : '指定彩球';
+      for (let c = YELLOW; c <= BLACK; c++) {
+        const btn = n.nomBtns.get(c);
+        if (!btn) continue;
+        btn.classList.toggle('hidden', !g.on[c]);
+        btn.classList.toggle('is-active', st.nominated === c);
+      }
     }
 
-    const hint = this.q('[data-role="hintbar"]');
-    if (st.phase.kind === 'place') {
+    const phase = st.phase;
+    const isPlace = phase.kind === 'place';
+    const isAim = phase.kind === 'aim';
+    const isAimDrawing = isAim && st.drawing;
+    const isAimDown = isAim && !st.drawing && phase.stance === 'down';
+    const isAimOver = isAim && !st.drawing && phase.stance === 'overhead';
+    const isAimWalk = isAim && !st.drawing && phase.stance === 'walk';
+
+    n.btnConfirmPlace.classList.toggle('hidden', !(isPlace && touchUi));
+    if (isPlace) {
+      n.btnConfirmPlace.disabled = !phase.valid;
       const zone = g.inHandZone ?? (spec.table.marking === 'baulkD' ? 'd' : 'kitchen');
-      if (touchUi) {
-        this.setHtml(hint, `
-          <span>拖动球台预览摆位</span>
-          <button class="mini-btn btn-primary" data-act="confirm-place" ${st.phase.valid ? '' : 'disabled'}>确认摆球</button>
-          <button class="mini-btn" data-act="auto-place">${zone === 'anywhere' ? '智能摆球' : '标准开球位'}</button>
-        `);
-      } else if (zone === 'd') {
-        this.setHtml(hint, `
-          <span>移动鼠标在 D 区摆放母球 · 左键确认 · <span class="kbd">Tab</span> 俯视精摆</span>
-          <button class="mini-btn" data-act="auto-place">标准开球位 [Enter]</button>
-        `);
-      } else if (zone === 'kitchen') {
-        this.setHtml(hint, `
-          <span>移动鼠标在开球线后摆放母球 · 左键确认 · <span class="kbd">Tab</span> 俯视精摆</span>
-          <button class="mini-btn" data-act="auto-place">标准开球位 [Enter]</button>
-        `);
-      } else {
-        this.setHtml(hint, `
-          <span>自由球权：移动鼠标在台面任意位置摆放母球 · 左键确认</span>
-          <button class="mini-btn" data-act="auto-place">智能摆球 [Enter]</button>
-        `);
-      }
-    } else if (st.phase.kind === 'aim') {
-      if (touchUi) {
-        if (st.drawing) {
-          this.setHtml(hint, `
-            <span>下拉蓄力 · 松开出杆</span>
-            <button class="mini-btn btn-danger-mini" data-act="cancel-stroke">取消</button>
-          `);
-        } else if (st.phase.stance === 'down') {
-          this.setHtml(hint, `
-            <button class="mini-btn" data-act="nudge-left" aria-label="向左微调">◂</button>
-            <button class="mini-btn ${st.fineAim ? 'active' : ''}" data-act="fine-aim">精调</button>
-            <button class="mini-btn ${st.sightFocus ? 'active' : ''}" data-act="sight-focus">聚焦</button>
-            <button class="mini-btn" data-act="feather">试杆</button>
-            <button class="mini-btn" data-act="nudge-right" aria-label="向右微调">▸</button>
-          `);
-        } else if (st.phase.stance === 'overhead') {
-          this.setHtml(hint, `
-            <button class="mini-btn" data-act="nudge-left" aria-label="向左微调">◂</button>
-            <button class="mini-btn ${st.fineAim ? 'active' : ''}" data-act="fine-aim">精调</button>
-            <span>点击球台瞄准</span>
-            <button class="mini-btn" data-act="nudge-right" aria-label="向右微调">▸</button>
-          `);
-        } else {
-          this.setHtml(hint, `
-            <span>单指环视 · 双指走动</span>
-            <button class="mini-btn btn-primary" data-stance="down">伏身瞄准</button>
-          `);
-        }
-      } else if (st.phase.stance === 'down') {
-        this.setHtml(hint, st.drawing
-          ? `<span>向下拉动调力度 · 松开即出杆 · 推回顶部或 <span class="kbd">右键</span> / <span class="kbd">Esc</span> 取消</span>`
-          : `<button class="mini-btn" data-act="nudge-left">◂ 微调</button>
-             <button class="mini-btn ${st.sightFocus ? 'active' : ''}" data-act="sight-focus" title="贴杆聚焦 [F]">贴杆聚焦 [F]</button>
-             <button class="mini-btn" data-act="feather" title="预演试杆 [C]">试杆 [C]</button>
-             <span>左键拖瞄准/抬视线 (<span class="kbd">Shift</span> 精调) · 右键侧看袋口 · 左侧拉杆或 <span class="kbd">Space</span> 出杆</span>
-             <button class="mini-btn" data-act="nudge-right">微调 ▸</button>`);
-      } else if (st.phase.stance === 'walk') {
-        this.setHtml(hint, `<span><span class="kbd">WASD</span> 走动 · 拖拽环视 · 点击母球或按 <span class="kbd">Space</span> / <span class="kbd">2</span> 伏身瞄准</span>`);
-      } else {
-        this.setHtml(hint, `
-          <button class="mini-btn" data-act="nudge-left">◂ 微调</button>
-          <span>俯视直接点击/拖动球台瞄准 · 左侧拉杆或 <span class="kbd">Space</span> 出杆 · <span class="kbd">Tab</span> 回伏身</span>
-          <button class="mini-btn" data-act="nudge-right">微调 ▸</button>
-        `);
-      }
-    } else if (st.phase.kind === 'stroke') {
-      if (touchUi) {
-        this.setHtml(hint, st.phase.replay
-          ? `<span>精彩回放中 · 点左上角切换俯视</span>`
-          : `<span>球体运行中 · 点左上角切换俯视</span>`);
-      } else {
-        this.setHtml(hint, st.phase.replay
-          ? `<span>精彩回放中 · <span class="kbd">Tab</span> 切换俯视</span>`
-          : `<span>球体运行中 · <span class="kbd">Tab</span> 切换俯视视角</span>`);
-      }
-    } else if (st.phase.kind === 'wait') {
-      if (touchUi) {
-        this.setHtml(hint, st.phase.aiThinking
-          ? `<span>对手正在观察球台与瞄准...</span>`
-          : `<span>等待对手击球 · 单指环视 / 双指走动</span>`);
-      } else {
-        this.setHtml(hint, st.phase.aiThinking
-          ? `<span>对手正在观察球台与瞄准...</span>`
-          : `<span>等待对手击球 · <span class="kbd">WASD</span> 自由观看</span>`);
-      }
-    } else {
-      this.setHtml(hint, '');
+      n.autoPlaceLabel.textContent =
+        g.shotNo === 0 && zone !== 'anywhere'
+          ? '标准开球位'
+          : zone === 'kitchen'
+            ? '线后摆球'
+            : '智能摆球';
     }
+    n.btnAutoPlace.classList.toggle('hidden', !isPlace);
+
+    n.btnCancelStroke.classList.toggle('hidden', !isAimDrawing);
+    n.btnNudgeLeft.classList.toggle('hidden', !(isAimDown || isAimOver));
+    n.btnFineAim.classList.toggle('hidden', !(isAimDown || isAimOver));
+    n.btnFineAim.classList.toggle('is-active', st.fineAim);
+    n.btnSightFocus.classList.toggle('hidden', !isAimDown);
+    n.btnSightFocus.classList.toggle('is-active', st.sightFocus);
+    n.btnFeather.classList.toggle('hidden', !isAimDown);
+    n.btnNudgeRight.classList.toggle('hidden', !(isAimDown || isAimOver));
+    n.btnEnterAim.classList.toggle('hidden', !isAimWalk);
+
+    let statusText = '';
+    if (phase.kind === 'stroke' && phase.replay) {
+      statusText = '回放中';
+    } else if (isSpectator) {
+      if (phase.kind === 'stroke') {
+        const strikerName = st.players[phase.seat]?.name || `Player ${phase.seat + 1}`;
+        statusText = `观战中 · ${strikerName} 出杆`;
+      } else if (phase.kind === 'spectate') {
+        const activeName = st.players[g.turn]?.name || `Player ${g.turn + 1}`;
+        statusText = g.inHand ? `观战中 · ${activeName} 摆球中` : `观战中 · 轮到 ${activeName} 击球`;
+      }
+    } else if (phase.kind === 'wait' && phase.aiThinking) {
+      statusText = '对手思考中…';
+    }
+    n.dockStatus.classList.toggle('hidden', statusText.length === 0);
+    if (statusText) n.dockStatus.textContent = statusText;
+
+    const dockVisible = isPlace || isAim || statusText.length > 0;
+    n.actionDock.classList.toggle('hidden', !dockVisible);
+  }
+
+  private renderHelpPopover(st: HudState): void {
+    if (!this.helpOpen || !st.game) {
+      this.helpEl.classList.add('hidden');
+      return;
+    }
+    const touchUi = st.viewport.touchCapable || st.viewport.compactHud;
+    const variant = st.game.variant;
+    const key = `${variant}|${touchUi ? '1' : '0'}|${st.role}`;
+    this.helpEl.classList.remove('hidden');
+    if (key === this.lastHelpKey && this.helpEl.childElementCount > 0) return;
+    this.lastHelpKey = key;
+
+    const spec = getVariant(variant);
+    const controlsHtml =
+      st.role === 'spectator'
+        ? touchUi
+          ? `
+            <span class="kbd">顶部视角</span><span>切换环视 / 导播跟随 / 俯视全局</span>
+            <span class="kbd">单指拖拽</span><span>环视模式下自由转动观赛视角</span>
+            <span class="kbd">双指捏合</span><span>环视模式下在球厅内走动缩放</span>
+            <span class="kbd">回放按钮</span><span>重看上一杆精彩击球过程</span>
+          `
+          : `
+            <span class="kbd">1 / 2 / Tab</span><span>切换环视 / 导播跟随 / 俯视全局</span>
+            <span class="kbd">W A S D / 拖拽</span><span>环视模式下在球厅内自由漫游与观察</span>
+            <span class="kbd">R</span><span>回放上一杆击球过程</span>
+            <span class="kbd">Esc</span><span>打开暂停菜单与复制观战链接</span>
+          `
+        : touchUi
+          ? `
+            <span class="kbd">单指拖拽</span><span>伏身瞄准与调视线；俯视点击或拖动球台瞄准</span>
+            <span class="kbd">双指捏合</span><span>缩放镜头与侧看袋口；环视模式双指走动</span>
+            <span class="kbd">左侧拉杆</span><span>下拉蓄力松开出杆，推回顶部或点取消</span>
+            <span class="kbd">右下白球</span><span>展开调整击球点加塞与球杆仰角</span>
+            <span class="kbd">精调 / 聚焦</span><span>慢速微调瞄准或贴杆收窄视野</span>
+            <span class="kbd">拖动摆球</span><span>自由球时拖动预览，点确认落位</span>
+          `
+          : `
+            <span class="kbd">左键拖拽 / A D</span><span>水平瞄准与视线高度 (按住 Shift 精调)</span>
+            <span class="kbd">右键拖拽</span><span>围绕母球侧身观察袋口，松开回正</span>
+            <span class="kbd">拉杆 / Space</span><span>下拉蓄力松开出杆，右键或 Esc 取消</span>
+            <span class="kbd">F / C</span><span>贴杆聚焦瞄准 / 试杆预演节奏</span>
+            <span class="kbd">G</span><span>切换手架 / 架杆器（自动 · 架杆 · 徒手）</span>
+            <span class="kbd">I J K L / X</span><span>调整高低杆与左右塞 / 归中</span>
+            <span class="kbd">Q / E</span><span>抬高 / 降低球杆仰角</span>
+            <span class="kbd">1 / 2 / Tab</span><span>环视 / 伏身瞄准 / 俯视全局</span>
+            <span class="kbd">R / Z</span><span>回放上一杆 / 练习模式撤销</span>
+          `;
+
+    let rulesHtml = '';
+    if (spec.family === 'snooker') {
+      rulesHtml = `
+        <ul class="rules-list">
+          <li>红球 (1分) 与彩球 (黄2 绿3 棕4 蓝5 粉6 黑7) 交替击打，红球清完后按黄→黑顺序清台。</li>
+          <li>对手犯规造成斯诺克可获得自由球权，可指定任意彩球作红球击打。</li>
+          <li>分差大于台面剩余分数时需通过斯诺克迫使对手犯规追分。</li>
+        </ul>
+      `;
+    } else if (spec.family === 'eightBall') {
+      rulesHtml = `
+        <ul class="rules-list">
+          <li>开球后为自由球状态，合法打进全色 (1-7) 或花色 (9-15) 后确定各自花色组。</li>
+          <li>清空本组目标球后击落 8 号黑球获胜；提前落 8 或击打 8 号犯规直接判负。</li>
+          <li>开球犯规由对手在开球线后摆球，其余犯规对手获全台自由球；合法跳球不判犯规，跳出球台仍算犯规。</li>
+        </ul>
+      `;
+    } else {
+      const cfg = spec.chase!;
+      rulesHtml = `
+        <ul class="rules-list">
+          <li>按台面最小号球顺序击打 1–${cfg.objectCount} 号球，合法击落 ${cfg.moneyBall} 号决胜球即胜出本盘。</li>
+          <li>开球须满足至少 ${cfg.breakMinRails} 颗球碰库或进球；犯规由对手获全台自由球。</li>
+          <li>连续 3 次犯规直接判负本盘。</li>
+        </ul>
+        <div class="rules-payout">
+          赔率：普胜 +${cfg.winPts} · 小金接清 +${cfg.smallGoldPts} · 大金清台 +${cfg.bigGoldPts} · 犯规 -${cfg.foulPts}
+        </div>
+      `;
+    }
+
+    this.setHtml(this.helpEl, `
+      <div class="help-head">
+        <h3>${spec.nameZh} · 操作与规则</h3>
+        <button class="ui-icon-btn" data-act="toggle-help" aria-label="关闭说明">${ICONS.close}</button>
+      </div>
+      <div class="help-section">
+        <div class="help-section-title">${touchUi ? '触控操作' : '键鼠操作'}</div>
+        <div class="controls-grid">${controlsHtml}</div>
+      </div>
+      <div class="help-section">
+        <div class="help-section-title">当前玩法规则</div>
+        ${rulesHtml}
+      </div>
+    `);
   }
 
   private renderDecideModal(st: HudState): void {
@@ -1844,9 +2414,9 @@ export class Hud {
           ${missed ? '对手未击中目标球，裁判宣判犯规并空杆 (Foul and a Miss)。你可以选择自己打、让对手原地续打，或将球复位让对手重打。' : '对手犯规。你可以从当前球形继续击球，或要求对手继续击打。'}
         </p>
         <div class="modal-actions">
-          <button class="btn btn-primary" data-decide="play">自己从此处击球</button>
-          ${canPutBack ? `<button class="btn" data-decide="putBack">让对手从此处续打 (Put Back)</button>` : ''}
-          ${missed ? `<button class="btn" data-decide="replace">球形复位让对手重打 (Replace)</button>` : ''}
+          <button class="ui-btn ui-btn--primary ui-btn--block" data-decide="play">自己从此处击球</button>
+          ${canPutBack ? '<button class="ui-btn ui-btn--block" data-decide="putBack">让对手从此处续打 (Put Back)</button>' : ''}
+          ${missed ? '<button class="ui-btn ui-btn--block" data-decide="replace">球形复位让对手重打 (Replace)</button>' : ''}
         </div>
       </div>
     `);
@@ -1862,7 +2432,8 @@ export class Hud {
     const g = st.game;
     const spec = getVariant(g.variant);
     const matchOver = st.phase.matchWinner >= 0;
-    const matchSummaryHtml = matchOver ? renderMatchSummaryHtml(st.lastMatchSummary) : '';
+    const isSpectator = st.role === 'spectator';
+    const matchSummaryHtml = matchOver && !isSpectator ? renderMatchSummaryHtml(st.lastMatchSummary) : '';
 
     if (st.mode === 'exam' && st.activeExam) {
       const ex = st.activeExam;
@@ -1875,9 +2446,9 @@ export class Hud {
           <p class="modal-desc">${escapeHtml(ex.lastFeedback || def.subtitle)}</p>
           ${matchSummaryHtml}
           <div class="modal-actions">
-            <button class="btn btn-primary" data-act="retry-challenge">重新考级</button>
-            <button class="btn" data-act="open-hub" data-hub="trophies">查看荣誉与考级</button>
-            <button class="btn" data-act="leave-menu">返回主菜单</button>
+            <button class="ui-btn ui-btn--primary ui-btn--block" data-act="retry-challenge">重新考级</button>
+            <button class="ui-btn ui-btn--block" data-act="open-hub" data-hub="trophies">查看荣誉与考级</button>
+            <button class="ui-btn ui-btn--block" data-act="leave-menu">返回主菜单</button>
           </div>
         </div>
       `);
@@ -1894,9 +2465,9 @@ export class Hud {
           <p class="modal-desc">用杆 ${d.shotsTaken} 杆 / 标准杆 ${d.spec.parShots} 杆${d.hadFoul ? ' · 出现犯规' : ''}</p>
           ${matchSummaryHtml}
           <div class="modal-actions">
-            <button class="btn btn-primary" data-act="retry-challenge">再次挑战</button>
-            <button class="btn" data-act="open-hub" data-hub="trophies">查看荣誉档案</button>
-            <button class="btn" data-act="leave-menu">返回主菜单</button>
+            <button class="ui-btn ui-btn--primary ui-btn--block" data-act="retry-challenge">再次挑战</button>
+            <button class="ui-btn ui-btn--block" data-act="open-hub" data-hub="trophies">查看荣誉档案</button>
+            <button class="ui-btn ui-btn--block" data-act="leave-menu">返回主菜单</button>
           </div>
         </div>
       `);
@@ -1922,11 +2493,11 @@ export class Hud {
           <div class="modal-actions">
             ${
               gh.over
-                ? `<button class="btn btn-primary" data-act="retry-challenge">再战幽灵 (Rematch)</button>`
-                : `<button class="btn btn-primary" data-act="next-frame">继续下一盘 (Next Rack)</button>`
+                ? `<button class="ui-btn ui-btn--primary ui-btn--block" data-act="retry-challenge">再战幽灵 (Rematch)</button>`
+                : `<button class="ui-btn ui-btn--primary ui-btn--block" data-act="next-frame">继续下一盘 (Next Rack)</button>`
             }
-            ${st.canReplay ? `<button class="btn" data-act="replay">回放上一杆</button>` : ''}
-            <button class="btn" data-act="leave-menu">返回主菜单</button>
+            ${st.canReplay ? `<button class="ui-btn ui-btn--block" data-act="replay">回放上一杆</button>` : ''}
+            <button class="ui-btn ui-btn--block" data-act="leave-menu">返回主菜单</button>
           </div>
         </div>
       `);
@@ -1951,12 +2522,12 @@ export class Hud {
           <div class="modal-actions">
             ${
               !run.completed
-                ? `<button class="btn btn-primary" data-act="advance-tour">晋级下一轮 (${nextRoundLabel})</button>`
-                : `<button class="btn btn-primary" data-act="retry-challenge">重新报名该赛事</button>`
+                ? `<button class="ui-btn ui-btn--primary ui-btn--block" data-act="advance-tour">晋级下一轮 (${nextRoundLabel})</button>`
+                : `<button class="ui-btn ui-btn--primary ui-btn--block" data-act="retry-challenge">重新报名该赛事</button>`
             }
-            <button class="btn" data-act="open-hub" data-hub="trophies">查看荣誉室</button>
-            ${st.canReplay ? `<button class="btn" data-act="replay">回放决胜一杆</button>` : ''}
-            <button class="btn" data-act="leave-menu">返回主菜单</button>
+            <button class="ui-btn ui-btn--block" data-act="open-hub" data-hub="trophies">查看荣誉室</button>
+            ${st.canReplay ? `<button class="ui-btn ui-btn--block" data-act="replay">回放决胜一杆</button>` : ''}
+            <button class="ui-btn ui-btn--block" data-act="leave-menu">返回主菜单</button>
           </div>
         </div>
       `);
@@ -1967,10 +2538,9 @@ export class Hud {
     const matchWinnerName = matchOver
       ? st.players[st.phase.matchWinner]?.name || `Player ${st.phase.matchWinner + 1}`
       : winnerName;
-    const myReady = st.mode === 'online' && Boolean(st.players[st.seat]?.ready);
+    const myReady = st.mode === 'online' && st.seat !== null && Boolean(st.players[st.seat]?.ready);
     const readyCount = st.players.filter((p) => p.ready).length;
     const readyLabel = `已准备 ${readyCount}/${st.playerCount}，等待确认...`;
-
     if (spec.family === 'chase') {
       const kindLabel = g.lastChaseKind ? CHASE_KIND_ZH[g.lastChaseKind] : '本盘结算';
       const rows: string[] = [];
@@ -1988,20 +2558,30 @@ export class Hud {
         `);
       }
 
+      const onlineDescHtml = isSpectator
+        ? `<p class="modal-desc">观战中 · 等待球手准备下一局 (${readyCount}/${st.playerCount})</p>`
+        : st.mode === 'online'
+          ? `<p class="modal-desc">联机准备进度：已准备 ${readyCount}/${st.playerCount}</p>`
+          : '';
+
       this.setHtml(this.overEl, `
         <div class="modal-card" style="text-align:center">
           <div class="brand-eyebrow">${matchOver ? `MATCH COMPLETE · ${spec.nameZh}结算` : `RACK ${g.frameNo}/${st.bestOf} · ${kindLabel}`}</div>
           <h2>${escapeHtml(matchOver ? matchWinnerName : winnerName)} ${matchOver ? '总分夺冠' : `获胜 (${kindLabel})`}</h2>
           <div class="chase-summary">${rows.join('')}</div>
           ${matchSummaryHtml}
-          ${st.mode === 'online' ? `<p class="modal-desc" style="margin-bottom:12px;">联机准备进度：已准备 ${readyCount}/${st.playerCount}</p>` : ''}
+          ${onlineDescHtml}
           <div class="modal-actions">
-            <button class="btn btn-primary" data-act="next-frame" ${myReady ? 'disabled' : ''}>
-              ${myReady ? readyLabel : matchOver ? '再来一场 (Rematch)' : '开始下一盘 (Next Rack)'}
-            </button>
-            ${matchOver ? `<button class="btn" data-act="open-hub" data-hub="leaderboard">查看排行榜</button>` : ''}
-            ${st.canReplay ? `<button class="btn" data-act="replay">回放决胜一杆</button>` : ''}
-            <button class="btn" data-act="leave-menu">返回主菜单</button>
+            ${
+              isSpectator
+                ? ''
+                : `<button class="ui-btn ui-btn--primary ui-btn--block" data-act="next-frame" ${myReady ? 'disabled' : ''}>
+                     ${myReady ? readyLabel : matchOver ? '再来一场' : '开始下一盘'}
+                   </button>`
+            }
+            ${matchOver ? '<button class="ui-btn ui-btn--block" data-act="open-hub" data-hub="leaderboard">查看排行榜</button>' : ''}
+            ${st.canReplay ? '<button class="ui-btn ui-btn--block" data-act="replay">回放决胜一杆</button>' : ''}
+            <button class="ui-btn ui-btn--block" data-act="leave-menu">${isSpectator ? '退出观战' : '返回主菜单'}</button>
           </div>
         </div>
       `);
@@ -2018,14 +2598,19 @@ export class Hud {
         <div class="brand-eyebrow">${matchOver ? 'MATCH COMPLETE · 比赛结束' : `FRAME ${g.frameNo} COMPLETE`}</div>
         <h2>${escapeHtml(matchOver ? matchWinnerName : winnerName)} 获胜</h2>
         <p class="modal-desc">${scoreText}</p>
+        ${isSpectator ? `<p class="modal-desc">观战中 · 等待球手准备下一局 (${readyCount}/${st.playerCount})</p>` : ''}
         ${matchSummaryHtml}
         <div class="modal-actions">
-          <button class="btn btn-primary" data-act="next-frame" ${myReady ? 'disabled' : ''}>
-            ${myReady ? readyLabel : matchOver ? '再来一场 (Rematch)' : '开始下一局 (Next Frame)'}
-          </button>
-          ${matchOver ? `<button class="btn" data-act="open-hub" data-hub="leaderboard">查看排行榜</button>` : ''}
-          ${st.canReplay ? `<button class="btn" data-act="replay">回放决胜一杆</button>` : ''}
-          <button class="btn" data-act="leave-menu">返回主菜单</button>
+          ${
+            isSpectator
+              ? ''
+              : `<button class="ui-btn ui-btn--primary ui-btn--block" data-act="next-frame" ${myReady ? 'disabled' : ''}>
+                   ${myReady ? readyLabel : matchOver ? '再来一场' : '开始下一局'}
+                 </button>`
+          }
+          ${matchOver ? '<button class="ui-btn ui-btn--block" data-act="open-hub" data-hub="leaderboard">查看排行榜</button>' : ''}
+          ${st.canReplay ? '<button class="ui-btn ui-btn--block" data-act="replay">回放决胜一杆</button>' : ''}
+          <button class="ui-btn ui-btn--block" data-act="leave-menu">${isSpectator ? '退出观战' : '返回主菜单'}</button>
         </div>
       </div>
     `);
@@ -2041,113 +2626,47 @@ export class Hud {
     this.pauseEl.classList.remove('hidden');
     const s = st.settings;
     const touchUi = st.viewport.touchCapable || st.viewport.compactHud;
-    const unlockSig = [
-      st.unlocks.cues.map((c) => (c.unlocked ? '1' : '0')).join(''),
-      st.unlocks.gestures.map((g) => (g.unlocked ? '1' : '0')).join(''),
-      st.unlocks.accessories.map((a) => (a.unlocked ? '1' : '0')).join(''),
-      st.unlocks.cloths.map((c) => (c.unlocked ? '1' : '0')).join(''),
-    ].join(':');
+    const isSpectator = st.role === 'spectator';
     const pauseKey = [
-      st.paused ? '1' : '0',
       s.quality,
-      s.cueStyle,
-      s.clothStyle,
-      s.handGesture,
-      s.bridgeAccessory,
       s.ambience ? '1' : '0',
       st.mode,
+      st.role,
+      st.roomCode,
+      st.spectators.length,
       st.game?.phase === 'over' ? '1' : '0',
       touchUi ? '1' : '0',
-      unlockSig,
     ].join('|');
 
     if (pauseKey !== this.lastPauseKey || this.pauseEl.childElementCount === 0) {
       this.lastPauseKey = pauseKey;
-      const cueStatusMap = new Map(st.unlocks.cues.map((c) => [c.id, c]));
-      const gestureStatusMap = new Map(st.unlocks.gestures.map((g) => [g.id, g]));
-      const accStatusMap = new Map(st.unlocks.accessories.map((a) => [a.id, a]));
-      const clothStatusMap = new Map(st.unlocks.cloths.map((c) => [c.id, c]));
-
-      const controlsHtml = touchUi
-        ? `
-          <span><span class="kbd">单指拖拽</span></span><span>伏身瞄准与调视线；俯视点击或拖动球台瞄准</span>
-          <span><span class="kbd">双指捏合 / 拖动</span></span><span>缩放镜头与侧看袋口；环视模式双指走动</span>
-          <span><span class="kbd">左侧拉杆</span></span><span>下拉蓄力松开出杆，推回顶部或点取消</span>
-          <span><span class="kbd">右下角白球</span></span><span>展开调整击球点加塞与球杆仰角</span>
-          <span><span class="kbd">精调 / 聚焦</span></span><span>慢速精调瞄准或贴杆收窄视野，长按微调</span>
-          <span><span class="kbd">拖动摆球</span></span><span>自由球时拖动预览，点「确认摆球」落位</span>
-        `
-        : `
-          <span><span class="kbd">左键拖拽 / A D</span></span><span>水平瞄准，上下调视线高度 (按住 Shift 精调)</span>
-          <span><span class="kbd">右键拖拽</span></span><span>围绕母球侧身观察袋口，松开回正</span>
-          <span><span class="kbd">左侧拉杆 / Space</span></span><span>下拉蓄力松开出杆，推回顶部或 Esc 取消</span>
-          <span><span class="kbd">F / C / G</span></span><span>贴杆聚焦 / 预演试杆 / 切换手架与架杆器</span>
-          <span><span class="kbd">H / B</span></span><span>切换已解锁手架装饰 / 已解锁球杆</span>
-          <span><span class="kbd">I J K L / Q E</span></span><span>调节加塞高低杆 (X 归中) / 抬降球杆仰角</span>
-          <span><span class="kbd">1 / 2 / Tab / R</span></span><span>环视 / 瞄准 / 俯视全局 / 回放上一杆</span>
-        `;
-
-      const cuePills = CUE_STYLES.map((item) => {
-        const status = cueStatusMap.get(item.id);
-        const locked = !status?.unlocked;
-        const tip = locked && status ? `未解锁: ${status.description} (${status.current}/${status.target})` : item.label;
-        return `<button class="mini-btn ${s.cueStyle === item.id ? 'btn-primary' : ''} ${locked ? 'locked' : ''}" data-cue="${item.id}" title="${escapeAttr(tip)}">${locked ? '<i class="lock-icon"></i>' : ''}${item.shortLabel}</button>`;
-      }).join('');
-
-      const clothPills = CLOTH_STYLE_IDS.map((id) => {
-        const item = getClothStyle(id);
-        const status = clothStatusMap.get(id);
-        const locked = !status?.unlocked;
-        const tip = locked && status ? `未解锁: ${status.description}` : item.label;
-        return `<button class="mini-btn ${s.clothStyle === id ? 'btn-primary' : ''} ${locked ? 'locked' : ''}" data-cloth="${id}" title="${escapeAttr(tip)}">${locked ? '<i class="lock-icon"></i>' : ''}${item.shortLabel}</button>`;
-      }).join('');
-
-      const gesturePills = HAND_GESTURES.map((item) => {
-        const status = gestureStatusMap.get(item.id);
-        const locked = !status?.unlocked;
-        const tip = locked && status ? `未解锁: ${status.description} (${status.current}/${status.target})` : item.label;
-        return `<button class="mini-btn ${s.handGesture === item.id ? 'btn-primary' : ''} ${locked ? 'locked' : ''}" data-gesture="${item.id}" title="${escapeAttr(tip)}">${locked ? '<i class="lock-icon"></i>' : ''}${item.shortLabel}</button>`;
-      }).join('');
-
-      const accPills = HAND_ACCESSORIES.map((item) => {
-        const status = accStatusMap.get(item.id);
-        const locked = !status?.unlocked;
-        const tip = locked && status ? `未解锁: ${status.description} (${status.current}/${status.target})` : item.label;
-        return `<button class="mini-btn ${s.bridgeAccessory === item.id ? 'btn-primary' : ''} ${locked ? 'locked' : ''}" data-bridge="${item.id}" title="${escapeAttr(tip)}">${locked ? '<i class="lock-icon"></i>' : ''}${item.shortLabel}</button>`;
-      }).join('');
-
-      const canConcede = (st.mode === 'ai' || st.mode === 'online' || st.mode === 'tour') && st.game?.phase !== 'over';
       const isChallengeMode = st.mode === 'exam' || st.mode === 'ghost' || st.mode === 'daily';
-
+      const canConcede =
+        !isSpectator && (st.mode === 'ai' || st.mode === 'online' || st.mode === 'tour') && st.game?.phase !== 'over';
+      const roomStripHtml =
+        st.mode === 'online' && st.roomCode
+          ? `<div class="pause-room-strip">
+               <div class="pause-room-meta">
+                 <span>房间码 <strong>${escapeHtml(st.roomCode)}</strong></span>
+                 <span>观战 <strong>${st.spectators.length}</strong></span>
+               </div>
+               <button class="ui-ghost" data-act="copy-watch">${ICONS.spectate}<span>复制观战链接</span></button>
+             </div>`
+          : '';
       this.pauseEl.innerHTML = `
         <div class="modal-card">
-          <h2>设置与菜单</h2>
+          <h2>暂停与设置</h2>
+          ${roomStripHtml}
           <div class="setting-row">
             <span>画质预设</span>
-            <div class="pill-row quality-pills">
+            <div class="ui-seg-group setting-quality-group">
               ${(['low', 'medium', 'high', 'ultra'] as QualityName[])
                 .map(
                   (q) =>
-                    `<button class="mini-btn ${s.quality === q ? 'btn-primary' : ''}" data-q="${q}">${QUALITY_LABEL_ZH[q]}</button>`,
+                    `<button class="ui-seg ${s.quality === q ? 'is-active' : ''}" data-q="${q}">${QUALITY_LABEL_ZH[q]}</button>`,
                 )
                 .join('')}
             </div>
-          </div>
-          <div class="setting-row">
-            <span>球杆外观</span>
-            <div class="pill-row loadout-pills">${cuePills}</div>
-          </div>
-          <div class="setting-row">
-            <span>台呢主题</span>
-            <div class="pill-row loadout-pills">${clothPills}</div>
-          </div>
-          <div class="setting-row">
-            <span>架杆手势</span>
-            <div class="pill-row loadout-pills">${gesturePills}</div>
-          </div>
-          <div class="setting-row">
-            <span>手架装饰</span>
-            <div class="pill-row bridge-pills">${accPills}</div>
           </div>
           <div class="setting-row">
             <span>主音量 (<span data-role="vol-val">${Math.round(s.volume * 100)}</span>%)</span>
@@ -2155,35 +2674,38 @@ export class Hud {
           </div>
           <div class="setting-row">
             <span>球厅环境音</span>
-            <button class="mini-btn" data-act="toggle-ambience">${s.ambience ? '已开启' : '已关闭'}</button>
+            <button class="ui-ghost ${s.ambience ? 'is-active' : ''}" data-act="toggle-ambience">${s.ambience ? '已开启' : '已关闭'}</button>
           </div>
           <div class="setting-row">
             <span>${touchUi ? '触控灵敏度' : '鼠标灵敏度'} (<span data-role="sens-val">${s.sensitivity.toFixed(1)}</span>x)</span>
             <input type="range" min="4" max="20" value="${Math.round(s.sensitivity * 10)}" data-range="sens" />
           </div>
-          <div class="controls-grid">${controlsHtml}</div>
           <div class="modal-actions">
-            <button class="btn btn-primary" data-act="pause">继续游戏</button>
-            <button class="btn" data-act="open-hub" data-hub="armory">球杆包 / 成就 / 荣誉 / 排行</button>
-            ${isChallengeMode ? `<button class="btn" data-act="retry-challenge">重开当前挑战</button>` : ''}
-            ${canConcede ? `<button class="btn btn-danger" data-act="concede">认输本局 (Concede)</button>` : ''}
-            <button class="btn" data-act="leave-menu">返回主菜单</button>
+            <button class="ui-btn ui-btn--primary ui-btn--block" data-act="pause">${isSpectator ? '继续观战' : '继续游戏'}</button>
+            <button class="ui-btn ui-btn--block" data-act="open-hub" data-hub="armory">馆藏 / 成就 / 荣誉 / 排行</button>
+            ${isChallengeMode ? '<button class="ui-btn ui-btn--block" data-act="retry-challenge">重开当前挑战</button>' : ''}
+            ${canConcede ? '<button class="ui-btn ui-btn--danger ui-btn--block" data-act="concede">认输本局</button>' : ''}
+            <button class="ui-btn ui-btn--block" data-act="leave-menu">${isSpectator ? '退出观战' : '返回主菜单'}</button>
           </div>
         </div>
       `;
     }
 
+    this.syncRangeInputs(this.pauseEl, s);
+  }
+
+  private syncRangeInputs(container: HTMLElement, s: Settings): void {
     const volVal = Math.round(s.volume * 100);
-    const volLabel = this.pauseEl.querySelector<HTMLElement>('[data-role="vol-val"]');
+    const volLabel = container.querySelector<HTMLElement>('[data-role="vol-val"]');
     if (volLabel) volLabel.textContent = String(volVal);
-    const volInput = this.pauseEl.querySelector<HTMLInputElement>('input[data-range="volume"]');
+    const volInput = container.querySelector<HTMLInputElement>('input[data-range="volume"]');
     if (volInput && document.activeElement !== volInput) {
       volInput.value = String(volVal);
     }
 
-    const sensLabel = this.pauseEl.querySelector<HTMLElement>('[data-role="sens-val"]');
+    const sensLabel = container.querySelector<HTMLElement>('[data-role="sens-val"]');
     if (sensLabel) sensLabel.textContent = s.sensitivity.toFixed(1);
-    const sensInput = this.pauseEl.querySelector<HTMLInputElement>('input[data-range="sens"]');
+    const sensInput = container.querySelector<HTMLInputElement>('input[data-range="sens"]');
     if (sensInput && document.activeElement !== sensInput) {
       sensInput.value = String(Math.round(s.sensitivity * 10));
     }
@@ -2192,15 +2714,16 @@ export class Hud {
   private renderHubModal(st: HudState): void {
     if (this.hubTab === null) {
       this.lastRenderedHubTab = null;
+      this.lastHubBodyKey = '';
       this.hubEl.classList.add('hidden');
       this.setHtml(this.hubEl, '');
       return;
     }
 
     this.hubEl.classList.remove('hidden');
-    if (!this.hubEl.querySelector('.hub-card')) {
+    if (!this.hubEl.querySelector('.drawer-panel')) {
       this.htmlCache.delete(this.hubEl);
-      this.setHtml(this.hubEl, HUB_SHELL_HTML);
+      this.setHtml(this.hubEl, DRAWER_SHELL_HTML);
     }
 
     const userSlot = this.hubEl.querySelector<HTMLElement>('[data-role="hub-user-slot"]');
@@ -2213,14 +2736,11 @@ export class Hud {
     const unlocks = st.unlocks;
 
     const userPillHtml = user
-      ? `<div class="hub-user-badge">
-           <span class="hub-user-name">${escapeHtml(user.username)}</span>
-           <span class="hub-user-rating">积分 ${user.stats.rating}</span>
+      ? `<div class="drawer-user-badge">
+           <span>${escapeHtml(user.username)}</span>
+           <span class="drawer-user-rating">${user.stats.rating}</span>
          </div>`
-      : `<div class="hub-user-badge guest">
-           <span>游客预览</span>
-           ${st.screen === 'menu' ? '<button class="mini-btn btn-primary" data-act="jump-login">去登录</button>' : ''}
-         </div>`;
+      : '';
 
     const ecoStripHtml = user
       ? `<div class="hub-eco-left">
@@ -2230,22 +2750,68 @@ export class Hud {
            <span>皮头 <strong>${user.economy.tipHealth}%</strong></span>
          </div>
          <div class="hub-eco-actions">
-           <button class="mini-btn" data-act="refill-chalk">补充巧粉 -${CHALK_REFILL_COST}</button>
-           <button class="mini-btn" data-act="reshape-tip">修整皮头 -${TIP_RESHAPE_COST}</button>
+           <button class="ui-ghost" data-act="refill-chalk">补充巧粉 -${CHALK_REFILL_COST}</button>
+           <button class="ui-ghost" data-act="reshape-tip">修整皮头 -${TIP_RESHAPE_COST}</button>
            ${
              user.economy.chips < FREE_CLUB_STIPEND_FLOOR
-               ? `<button class="mini-btn btn-primary" data-act="claim-stipend">领免费补贴</button>`
+               ? `<button class="ui-btn ui-btn--sm ui-btn--primary" data-act="claim-stipend">领免费补贴</button>`
                : ''
            }
          </div>`
-      : `<div class="hub-eco-left"><span class="guest-eco-hint">登录账号即可管理 8 槽位球杆包、使用筹码购置装备并永久陈列 3D 球厅荣誉。</span></div>`;
+      : '';
 
     const tabsHtml = `
-      <button class="hub-tab ${this.hubTab === 'armory' ? 'active' : ''}" data-hub-tab="armory">球杆包与球厅</button>
-      <button class="hub-tab ${this.hubTab === 'achievements' ? 'active' : ''}" data-hub-tab="achievements">成就殿堂 (${unlocks.unlockedAchievementCount}/${unlocks.totalAchievementCount})</button>
-      <button class="hub-tab ${this.hubTab === 'trophies' ? 'active' : ''}" data-hub-tab="trophies">荣誉室与考级</button>
-      <button class="hub-tab ${this.hubTab === 'leaderboard' ? 'active' : ''}" data-hub-tab="leaderboard">对战排行榜</button>
+      <button class="ui-seg ${this.hubTab === 'account' ? 'is-active' : ''}" data-hub-tab="account">账号</button>
+      <button class="ui-seg ${this.hubTab === 'armory' ? 'is-active' : ''}" data-hub-tab="armory">球杆包</button>
+      <button class="ui-seg ${this.hubTab === 'achievements' ? 'is-active' : ''}" data-hub-tab="achievements">成就 ${unlocks.unlockedAchievementCount}/${unlocks.totalAchievementCount}</button>
+      <button class="ui-seg ${this.hubTab === 'trophies' ? 'is-active' : ''}" data-hub-tab="trophies">荣誉</button>
+      <button class="ui-seg ${this.hubTab === 'leaderboard' ? 'is-active' : ''}" data-hub-tab="leaderboard">排行</button>
+      <button class="ui-seg ${this.hubTab === 'settings' ? 'is-active' : ''}" data-hub-tab="settings">设置</button>
     `;
+
+    this.setHtml(userSlot, userPillHtml);
+    this.setHtml(ecoSlot, ecoStripHtml);
+    this.setHtml(tabsEl, tabsHtml);
+
+    const tabChanged = this.lastRenderedHubTab !== this.hubTab;
+
+    if (this.hubTab === 'settings') {
+      const touchUi = st.viewport.touchCapable || st.viewport.compactHud;
+      const bodyKey = `settings|${st.settings.quality}|${st.settings.ambience ? '1' : '0'}|${touchUi ? '1' : '0'}`;
+      if (tabChanged || bodyKey !== this.lastHubBodyKey) {
+        this.lastHubBodyKey = bodyKey;
+        this.setHtml(bodyEl, this.renderSettingsTab(st));
+        if (tabChanged) bodyEl.scrollTop = 0;
+      }
+      this.syncRangeInputs(bodyEl, st.settings);
+      this.lastRenderedHubTab = this.hubTab;
+      return;
+    }
+
+    if (this.hubTab === 'account') {
+      const bodyKey = [
+        'account',
+        user?.key ?? '',
+        user?.username ?? '',
+        user?.stats.rating ?? 0,
+        user?.stats.wins ?? 0,
+        user?.stats.losses ?? 0,
+        user?.stats.totalPots ?? 0,
+        user?.stats.bestSnookerBreak ?? 0,
+        user?.economy.chips ?? 0,
+        user?.economy.orderOfMerit ?? 0,
+        user?.economy.trophies.length ?? 0,
+        unlocks.unlockedAchievementCount,
+        st.accountOnline ? '1' : '0',
+      ].join('|');
+      if (tabChanged || bodyKey !== this.lastHubBodyKey) {
+        this.lastHubBodyKey = bodyKey;
+        this.setHtml(bodyEl, this.renderAccountTab(st));
+        if (tabChanged) bodyEl.scrollTop = 0;
+      }
+      this.lastRenderedHubTab = this.hubTab;
+      return;
+    }
 
     let bodyHtml = '';
     if (this.hubTab === 'armory') {
@@ -2258,19 +2824,10 @@ export class Hud {
       bodyHtml = this.renderLeaderboardTab(st);
     }
 
-    this.setHtml(userSlot, userPillHtml);
-    this.setHtml(ecoSlot, ecoStripHtml);
-    this.setHtml(tabsEl, tabsHtml);
-
-    const tabChanged = this.lastRenderedHubTab !== this.hubTab;
-    const bodyChanged = this.htmlCache.get(bodyEl) !== bodyHtml;
-    const prevScrollTop = !tabChanged && bodyChanged ? bodyEl.scrollTop : 0;
+    const prevScrollTop = !tabChanged && this.htmlCache.get(bodyEl) !== bodyHtml ? bodyEl.scrollTop : 0;
+    this.lastHubBodyKey = '';
     this.setHtml(bodyEl, bodyHtml);
-    if (tabChanged) {
-      bodyEl.scrollTop = 0;
-    } else if (bodyChanged) {
-      bodyEl.scrollTop = prevScrollTop;
-    }
+    bodyEl.scrollTop = tabChanged ? 0 : prevScrollTop;
     this.lastRenderedHubTab = this.hubTab;
   }
 
@@ -2283,12 +2840,82 @@ export class Hud {
     loggedIn: boolean,
   ): string {
     if (equipped) return '<span class="status-badge equipped">已装备</span>';
-    if (unlocked) return `<button class="mini-btn btn-primary" ${equipAttr}>装备</button>`;
-    const buyBtn =
-      status?.shopKey && status.shopPrice !== undefined
-        ? `<button class="mini-btn shop-buy-btn ${loggedIn && chips >= status.shopPrice ? 'can-afford' : ''}" data-buy-item="${status.shopKey}">购买 (${status.shopPrice} 筹码)</button>`
-        : `<button class="mini-btn locked-btn" ${equipAttr}><i class="lock-icon"></i>未解锁</button>`;
-    return buyBtn;
+    if (unlocked) return `<button class="ui-btn ui-btn--primary ui-btn--sm" ${equipAttr}>装备</button>`;
+    return status?.shopKey && status.shopPrice !== undefined
+      ? `<button class="ui-btn ui-btn--sm shop-buy-btn ${loggedIn && chips >= status.shopPrice ? 'can-afford' : ''}" data-buy-item="${status.shopKey}">购买 (${status.shopPrice} 筹码)</button>`
+      : `<button class="ui-btn ui-btn--sm is-locked" ${equipAttr}>${ICONS.lock}<span>未解锁</span></button>`;
+  }
+
+  private renderAccountTab(st: HudState): string {
+    const user = st.user;
+    if (!user) return '';
+    const unlocks = st.unlocks;
+
+    return `
+      <div class="account-card">
+        <div class="account-profile">
+          <div class="account-avatar">${escapeHtml(Array.from(user.username)[0]?.toUpperCase() ?? 'P')}</div>
+          <div>
+            <div class="account-name-line">
+              <span class="account-name">${escapeHtml(user.username)}</span>
+              <span class="account-tag">${st.accountOnline ? '云端同步' : '本地缓存'}</span>
+            </div>
+          </div>
+        </div>
+        <div class="account-stats-grid">
+          <div class="stat-tile"><span>对战积分</span><strong>${user.stats.rating}</strong></div>
+          <div class="stat-tile"><span>筹码</span><strong>${user.economy.chips}</strong></div>
+          <div class="stat-tile"><span>奖金积分</span><strong>${user.economy.orderOfMerit}</strong></div>
+          <div class="stat-tile"><span>胜 / 负</span><strong>${user.stats.wins} / ${user.stats.losses}</strong></div>
+          <div class="stat-tile"><span>成就解锁</span><strong>${unlocks.unlockedAchievementCount}/${unlocks.totalAchievementCount}</strong></div>
+          <div class="stat-tile"><span>奖杯陈列</span><strong>${user.economy.trophies.length}/${TROPHY_IDS.length}</strong></div>
+          <div class="stat-tile"><span>累计进球</span><strong>${user.stats.totalPots}</strong></div>
+          <div class="stat-tile"><span>最高单杆</span><strong>${user.stats.bestSnookerBreak}</strong></div>
+          <div class="stat-tile"><span>最长连进</span><strong>${user.stats.bestPotStreak}</strong></div>
+        </div>
+        <div class="account-remember-row">
+          <span>下次输入此用户名即可登录</span>
+          <button type="button" class="ui-ghost" data-act="copy-username">复制用户名</button>
+        </div>
+        <button type="button" class="ui-btn ui-btn--danger ui-btn--block" data-act="logout">切换账号</button>
+      </div>
+    `;
+  }
+
+  private renderSettingsTab(st: HudState): string {
+    const s = st.settings;
+    const touchUi = st.viewport.touchCapable || st.viewport.compactHud;
+    return `
+      <div class="drawer-section">
+        <div class="drawer-section-head">
+          <h3>画面与操控</h3>
+          <span>实时生效</span>
+        </div>
+        <div class="setting-row">
+          <span>画面画质</span>
+          <div class="ui-seg-group setting-quality-group">
+            ${(['low', 'medium', 'high', 'ultra'] as QualityName[])
+              .map(
+                (q) =>
+                  `<button class="ui-seg ${s.quality === q ? 'is-active' : ''}" data-q="${q}">${QUALITY_LABEL_ZH[q]}</button>`,
+              )
+              .join('')}
+          </div>
+        </div>
+        <div class="setting-row">
+          <span>主音量 (<span data-role="vol-val">${Math.round(s.volume * 100)}</span>%)</span>
+          <input type="range" min="0" max="100" value="${Math.round(s.volume * 100)}" data-range="volume" />
+        </div>
+        <div class="setting-row">
+          <span>球厅环境音</span>
+          <button class="ui-ghost ${s.ambience ? 'is-active' : ''}" data-act="toggle-ambience">${s.ambience ? '已开启' : '已关闭'}</button>
+        </div>
+        <div class="setting-row">
+          <span>${touchUi ? '触控灵敏度' : '鼠标灵敏度'} (<span data-role="sens-val">${s.sensitivity.toFixed(1)}</span>x)</span>
+          <input type="range" min="4" max="20" value="${Math.round(s.sensitivity * 10)}" data-range="sens" />
+        </div>
+      </div>
+    `;
   }
 
   private renderArmoryTab(st: HudState): string {
@@ -2319,12 +2946,13 @@ export class Hud {
         loggedIn,
       );
 
+      const previewUrl = st.cuePreviews[cue.id];
       return `
         <div class="armory-card ${equipped ? 'equipped' : ''} ${unlocked ? '' : 'locked'}">
-          <div class="cue-preview" aria-hidden="true">
-            <span class="cue-preview-body" style="background:${cue.visual.previewGradient}"></span>
-            <span class="cue-preview-ferrule" style="background:${cue.visual.ferruleHex}"></span>
-            <span class="cue-preview-tip" style="background:${cue.visual.chalkHex}"></span>
+          <div class="cue-preview">
+            ${previewUrl
+              ? `<img class="cue-preview-img" src="${previewUrl}" alt="${escapeAttr(cue.label)}" draggable="false" />`
+              : '<div class="cue-preview-placeholder" aria-hidden="true"></div>'}
           </div>
           <div class="armory-head">
             <div>
@@ -2547,57 +3175,57 @@ export class Hud {
     const countUnlocked = (arr: readonly { unlocked: boolean }[]) => arr.filter((x) => x.unlocked).length;
 
     return `
-      <div class="hub-section">
-        <div class="hub-section-head">
+      <div class="drawer-section">
+        <div class="drawer-section-head">
           <h3>主战球杆 (Playing Cue)</h3>
           <span>已解锁 ${countUnlocked(unlocks.cues)} / ${CUE_STYLES.length}</span>
         </div>
         <div class="armory-grid">${cueCards}</div>
       </div>
-      <div class="hub-section">
-        <div class="hub-section-head">
+      <div class="drawer-section">
+        <div class="drawer-section-head">
           <h3>冲球杆 (Break Cue · 开放球包生效)</h3>
           <span>已解锁 ${countUnlocked(unlocks.breakCues)} / ${BREAK_CUE_IDS.length}</span>
         </div>
         <div class="armory-grid">${breakCards}</div>
       </div>
-      <div class="hub-section">
-        <div class="hub-section-head">
+      <div class="drawer-section">
+        <div class="drawer-section-head">
           <h3>球杆皮头 (Cue Tip · 物理微调)</h3>
           <span>已解锁 ${countUnlocked(unlocks.tips)} / ${CUE_TIP_IDS.length}</span>
         </div>
         <div class="armory-grid">${tipCards}</div>
       </div>
-      <div class="hub-section">
-        <div class="hub-section-head">
+      <div class="drawer-section">
+        <div class="drawer-section-head">
           <h3>巧克品牌 (Chalk · 3D台边与粉尘实时变色)</h3>
           <span>已解锁 ${countUnlocked(unlocks.chalks)} / ${CHALK_BRAND_IDS.length}</span>
         </div>
         <div class="armory-grid">${chalkCards}</div>
       </div>
-      <div class="hub-section">
-        <div class="hub-section-head">
+      <div class="drawer-section">
+        <div class="drawer-section-head">
           <h3>架杆器外观 (Rest Style)</h3>
           <span>已解锁 ${countUnlocked(unlocks.rests)} / ${REST_STYLE_IDS.length}</span>
         </div>
         <div class="armory-grid">${restCards}</div>
       </div>
-      <div class="hub-section">
-        <div class="hub-section-head">
+      <div class="drawer-section">
+        <div class="drawer-section-head">
           <h3>球厅台呢主题 (Cloth Theme)</h3>
           <span>已解锁 ${countUnlocked(unlocks.cloths)} / ${CLOTH_STYLE_IDS.length}</span>
         </div>
         <div class="armory-grid">${clothCards}</div>
       </div>
-      <div class="hub-section">
-        <div class="hub-section-head">
+      <div class="drawer-section">
+        <div class="drawer-section-head">
           <h3>架杆手势</h3>
           <span>已解锁 ${countUnlocked(unlocks.gestures)} / ${HAND_GESTURES.length}</span>
         </div>
         <div class="armory-grid">${gestureCards}</div>
       </div>
-      <div class="hub-section">
-        <div class="hub-section-head">
+      <div class="drawer-section">
+        <div class="drawer-section-head">
           <h3>手部配饰</h3>
           <span>已解锁 ${countUnlocked(unlocks.accessories)} / ${HAND_ACCESSORIES.length}</span>
         </div>
@@ -2626,7 +3254,7 @@ export class Hud {
            <span>长台 <strong>${stats.longPotsMade}/${stats.longPotAttempts}</strong></span>
            <span>奖杯 <strong>${eco.trophies.length}/${TROPHY_IDS.length}</strong></span>
          </div>`
-      : '<div class="career-strip guest-note">登录账号后，正式对战、考级、幽灵赛与每日残局成绩将永久累计并解锁阶梯成就与筹码奖励。</div>';
+      : '';
 
     const filters: readonly (readonly [AchFilter, string])[] = [
       ['all', '全部'],
@@ -2779,22 +3407,22 @@ export class Hud {
       <div class="diegetic-note">
         已解锁球杆、单杆破百/大金铭牌、PAT/BU 考级证书与巡回赛奖杯会实时陈列在 3D 球厅墙面与奖杯柜中，切至「环视 [1]」视角即可近距离欣赏。
       </div>
-      <div class="hub-section">
-        <div class="hub-section-head">
+      <div class="drawer-section">
+        <div class="drawer-section-head">
           <h3>巡回赛冠军奖杯墙</h3>
           <span>已获 ${trophiesEarned.size} / ${TROPHY_IDS.length} · 奖金积分 ${eco?.orderOfMerit ?? 0}</span>
         </div>
         <div class="trophy-grid">${trophyCards}</div>
       </div>
-      <div class="hub-section">
-        <div class="hub-section-head">
+      <div class="drawer-section">
+        <div class="drawer-section-head">
           <h3>PAT / BU 考级认证档案</h3>
           <span>6 项认证</span>
         </div>
         <div class="trophy-exam-grid">${examCards}</div>
       </div>
-      <div class="hub-section">
-        <div class="hub-section-head">
+      <div class="drawer-section">
+        <div class="drawer-section-head">
           <h3>幽灵赛 &amp; 每日残局记录</h3>
           <span>幽灵总胜 ${stats?.ghostWins ?? 0} · 每日通关 ${stats?.dailyClears ?? 0}</span>
         </div>
@@ -2829,14 +3457,14 @@ export class Hud {
 
     const toolbarHtml = `
       <div class="lb-toolbar">
-        <div class="lb-scopes">
-          <button class="mini-btn ${scope === 'all' ? 'btn-primary' : ''}" data-lb-scope="all">综合榜</button>
-          <button class="mini-btn ${scope === 'online' ? 'btn-primary' : ''}" data-lb-scope="online">联机榜</button>
-          <button class="mini-btn ${scope === 'ai' ? 'btn-primary' : ''}" data-lb-scope="ai">人机榜</button>
+        <div class="ui-seg-group lb-scopes">
+          <button class="ui-seg ${scope === 'all' ? 'is-active' : ''}" data-lb-scope="all">综合榜</button>
+          <button class="ui-seg ${scope === 'online' ? 'is-active' : ''}" data-lb-scope="online">联机榜</button>
+          <button class="ui-seg ${scope === 'ai' ? 'is-active' : ''}" data-lb-scope="ai">人机榜</button>
         </div>
         <div class="lb-toolbar-right">
-          ${data ? `<span class="lb-total">共 ${data.totalPlayers} 位上榜球手</span>` : ''}
-          <button class="mini-btn" data-act="refresh-lb" ${this.leaderboardLoading ? 'disabled' : ''}>${this.leaderboardLoading ? '加载中' : '刷新'}</button>
+          ${data ? `<span class="lb-total">共 ${data.totalPlayers} 位</span>` : ''}
+          <button class="ui-ghost" data-act="refresh-lb" ${this.leaderboardLoading ? 'disabled' : ''}>${this.leaderboardLoading ? '加载中' : '刷新'}</button>
         </div>
       </div>
       <div class="lb-variants">
@@ -2875,7 +3503,7 @@ export class Hud {
     }
 
     if (this.leaderboardLoading && !data) {
-      return `${toolbarHtml}<div class="lb-empty lb-loading">正在读取最新排行榜...</div>`;
+      return `${toolbarHtml}<div class="lb-empty">正在读取最新排行榜...</div>`;
     }
 
     if (!data || data.entries.length === 0) {
@@ -2934,7 +3562,7 @@ export class Hud {
   }
 
   private bindSpinPad(): void {
-    const pad = this.q('[data-role="spin-pad"]');
+    const pad = this.nodes.spinPad;
     const updateFromEvent = (ev: PointerEvent): void => {
       const rect = pad.getBoundingClientRect();
       const cx = rect.left + rect.width / 2;
@@ -2989,8 +3617,8 @@ export class Hud {
   }
 
   private bindPowerBar(): void {
-    const bar = this.q('[data-role="power"]');
-    const track = this.q('[data-role="power-track"]');
+    const bar = this.nodes.power;
+    const track = this.nodes.powerTrack;
     const calcFrac = (clientY: number): number => {
       const rect = track.getBoundingClientRect();
       const travel = Math.max(84, Math.min(rect.height * 0.85, Math.max(84, window.innerHeight - this.powerStartY - 18)));
@@ -3102,7 +3730,7 @@ export class Hud {
     this.holdFired = false;
   }
 
-  private copyTextWithFallback(text: string, code: string): void {
+  private copyTextWithFallback(text: string, code: string, label = '邀请链接'): void {
     const fallbackCopy = (): boolean => {
       try {
         const ta = document.createElement('textarea');
@@ -3122,20 +3750,34 @@ export class Hud {
 
     if (window.isSecureContext && navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(text).then(
-        () => this.showToast(`邀请链接已复制 (${code})`),
+        () => this.showToast(`${label}已复制 (${code})`),
         () => {
           const ok = fallbackCopy();
-          this.showToast(ok ? `邀请链接已复制 (${code})` : `复制失败，请手动分享房间码 ${code}`, 2800);
+          this.showToast(ok ? `${label}已复制 (${code})` : `复制失败，请手动复制 ${code}`, 2800);
         },
       );
       return;
     }
     const ok = fallbackCopy();
-    this.showToast(ok ? `邀请链接已复制 (${code})` : `复制失败，请手动分享房间码 ${code}`, 2800);
+    this.showToast(ok ? `${label}已复制 (${code})` : `复制失败，请手动复制 ${code}`, 2800);
   }
 
   private bindGlobalClicks(): void {
     const repeatableActs = new Set(['nudge-left', 'nudge-right', 'el-up', 'el-down']);
+
+    window.addEventListener('pointerdown', (ev) => {
+      const target = ev.target as HTMLElement | null;
+      if (this.spinExpanded && (!target || !target.closest('[data-role="spin"]'))) {
+        this.spinExpanded = false;
+        this.nodes.spin.classList.remove('is-expanded');
+      }
+      if (
+        this.helpOpen &&
+        (!target || (!target.closest('[data-role="help-popover"]') && !target.closest('[data-act="toggle-help"]')))
+      ) {
+        this.closeHelp();
+      }
+    });
 
     this.root.addEventListener('pointerdown', (ev) => {
       if (ev.button !== 0) return;
@@ -3170,8 +3812,20 @@ export class Hud {
 
     this.root.addEventListener('keydown', (ev) => {
       const target = ev.target as HTMLInputElement | null;
+      if (ev.key === 'Escape') {
+        if (this.lastState && this.lastState.authState.status !== 'authenticated') {
+          return;
+        }
+        if (this.isHubOpen()) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.closeHub();
+        }
+        return;
+      }
       if (target?.dataset.input === 'login-username' && ev.key === 'Enter') {
         ev.preventDefault();
+        this.loginDraft = target.value;
         void this.submitLogin(this.loginDraft);
       }
     });
@@ -3183,22 +3837,25 @@ export class Hud {
         this.loginDraft = target.value;
         if (this.loginError) {
           this.loginError = '';
-          const errEl = this.menuEl.querySelector<HTMLElement>('[data-role="login-error"]');
+          const errEl = this.authGateEl.querySelector<HTMLElement>('[data-role="login-error"]');
           if (errEl) {
             errEl.textContent = '';
             errEl.classList.add('hidden');
           }
         }
-      } else if (target.dataset.input === 'name') {
-        this.playerName = target.value;
-        try {
-          localStorage.setItem('snooker_player_name', this.playerName);
-        } catch {
-          return;
-        }
       } else if (target.dataset.input === 'code') {
         this.joinCode = target.value.toUpperCase();
         target.value = this.joinCode;
+        const hasCode = this.joinCode.trim().length === 5;
+        this.menuEl
+          .querySelector<HTMLElement>('button[data-act="create-online"]')
+          ?.classList.toggle('ui-btn--primary', !hasCode);
+        this.menuEl
+          .querySelector<HTMLElement>('button[data-act="join-online"]')
+          ?.classList.toggle('ui-btn--primary', hasCode && !this.preferWatch);
+        this.menuEl
+          .querySelector<HTMLElement>('button[data-act="spectate-online"]')
+          ?.classList.toggle('ui-btn--primary', hasCode && this.preferWatch);
       } else if (target.dataset.range === 'volume') {
         this.actions.onUpdateSettings({ volume: Number(target.value) / 100 });
       } else if (target.dataset.range === 'sens') {
@@ -3220,14 +3877,33 @@ export class Hud {
         return;
       }
 
+      if (btn.dataset.family === 'chase') {
+        this.selectedVariant = this.lastChaseVariant;
+        this.selectedPlayers = this.lastChasePlayers;
+        this.ensureValidDrill();
+        this.lastRoomKey = '';
+        this.actions.onSelectVariant(this.selectedVariant, this.selectedPlayers);
+        if (this.lastState) this.renderMenu(this.lastState);
+        return;
+      }
+
       if (btn.dataset.preset) {
-        const preset = MENU_PRESETS.find((p) => p.id === btn.dataset.preset);
-        if (preset) {
-          const spec = getVariant(preset.variant);
-          this.selectedVariant = preset.variant;
-          if (preset.players !== null) {
-            this.selectedPlayers = preset.players;
-          } else if (!spec.supportedPlayers.includes(this.selectedPlayers)) {
+        const preset = btn.dataset.preset;
+        if (
+          preset === 'snooker' ||
+          preset === 'chinese8' ||
+          preset === 'chase9' ||
+          preset === 'chase6' ||
+          preset === 'chase4'
+        ) {
+          const spec = getVariant(preset);
+          this.selectedVariant = preset;
+          if (isChaseVariant(preset)) {
+            this.lastChaseVariant = preset;
+            if (!spec.supportedPlayers.includes(this.selectedPlayers)) {
+              this.selectedPlayers = this.lastChasePlayers;
+            }
+          } else {
             this.selectedPlayers = spec.defaultPlayers;
           }
           if (this.selectedPlayers > 2) this.onlineHandicap = false;
@@ -3238,18 +3914,23 @@ export class Hud {
         }
         return;
       }
+
       if (btn.dataset.players) {
         const spec = getVariant(this.selectedVariant);
         const count = Number(btn.dataset.players);
         if (spec.supportedPlayers.includes(count)) {
           this.selectedPlayers = count;
           if (count > 2) this.onlineHandicap = false;
+          if (isChaseVariant(this.selectedVariant)) {
+            this.lastChasePlayers = count;
+          }
           this.lastRoomKey = '';
           this.actions.onSelectVariant(this.selectedVariant, this.selectedPlayers);
           if (this.lastState) this.renderMenu(this.lastState);
         }
         return;
       }
+
       if (btn.dataset.tab) {
         const tab = btn.dataset.tab;
         if (tab === 'ai' || tab === 'practice' || tab === 'online' || tab === 'tour' || tab === 'challenge') {
@@ -3321,11 +4002,8 @@ export class Hud {
         if (this.lastState) this.renderMenu(this.lastState);
         return;
       }
-      if (btn.dataset.hubTab) {
-        const tab = btn.dataset.hubTab;
-        if (tab === 'armory' || tab === 'achievements' || tab === 'trophies' || tab === 'leaderboard') {
-          this.openHub(tab);
-        }
+      if (btn.dataset.hubTab && isDrawerTab(btn.dataset.hubTab)) {
+        this.openHub(btn.dataset.hubTab);
         return;
       }
       if (btn.dataset.achCat) {
@@ -3404,7 +4082,7 @@ export class Hud {
         return;
       }
       if (btn.dataset.stance) {
-        this.actions.onSetStance(btn.dataset.stance as Stance);
+        this.actions.onSetStance(btn.dataset.stance as TableStance);
         return;
       }
       if (btn.dataset.nom) {
@@ -3421,37 +4099,60 @@ export class Hud {
       }
 
       switch (btn.dataset.act) {
-        case 'login':
-          void this.submitLogin(this.loginDraft);
+        case 'login': {
+          const input = this.authGateEl.querySelector<HTMLInputElement>('input[data-input="login-username"]');
+          const raw = input ? input.value : this.loginDraft;
+          this.loginDraft = raw;
+          void this.submitLogin(raw);
           break;
+        }
+        case 'reroll-username': {
+          const next = this.actions.onRerollUsername();
+          this.lastSuggestedUsername = next;
+          this.loginDraft = next;
+          this.loginError = '';
+          const input = this.authGateEl.querySelector<HTMLInputElement>('input[data-input="login-username"]');
+          if (input) input.value = next;
+          const errEl = this.authGateEl.querySelector<HTMLElement>('[data-role="login-error"]');
+          if (errEl) {
+            errEl.textContent = '';
+            errEl.classList.add('hidden');
+          }
+          break;
+        }
         case 'quick-login':
           if (btn.dataset.username) {
             void this.submitLogin(btn.dataset.username);
           }
           break;
+        case 'copy-username': {
+          const username = this.lastState?.user?.username;
+          if (!username) break;
+          this.copyTextWithFallback(username, username, '用户名');
+          break;
+        }
         case 'logout':
+          this.lastSuggestedUsername = '';
           this.loginDraft = '';
           this.loginError = '';
           this.actions.onLogout();
           break;
+        case 'open-drawer': {
+          const tab = isDrawerTab(btn.dataset.drawer) ? btn.dataset.drawer : 'account';
+          this.openHub(tab);
+          break;
+        }
         case 'open-hub': {
-          const target = btn.dataset.hub;
-          const tab: HubTab =
-            target === 'achievements' || target === 'trophies' || target === 'leaderboard'
-              ? target
-              : 'armory';
+          const tab = isDrawerTab(btn.dataset.hub) ? btn.dataset.hub : 'armory';
           this.openHub(tab);
           break;
         }
         case 'close-hub':
           this.closeHub();
           break;
-        case 'jump-login': {
-          this.closeHub();
-          const input = this.menuEl.querySelector<HTMLInputElement>('input[data-input="login-username"]');
-          input?.focus();
+        case 'toggle-help':
+          this.toggleHelp();
           break;
-        }
         case 'refresh-lb':
           void this.loadLeaderboard(this.leaderboardScope, this.leaderboardVariant);
           break;
@@ -3485,7 +4186,6 @@ export class Hud {
           break;
         case 'start-ai':
           this.actions.onStartAi(
-            this.playerName.trim() || 'Player 1',
             this.selectedBestOf,
             this.selectedDiff,
             this.selectedVariant,
@@ -3496,7 +4196,6 @@ export class Hud {
           break;
         case 'start-practice':
           this.actions.onStartPractice(
-            this.playerName.trim() || 'Player 1',
             this.selectedDrill,
             this.selectedVariant,
             this.selectedPlayers,
@@ -3506,7 +4205,6 @@ export class Hud {
           break;
         case 'create-online':
           this.actions.onCreateOnline(
-            this.playerName.trim() || 'Player 1',
             this.selectedBestOf,
             this.selectedVariant,
             this.selectedPlayers,
@@ -3521,7 +4219,16 @@ export class Hud {
             this.showToast('请输入 5 位房间码');
             return;
           }
-          this.actions.onJoinOnline(this.playerName.trim() || 'Player 1', code);
+          this.actions.onJoinOnline(code);
+          break;
+        }
+        case 'spectate-online': {
+          const code = this.joinCode.trim().toUpperCase();
+          if (code.length !== 5) {
+            this.showToast('请输入 5 位房间码');
+            return;
+          }
+          this.actions.onSpectateOnline(code);
           break;
         }
         case 'rejoin':
@@ -3529,9 +4236,17 @@ export class Hud {
           this.actions.onRejoinOnline();
           break;
         case 'copy-invite': {
-          const code = this.lobbyEl.querySelector('.room-code')?.textContent?.trim() ?? '';
+          const code = this.lastState?.roomCode || this.lobbyEl.querySelector('.room-code')?.textContent?.trim() || '';
+          if (!code) break;
           const url = `${location.origin}${location.pathname}?room=${code}`;
-          this.copyTextWithFallback(url, code);
+          this.copyTextWithFallback(url, code, '邀请链接');
+          break;
+        }
+        case 'copy-watch': {
+          const code = this.lastState?.roomCode || this.lobbyEl.querySelector('.room-code')?.textContent?.trim() || '';
+          if (!code) break;
+          const url = `${location.origin}${location.pathname}?watch=${code}`;
+          this.copyTextWithFallback(url, code, '观战链接');
           break;
         }
         case 'leave-menu':
@@ -3547,7 +4262,8 @@ export class Hud {
           break;
         case 'toggle-spin':
           this.spinExpanded = !this.spinExpanded;
-          this.q('[data-role="spin"]').classList.toggle('expanded', this.spinExpanded);
+          if (this.spinExpanded) this.closeHelp();
+          this.nodes.spin.classList.toggle('is-expanded', this.spinExpanded);
           break;
         case 'fine-aim':
           this.actions.onToggleFineAim();
@@ -3579,12 +4295,6 @@ export class Hud {
         case 'cycle-rest':
           this.actions.onCycleRestPreference();
           break;
-        case 'cycle-bridge':
-          this.actions.onCycleBridgeAccessory();
-          break;
-        case 'cycle-cue':
-          this.actions.onCycleCueStyle();
-          break;
         case 'sight-focus':
           this.actions.onToggleSightFocus();
           break;
@@ -3603,8 +4313,6 @@ export class Hud {
       }
     });
   }
-
-  private currentAmbience = true;
 
   syncSettingsMirror(s: Settings): void {
     this.currentAmbience = s.ambience;
@@ -3697,15 +4405,15 @@ function renderMatchSummaryHtml(summary: MatchEndSummary | null): string {
 function describeTarget(g: GameState, nominated: number): { label: string; color: string } {
   if (g.phase === 'over') return { label: '本局结束', color: '#c9a65b' };
   if (g.freeBall) {
-    if (nominated > 0) return { label: `自由球 (${BALL_LABEL_ZH[nominated] ?? '红球'})`, color: hexCss(BALL_COLOR[nominated]) };
-    return { label: '自由球 (任意球)', color: '#ecd28e' };
+    if (nominated > 0) return { label: `自由球 ${BALL_LABEL_ZH[nominated] ?? '红球'}`, color: hexCss(BALL_COLOR[nominated]) };
+    return { label: '自由球', color: '#ecd28e' };
   }
-  if (g.phase === 'reds' && !g.onColour) return { label: '红球 (1)', color: hexCss(BALL_COLOR[1]) };
+  if (g.phase === 'reds' && !g.onColour) return { label: '红球', color: hexCss(BALL_COLOR[1]) };
   if (g.phase === 'reds' && g.onColour) {
     if (nominated >= YELLOW && nominated <= BLACK) {
       return { label: `${BALL_LABEL_ZH[nominated]}`, color: hexCss(BALL_COLOR[nominated]) };
     }
-    return { label: '任意彩球', color: '#ecd28e' };
+    return { label: '彩球', color: '#ecd28e' };
   }
   const c = g.nextColour;
   return {

@@ -7,19 +7,27 @@ import type { GameVariant } from './variants.ts';
 export const PROTOCOL = 1;
 export const BEST_OF = [1, 3, 5, 7, 9] as const;
 export const NAME_MAX = 16;
+export const MAX_SPECTATORS = 16;
 export const WS_CLOSE_REPLACED = 4000;
+
+export type RoomRole = 'player' | 'spectator';
 
 export interface Pose {
   m: number;
   ex: number; ey: number; ez: number;
   cx: number; cz: number;
   dx: number; dz: number; el: number; oa: number; ob: number; pull: number;
+  ch?: number;
 }
 
 export interface PlayerInfo {
   name: string;
   online: boolean;
   ready: boolean;
+}
+
+export interface SpectatorInfo {
+  name: string;
 }
 
 export type RoomError = 'noRoom' | 'full' | 'bad' | 'version';
@@ -38,33 +46,40 @@ export type ClientMsg =
       cueBag?: CueBagSpec;
     }
   | { t: 'join'; v: number; name: string; code: string; cueBag?: CueBagSpec }
+  | { t: 'spectate'; v: number; name: string; code: string }
   | { t: 'rejoin'; v: number; code: string; token: string }
   | { t: 'shoot'; cmd: ShotCmd }
   | { t: 'decide'; what: 'putBack' | 'replace' }
   | { t: 'concede' }
   | { t: 'next' }
   | { t: 'pose'; p: Pose }
+  | { t: 'chalk'; amount: number }
   | { t: 'ping'; ts: number };
 
+export type RoomMsg = {
+  t: 'room';
+  code: string;
+  bestOf: number;
+  variant: GameVariant;
+  playerCount: number;
+  tableTier: TableTierId;
+  setupMode: SetupMode;
+  handicap: boolean;
+  handicapPlan: HandicapPlan | null;
+  seatBags: CueBagSpec[];
+  seatMaintenance?: CueMaintenanceState[];
+  players: PlayerInfo[];
+  spectators: SpectatorInfo[];
+  state: GameState | null;
+} & (
+  | { role: 'player'; seat: number; token: string }
+  | { role: 'spectator'; seat: null; token: null }
+);
+
 export type ServerMsg =
-  | {
-      t: 'room';
-      code: string;
-      seat: number;
-      token: string;
-      bestOf: number;
-      variant: GameVariant;
-      playerCount: number;
-      tableTier: TableTierId;
-      setupMode: SetupMode;
-      handicap: boolean;
-      handicapPlan: HandicapPlan | null;
-      seatBags: CueBagSpec[];
-      seatMaintenance?: CueMaintenanceState[];
-      players: PlayerInfo[];
-      state: GameState | null;
-    }
+  | RoomMsg
   | { t: 'players'; players: PlayerInfo[] }
+  | { t: 'spectators'; spectators: SpectatorInfo[] }
   | { t: 'frame'; state: GameState }
   | {
       t: 'shot';
@@ -77,5 +92,6 @@ export type ServerMsg =
   | { t: 'update'; state: GameState; calls: Call[] }
   | { t: 'reject'; state: GameState | null }
   | { t: 'pose'; seat: number; p: Pose }
+  | { t: 'chalk'; seat: number; chalk: number }
   | { t: 'error'; code: RoomError }
   | { t: 'pong'; ts: number };

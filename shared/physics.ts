@@ -175,7 +175,7 @@ export class World {
     return h >>> 0;
   }
 
-  strike(shot: Shot, physics?: Partial<CuePhysicsProfile>): boolean {
+  strike(shot: Shot, physicsOrMuTip?: Partial<CuePhysicsProfile> | number): boolean {
     if (this.state[CUE] !== ST_REST) return false;
     const hl = Math.sqrt(shot.dx * shot.dx + shot.dz * shot.dz);
     const el = Math.sqrt(shot.ec * shot.ec + shot.es * shot.es);
@@ -192,10 +192,11 @@ export class World {
       ob *= PHYS.maxOffset / om;
     }
     const oc = Math.sqrt(1 - oa * oa - ob * ob);
+    const physics = typeof physicsOrMuTip === 'number' ? undefined : physicsOrMuTip;
     const cueMass = physics?.cueMass ?? PHYS.cueMass;
     const cueEndMass = physics?.cueEndMass ?? PHYS.cueEndMass;
     const eTip = physics?.eTip ?? PHYS.eTip;
-    const muTip = physics?.muTip ?? PHYS.muTip;
+    const muTip = typeof physicsOrMuTip === 'number' ? physicsOrMuTip : (physics?.muTip ?? PHYS.muTip);
     const maxSpeedScale = physics?.maxCueSpeedScale ?? 1;
     const maxSpeed = maxSpeedScale === 1 ? this.spec.maxCueSpeed : this.spec.maxCueSpeed * maxSpeedScale;
     const v0 = Math.min(Math.max(shot.speed, 0), maxSpeed);
@@ -230,12 +231,13 @@ export class World {
     const jn = jx * nx + jy * ny + jz * nz;
     const tx = jx - jn * nx, ty = jy - jn * ny, tz = jz - jn * nz;
     const jt = Math.sqrt(tx * tx + ty * ty + tz * tz);
+    const tipMu = Number.isFinite(muTip) && muTip > 0 ? muTip : PHYS.muTip;
     const k = CUE * 3;
     let miscue = false;
-    if (jt > muTip * jn) {
+    if (jt > tipMu * jn) {
       miscue = true;
       const jn2 = 0.45 * jn;
-      const s = jt > 0 ? (muTip * 0.5 * jn2) / jt : 0;
+      const s = jt > 0 ? (tipMu * 0.5 * jn2) / jt : 0;
       jx = jn2 * nx + s * tx;
       jy = jn2 * ny + s * ty;
       jz = jn2 * nz + s * tz;

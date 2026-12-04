@@ -8,12 +8,15 @@ import { TABLE_SPECS } from '../shared/variants.ts';
 import {
   BRIDGE_ACCESSORIES,
   BRIDGE_POSTURES,
+  POSTURE_HYSTERESIS,
   computeBridgePlacement,
+  createBridgeLocalSurfaceFn,
   getBridgeAccessoryMeta,
   getBridgePostureMeta,
   isBridgeAccessoryId,
   nextBridgeAccessory,
   parseBridgeAccessory,
+  smoothTableSurfaceY,
   tableSurfaceY,
 } from '../src/game/bridge.ts';
 import type { BridgeAccessoryId, BridgePosture } from '../src/game/bridge.ts';
@@ -712,4 +715,160 @@ test('computeBridgePlacement computes obstacle-aware armFloorY for rails, balls,
       `${spec.id} on-rail armFloorY must be relative to surfaceY`,
     );
   }
+});
+
+test('computeBridgePlacement hysteresis eliminates posture chatter at rail-side, rail-frozen, elevated, and rest boundaries', () => {
+  const spec = TABLE_SPECS.snooker12;
+
+  const sideBandDist = 0.5 * (POSTURE_HYSTERESIS.leftSideRailEnter + POSTURE_HYSTERESIS.leftSideRailExit);
+  const fromOpen = computeBridgePlacement({
+    cueX: -0.9,
+    cueZ: -spec.hw + sideBandDist,
+    dx: 1,
+    dz: 0,
+    el: 0.04,
+    oa: 0,
+    ob: 0,
+    spec,
+    previousPosture: { posture: 'open', railSide: 0, usingRest: false },
+  });
+  const fromSide = computeBridgePlacement({
+    cueX: -0.9,
+    cueZ: -spec.hw + sideBandDist,
+    dx: 1,
+    dz: 0,
+    el: 0.04,
+    oa: 0,
+    ob: 0,
+    spec,
+    previousPosture: { posture: 'rail-side', railSide: -1, usingRest: false },
+  });
+  const pastExit = computeBridgePlacement({
+    cueX: -0.9,
+    cueZ: -spec.hw + POSTURE_HYSTERESIS.leftSideRailExit + 0.01,
+    dx: 1,
+    dz: 0,
+    el: 0.04,
+    oa: 0,
+    ob: 0,
+    spec,
+    previousPosture: { posture: 'rail-side', railSide: -1, usingRest: false },
+  });
+  assert.equal(fromOpen.posture, 'open');
+  assert.equal(fromSide.posture, 'rail-side');
+  assert.equal(fromSide.railSide, -1);
+  assert.equal(pastExit.posture, 'open');
+
+  const archBandEl = 0.092;
+  const openAtElevBand = computeBridgePlacement({
+    cueX: -1.048,
+    cueZ: 0.14,
+    dx: 1,
+    dz: 0,
+    el: archBandEl,
+    oa: 0,
+    ob: 0,
+    spec,
+    previousPosture: { posture: 'open', railSide: 0, usingRest: false },
+  });
+  const elevAtElevBand = computeBridgePlacement({
+    cueX: -1.048,
+    cueZ: 0.14,
+    dx: 1,
+    dz: 0,
+    el: archBandEl,
+    oa: 0,
+    ob: 0,
+    spec,
+    previousPosture: { posture: 'elevated', railSide: 0, usingRest: false },
+  });
+  assert.ok(
+    openAtElevBand.archHeight > POSTURE_HYSTERESIS.raisedArchExit
+      && openAtElevBand.archHeight < POSTURE_HYSTERESIS.raisedArchEnter,
+    `test elevation must place archHeight inside hysteresis band, got ${openAtElevBand.archHeight}`,
+  );
+  assert.equal(openAtElevBand.posture, 'open');
+  assert.equal(elevAtElevBand.posture, 'elevated');
+
+  const frozenCueX = -spec.hl + spec.ballR + 0.060;
+  const overAtFrozenBand = computeBridgePlacement({
+    cueX: frozenCueX,
+    cueZ: 0,
+    dx: 1,
+    dz: 0,
+    el: 0.08,
+    oa: 0,
+    ob: 0,
+    spec,
+    previousPosture: { posture: 'rail-over', railSide: 0, usingRest: false },
+  });
+  const frozenAtFrozenBand = computeBridgePlacement({
+    cueX: frozenCueX,
+    cueZ: 0,
+    dx: 1,
+    dz: 0,
+    el: 0.08,
+    oa: 0,
+    ob: 0,
+    spec,
+    previousPosture: { posture: 'rail-frozen', railSide: 0, usingRest: false },
+  });
+  assert.equal(overAtFrozenBand.posture, 'rail-over');
+  assert.equal(frozenAtFrozenBand.posture, 'rail-frozen');
+
+  const restBandZ = -spec.hw + 0.525;
+  const handAtRestBand = computeBridgePlacement({
+    cueX: 0,
+    cueZ: restBandZ,
+    dx: 1,
+    dz: 0,
+    el: 0.04,
+    oa: 0,
+    ob: 0,
+    spec,
+    previousPosture: { posture: 'open', railSide: 0, usingRest: false },
+  });
+  const restAtRestBand = computeBridgePlacement({
+    cueX: 0,
+    cueZ: restBandZ,
+    dx: 1,
+    dz: 0,
+    el: 0.04,
+    oa: 0,
+    ob: 0,
+    spec,
+    previousPosture: { posture: 'rest', railSide: 0, usingRest: true },
+  });
+  assert.equal(handAtRestBand.usingRest, false);
+  assert.equal(restAtRestBand.usingRest, true);
+});
+
+test('smoothTableSurfaceY and createBridgeLocalSurfaceFn vary continuously across cushion nose without cliffs', () => {
+  const spec = TABLE_SPECS.snooker12;
+  assert.equal(smoothTableSurfaceY(0, 0, spec), 0);
+  assert.ok(Math.abs(smoothTableSurfaceY(0, spec.hw + spec.cushionW + 0.02, spec) - spec.railTopH) < 1e-6);
+
+  const placement = computeBridgePlacement({
+    cueX: -0.6,
+    cueZ: -spec.hw + 0.05,
+    dx: 1,
+    dz: 0,
+    el: 0.04,
+    oa: 0,
+    ob: 0,
+    spec,
+  });
+  const localSurf = createBridgeLocalSurfaceFn(placement, spec);
+  assert.equal(localSurf(0, 0), 0);
+
+  let prevY = localSurf(0, 0);
+  let maxDeltaMm = 0;
+  for (let lz = 0; lz >= -0.14; lz -= 0.001) {
+    const y = localSurf(0, lz);
+    const deltaMm = Math.abs(y - prevY) * 1000;
+    if (deltaMm > maxDeltaMm) maxDeltaMm = deltaMm;
+    prevY = y;
+  }
+  assert.ok(maxDeltaMm < 3.5, `local surface must ramp smoothly across cushion lip (< 3.5mm per 1mm step), got ${maxDeltaMm.toFixed(2)}mm`);
+  assert.ok(localSurf(0, -0.13) > spec.noseH * 0.9, 'far outer finger over side cushion must see full cushion height');
 });

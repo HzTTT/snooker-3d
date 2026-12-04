@@ -9,9 +9,10 @@ import { BED_HEIGHT, ROOM_H, ROOM_HX, ROOM_HZ } from '../../shared/constants.ts'
 import type { ExamGrade, TrophyId } from '../../shared/modes.ts';
 import { getCueStyle } from '../../shared/progression.ts';
 import type { CueStyleId } from '../../shared/progression.ts';
+import { acquireCueSurfaceMaps } from './cueMaps.ts';
 import { box, worldUV } from './geo.ts';
 import type { Materials } from './materials.ts';
-import { cueTexture, paintingTexture, plaqueTexture } from './textures.ts';
+import { paintingTexture, plaqueTexture } from './textures.ts';
 
 export const FLOOR_Y = -BED_HEIGHT;
 export const CEILING_Y = ROOM_H - BED_HEIGHT;
@@ -211,7 +212,9 @@ export interface Room {
   wallLights: THREE.PointLight[];
   hemi: THREE.HemisphereLight;
   scoreboard: Scoreboard;
+  staticShadowReceivers: THREE.Mesh[];
   updateTrophyRoom(state: TrophyRoomState | null, textureScale: 0.5 | 1): void;
+  refreshRackCues(textureScale: 0.5 | 1): void;
   getTrophyVersion(): number;
   getEnvMaterials(): THREE.MeshStandardMaterial[];
 }
@@ -651,10 +654,12 @@ function armchair(): THREE.BufferGeometry {
 export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Room {
   const group = new THREE.Group();
   group.name = 'room';
+  const staticShadowReceivers: THREE.Mesh[] = [];
   const mesh = (g: THREE.BufferGeometry, key: keyof Materials, receive = true): THREE.Mesh => {
     const m = new THREE.Mesh(g, mat[key]);
     m.userData.matKey = key;
     m.receiveShadow = receive;
+    if (receive) staticShadowReceivers.push(m);
     group.add(m);
     return m;
   };
@@ -797,19 +802,15 @@ export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Roo
   const rackTipGeo = new THREE.CylinderGeometry(0.0046, 0.0053, 0.007, 12).translate(0, 0.7275, 0);
 
   let dynamicRackMaterials: THREE.MeshStandardMaterial[] = [];
-  let dynamicRackTextures: THREE.Texture[] = [];
 
   const clearRackCues = (): void => {
     rackCueGroup.clear();
     for (const m of dynamicRackMaterials) m.dispose();
-    for (const tex of dynamicRackTextures) tex.dispose();
     dynamicRackMaterials = [];
-    dynamicRackTextures = [];
   };
 
   const rebuildRackCues = (state: TrophyRoomState | null, textureScale: 0.5 | 1): void => {
     clearRackCues();
-    const texturesByStyle = new Map<CueStyleId, THREE.Texture>();
     const slotStyles: (CueStyleId | null)[] = RACK_SLOT_ZS.map(() => null);
 
     if (!state) {
@@ -829,19 +830,13 @@ export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Roo
       const styleId = slotStyles[i];
       if (!styleId) continue;
 
-      let tex = texturesByStyle.get(styleId);
-      if (!tex) {
-        tex = cueTexture(textureScale, styleId);
-        texturesByStyle.set(styleId, tex);
-        dynamicRackTextures.push(tex);
-      }
-
+      const maps = acquireCueSurfaceMaps(styleId, textureScale, false);
       const visual = getCueStyle(styleId).visual;
       const isCarbon = visual.pattern === 'carbon';
       const isHouseGuestCue = !state && i === 1;
 
       const shaftMat = new THREE.MeshStandardMaterial({
-        map: tex,
+        map: maps.shaftAlbedo,
         color: isHouseGuestCue ? 0xdfd4c0 : 0xffffff,
         roughness: isCarbon ? 0.52 : 0.34,
         metalness: isCarbon ? 0.14 : 0,
@@ -907,7 +902,7 @@ export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Roo
     frameArts.push({ material: artMat, texture: initialTex, key: `painting:${i}` });
   });
   mesh(mergeGeometries(frames), 'brass', false);
-
+  let lastState: TrophyRoomState | null = null;
   let lastStateSig = '';
   let lastRackSig = '';
   let trophyVersion = 0;
@@ -915,6 +910,7 @@ export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Roo
   const updateTrophyRoom = (state: TrophyRoomState | null, textureScale: 0.5 | 1): void => {
     const sig = buildTrophyStateSignature(state, textureScale);
     if (sig === lastStateSig) return;
+    lastState = state;
     lastStateSig = sig;
     trophyVersion += 1;
 
@@ -959,6 +955,10 @@ export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Roo
     }
   };
 
+  const refreshRackCues = (textureScale: 0.5 | 1): void => {
+    rebuildRackCues(lastState, textureScale);
+  };
+
   updateTrophyRoom(null, initialTextureScale);
 
   return {
@@ -970,7 +970,9 @@ export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Roo
     wallLights,
     hemi,
     scoreboard,
+    staticShadowReceivers,
     updateTrophyRoom,
+    refreshRackCues,
     getTrophyVersion: () => trophyVersion,
     getEnvMaterials: () => [...trophyRig.envMaterials, ...dynamicRackMaterials],
   };

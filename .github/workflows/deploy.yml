@@ -1,0 +1,170 @@
+name: Deploy Production
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "research/**"
+      - "decisions.tsv"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Production build
+        run: npm run build
+
+      - name: Package release archive
+        run: |
+          tar -czf release.tgz dist server shared package.json package-lock.json tsconfig.json
+          grep -oE '/assets/index-[^"]+\.js' dist/index.html > expected-bundle.txt
+          cat expected-bundle.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: |
+            release.tgz
+            expected-bundle.txt
+          retention-days: 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: production
+      url: https://snooker.hongzaitou.top
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-bundle
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Atomic deploy with preflight and rollback
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_DIR: ${{ secrets.DEPLOY_DIR }}
+          DEPLOY_SERVICE: ${{ secrets.DEPLOY_SERVICE }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          SHORT_SHA="${RELEASE_SHA:0:12}"
+          scp -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
+            release.tgz "${DEPLOY_USER}@${DEPLOY_HOST}:/tmp/snooker-release-${SHORT_SHA}.tgz"
+
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
+            "${DEPLOY_USER}@${DEPLOY_HOST}" \
+            "DEPLOY_DIR='${DEPLOY_DIR}' DEPLOY_SERVICE='${DEPLOY_SERVICE}' SHORT_SHA='${SHORT_SHA}' bash -s" <<'REMOTE'
+          set -euo pipefail
+
+          RELEASE_TGZ="/tmp/snooker-release-${SHORT_SHA}.tgz"
+          BACKUP_TGZ="/tmp/snooker-backup-${SHORT_SHA}.tgz"
+          STAGE_DIR="${DEPLOY_DIR}/.staging-${SHORT_SHA}"
+
+          cleanup() {
+            rm -rf "$STAGE_DIR" "$RELEASE_TGZ"
+          }
+          trap cleanup EXIT
+
+          tar -C "$DEPLOY_DIR" -czf "$BACKUP_TGZ" dist server shared package.json package-lock.json tsconfig.json
+          ls -1t /tmp/snooker-backup-*.tgz 2>/dev/null | tail -n +6 | xargs -r rm -f
+
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+          tar -C "$STAGE_DIR" -xzf "$RELEASE_TGZ"
+
+          /opt/node/bin/node --input-type=module -e "
+            await import('${STAGE_DIR}/shared/rules.ts');
+            await import('${STAGE_DIR}/shared/progression.ts');
+            await import('${STAGE_DIR}/shared/protocol.ts');
+            await import('${STAGE_DIR}/server/lobby.ts');
+            console.log('PREFLIGHT_OK');
+          "
+
+          NEED_NPM_CI=0
+          if ! cmp -s "${DEPLOY_DIR}/package-lock.json" "${STAGE_DIR}/package-lock.json"; then
+            NEED_NPM_CI=1
+          fi
+
+          rm -rf "${DEPLOY_DIR}/dist.old" "${DEPLOY_DIR}/server.old" "${DEPLOY_DIR}/shared.old"
+          mv "${DEPLOY_DIR}/dist" "${DEPLOY_DIR}/dist.old" && mv "${STAGE_DIR}/dist" "${DEPLOY_DIR}/dist"
+          mv "${DEPLOY_DIR}/server" "${DEPLOY_DIR}/server.old" && mv "${STAGE_DIR}/server" "${DEPLOY_DIR}/server"
+          mv "${DEPLOY_DIR}/shared" "${DEPLOY_DIR}/shared.old" && mv "${STAGE_DIR}/shared" "${DEPLOY_DIR}/shared"
+          cp "${STAGE_DIR}/package.json" "${STAGE_DIR}/package-lock.json" "${STAGE_DIR}/tsconfig.json" "${DEPLOY_DIR}/"
+          rm -rf "${DEPLOY_DIR}/dist.old" "${DEPLOY_DIR}/server.old" "${DEPLOY_DIR}/shared.old"
+
+          if [ "$NEED_NPM_CI" -eq 1 ]; then
+            PATH="/opt/node/bin:$PATH" npm --prefix "$DEPLOY_DIR" ci --omit=dev
+          fi
+
+          sudo -n systemctl restart "$DEPLOY_SERVICE"
+
+          READY=0
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            if curl -fsS --max-time 3 http://127.0.0.1:8787/api/leaderboard >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 1
+          done
+
+          if [ "$READY" -ne 1 ]; then
+            echo "Local health check failed; rolling back from ${BACKUP_TGZ}" >&2
+            rm -rf "${DEPLOY_DIR}/dist" "${DEPLOY_DIR}/server" "${DEPLOY_DIR}/shared"
+            tar -C "$DEPLOY_DIR" -xzf "$BACKUP_TGZ"
+            sudo -n systemctl restart "$DEPLOY_SERVICE"
+            exit 1
+          fi
+
+          sudo -n systemctl is-active --quiet "$DEPLOY_SERVICE"
+          echo "REMOTE_DEPLOY_OK"
+          REMOTE
+
+      - name: Verify live production endpoint
+        env:
+          DEPLOY_HEALTH_URL: ${{ secrets.DEPLOY_HEALTH_URL }}
+        run: |
+          EXPECTED_JS="$(cat expected-bundle.txt)"
+          HTML="$(curl -fsS --max-time 15 "${DEPLOY_HEALTH_URL}/")"
+          echo "$HTML" | grep -Fq "$EXPECTED_JS"
+          curl -fsS --max-time 15 "${DEPLOY_HEALTH_URL}${EXPECTED_JS}" >/dev/null
+          curl -fsS --max-time 15 "${DEPLOY_HEALTH_URL}/api/leaderboard?scope=overall&limit=1" >/dev/null
+          echo "LIVE_VERIFY_OK (${EXPECTED_JS})"

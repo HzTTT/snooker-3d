@@ -1,8 +1,10 @@
+import { CHALK_INITIAL, applyChalk } from './chalk.ts';
 import { CUE, NUM_BALLS, PHYS } from './constants.ts';
 import { MAX_ELEVATION, cueClear } from './cue.ts';
 import {
   DEFAULT_CUE_BAG,
   FULL_CUE_MAINTENANCE,
+  applyInFrameChalkToPhysics,
   normalizeMaintenanceState,
   resolveShotPhysics,
 } from './equipment.ts';
@@ -110,7 +112,8 @@ export function startShot(
   }
   world.setLayout(pre.xz, pre.on);
   world.events.length = 0;
-  return world.strike(shot, physics) ? pre : null;
+  const effectivePhysics = applyInFrameChalkToPhysics(physics, s.chalk?.[s.turn] ?? CHALK_INITIAL);
+  return world.strike(shot, effectivePhysics) ? pre : null;
 }
 
 export class Match {
@@ -238,7 +241,7 @@ export class Match {
     this.updateSnookerDeficitTracking(pre);
     const duration = this.world.simulate(MAX_SHOT_SECONDS);
     const hash = this.world.hash();
-    const seen = observeShot(this.world, pre, cmd.nominated);
+    const seen = observeShot(this.world, pre, cmd.nominated, cmd.shot);
     const { state, calls } = applyShot(pre, seen.nominated, seen.outcome);
     const telemetry = classifyShotTelemetry(
       pre,
@@ -275,6 +278,7 @@ export class Match {
       consecFouls: s.consecFouls.slice(),
       lastDeltas: new Array<number>(this.playerCount).fill(0),
       lastChaseKind: null,
+      chalk: s.chalk.slice(),
     };
     const calls: Call[] = [];
     const nextSeat = (seat + 1) % this.playerCount;
@@ -293,6 +297,24 @@ export class Match {
     }
     this.state = state;
     return { state, calls };
+  }
+
+  chalk(seat: number, amount: number): number | null {
+    if (
+      this.state.phase === 'over' ||
+      !Number.isInteger(seat) ||
+      seat < 0 ||
+      seat >= this.playerCount ||
+      !finite(amount) ||
+      amount <= 0 ||
+      amount > 1
+    ) {
+      return null;
+    }
+    const nextChalk = this.state.chalk.slice();
+    nextChalk[seat] = applyChalk(nextChalk[seat] ?? CHALK_INITIAL, amount);
+    this.state = { ...this.state, chalk: nextChalk };
+    return nextChalk[seat];
   }
 
   next(): GameState | null {

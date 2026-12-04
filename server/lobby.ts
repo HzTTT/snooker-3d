@@ -14,8 +14,8 @@ import type { CueBagSpec, CueMaintenanceState, SetupMode, TableTierId } from '..
 import { Match, isShotCmd } from '../shared/match.ts';
 import { INITIAL_RATING, computeHandicap, isCueStyleId } from '../shared/progression.ts';
 import type { HandicapPlan } from '../shared/progression.ts';
-import { BEST_OF, NAME_MAX, PROTOCOL } from '../shared/protocol.ts';
-import type { PlayerInfo, Pose, RoomError, ServerMsg } from '../shared/protocol.ts';
+import { BEST_OF, MAX_SPECTATORS, NAME_MAX, PROTOCOL } from '../shared/protocol.ts';
+import type { PlayerInfo, Pose, RoomError, ServerMsg, SpectatorInfo } from '../shared/protocol.ts';
 import type { GameState } from '../shared/rules.ts';
 import { computeTpa } from '../shared/telemetry.ts';
 import type { ShotTag } from '../shared/telemetry.ts';
@@ -101,6 +101,15 @@ interface Seat {
   ready: boolean;
 }
 
+interface Spectator {
+  name: string;
+  conn: Conn;
+}
+
+type RoomMember =
+  | { kind: 'player'; room: Room; seat: number }
+  | { kind: 'spectator'; room: Room; spectator: Spectator };
+
 interface Room {
   code: string;
   bestOf: number;
@@ -113,6 +122,7 @@ interface Room {
   seatBags: CueBagSpec[];
   seatMaintenance: CueMaintenanceState[];
   seats: (Seat | null)[];
+  spectators: Map<Conn, Spectator>;
   match: Match | null;
   emptySince: number | null;
   busyUntil: number;
@@ -151,12 +161,24 @@ function cleanPose(p: unknown): Pose | null {
     if (typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > 100) return null;
     out[k] = v;
   }
+  if (src.ch !== undefined) {
+    if (typeof src.ch !== 'number' || !Number.isFinite(src.ch) || src.ch < 0 || src.ch > 1) return null;
+    out.ch = src.ch;
+  }
   return out;
 }
 
-function cleanName(name: unknown, seat: number): string {
+function cleanLabel(name: unknown, fallback: string): string {
   const text = typeof name === 'string' ? name.replace(/[\u0000-\u001f\u007f]/g, '').trim() : '';
-  return Array.from(text).slice(0, NAME_MAX).join('') || `Player ${seat + 1}`;
+  return Array.from(text).slice(0, NAME_MAX).join('') || fallback;
+}
+
+function cleanName(name: unknown, seat: number): string {
+  return cleanLabel(name, `Player ${seat + 1}`);
+}
+
+function cleanSpectatorName(name: unknown, index: number): string {
+  return cleanLabel(name, `Spectator ${index + 1}`);
 }
 
 function cleanCueBag(raw: unknown): CueBagSpec {
@@ -174,7 +196,7 @@ function cleanCueBag(raw: unknown): CueBagSpec {
 
 export class Lobby {
   private readonly rooms = new Map<string, Room>();
-  private readonly where = new Map<Conn, { room: Room; seat: number }>();
+  private readonly where = new Map<Conn, RoomMember>();
   private readonly now: () => number;
   private readonly hooks: LobbyHooks;
 
@@ -208,6 +230,9 @@ export class Lobby {
       case 'join':
         this.join(conn, msg);
         return;
+      case 'spectate':
+        this.spectate(conn, msg);
+        return;
       case 'rejoin':
         this.rejoin(conn, msg);
         return;
@@ -220,13 +245,32 @@ export class Lobby {
       this.fail(conn, 'noRoom');
       return;
     }
+    if (at.kind === 'spectator') {
+      if (msg.t === 'pose') return;
+      if (
+        msg.t === 'shoot' ||
+        msg.t === 'decide' ||
+        msg.t === 'concede' ||
+        msg.t === 'chalk' ||
+        msg.t === 'next'
+      ) {
+        conn.send({ t: 'reject', state: at.room.match?.state ?? null });
+        return;
+      }
+      this.fail(conn, 'bad');
+      return;
+    }
     const { room, seat } = at;
 
     if (msg.t === 'pose') {
       const p = cleanPose(msg.p);
       if (p) {
+        const poseMsg: ServerMsg = { t: 'pose', seat, p };
         for (let i = 0; i < room.seats.length; i++) {
-          if (i !== seat) room.seats[i]?.conn?.send({ t: 'pose', seat, p });
+          if (i !== seat) room.seats[i]?.conn?.send(poseMsg);
+        }
+        for (const sp of room.spectators.values()) {
+          sp.conn.send(poseMsg);
         }
       }
       return;
@@ -337,6 +381,20 @@ export class Lobby {
         });
         return;
       }
+      case 'chalk': {
+        const amount = msg.amount;
+        if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0 || amount > 1) {
+          this.fail(conn, 'bad');
+          return;
+        }
+        const next = match.chalk(seat, amount);
+        if (next === null) {
+          conn.send({ t: 'reject', state: match.state });
+          return;
+        }
+        this.broadcast(room, { t: 'chalk', seat, chalk: next });
+        return;
+      }
       case 'next': {
         const me = room.seats[seat];
         if (match.state.phase !== 'over' || !me) {
@@ -372,6 +430,11 @@ export class Lobby {
     const at = this.where.get(conn);
     if (!at) return;
     this.where.delete(conn);
+    if (at.kind === 'spectator') {
+      at.room.spectators.delete(conn);
+      this.broadcastSpectators(at.room);
+      return;
+    }
     const seat = at.room.seats[at.seat];
     if (seat?.conn === conn) seat.conn = null;
     if (!at.room.seats.some((s) => s?.conn)) at.room.emptySince = this.now();
@@ -381,7 +444,14 @@ export class Lobby {
   sweep(): void {
     const limit = this.now() - ROOM_TTL_MS;
     for (const [code, room] of this.rooms) {
-      if (room.emptySince !== null && room.emptySince <= limit) this.rooms.delete(code);
+      if (room.emptySince !== null && room.emptySince <= limit) {
+        this.rooms.delete(code);
+        for (const sp of room.spectators.values()) {
+          this.where.delete(sp.conn);
+          this.fail(sp.conn, 'noRoom');
+        }
+        room.spectators.clear();
+      }
     }
   }
 
@@ -454,6 +524,7 @@ export class Lobby {
 
   private broadcast(room: Room, msg: ServerMsg): void {
     for (const s of room.seats) s?.conn?.send(msg);
+    for (const sp of room.spectators.values()) sp.conn.send(msg);
   }
 
   private players(room: Room): PlayerInfo[] {
@@ -471,10 +542,23 @@ export class Lobby {
     return { ...normalizeMaintenanceState(this.hooks.resolvePlayerMaintenance(playerName)) };
   }
 
+  private spectators(room: Room): SpectatorInfo[] {
+    return Array.from(room.spectators.values(), (s) => ({ name: s.name }));
+  }
+
+  private broadcastSpectators(room: Room, except?: Conn): void {
+    const msg: ServerMsg = { t: 'spectators', spectators: this.spectators(room) };
+    for (const s of room.seats) s?.conn?.send(msg);
+    for (const sp of room.spectators.values()) {
+      if (sp.conn !== except) sp.conn.send(msg);
+    }
+  }
+
   private sendRoom(room: Room, seat: number): void {
     const s = room.seats[seat];
     s?.conn?.send({
       t: 'room',
+      role: 'player',
       code: room.code,
       seat,
       token: s.token,
@@ -488,6 +572,29 @@ export class Lobby {
       seatBags: room.seatBags.map((bag) => ({ ...bag })),
       seatMaintenance: room.seatMaintenance.map((m) => ({ ...m })),
       players: this.players(room),
+      spectators: this.spectators(room),
+      state: room.match?.state ?? null,
+    });
+  }
+
+  private sendSpectatorRoom(room: Room, conn: Conn): void {
+    conn.send({
+      t: 'room',
+      role: 'spectator',
+      code: room.code,
+      seat: null,
+      token: null,
+      bestOf: room.bestOf,
+      variant: room.variant,
+      playerCount: room.playerCount,
+      tableTier: room.tableTier,
+      setupMode: room.setupMode,
+      handicap: room.handicap,
+      handicapPlan: room.handicapPlan,
+      seatBags: room.seatBags.map((bag) => ({ ...bag })),
+      seatMaintenance: room.seatMaintenance.map((m) => ({ ...m })),
+      players: this.players(room),
+      spectators: this.spectators(room),
       state: room.match?.state ?? null,
     });
   }
@@ -503,7 +610,7 @@ export class Lobby {
     }
     s.conn = conn;
     room.emptySince = null;
-    this.where.set(conn, { room, seat });
+    this.where.set(conn, { kind: 'player', room, seat });
   }
 
   private create(conn: Conn, msg: Record<string, unknown>): void {
@@ -592,6 +699,7 @@ export class Lobby {
       seatBags,
       seatMaintenance,
       seats,
+      spectators: new Map<Conn, Spectator>(),
       match: null,
       emptySince: null,
       busyUntil: 0,
@@ -647,10 +755,36 @@ export class Lobby {
         raceTargets: handicapPlan?.enabled ? handicapPlan.raceTargets : undefined,
       });
       for (let i = 0; i < room.seats.length; i++) this.sendRoom(room, i);
+      for (const sp of room.spectators.values()) this.sendSpectatorRoom(room, sp.conn);
     } else {
       this.sendRoom(room, slot);
       this.broadcast(room, { t: 'players', players: this.players(room) });
     }
+  }
+
+  private spectate(conn: Conn, msg: Record<string, unknown>): void {
+    if (msg.v !== PROTOCOL) {
+      this.fail(conn, 'version');
+      return;
+    }
+    const room = typeof msg.code === 'string' ? this.rooms.get(msg.code.trim().toUpperCase()) : undefined;
+    if (!room) {
+      this.fail(conn, 'noRoom');
+      return;
+    }
+    if (!room.spectators.has(conn) && room.spectators.size >= MAX_SPECTATORS) {
+      this.fail(conn, 'full');
+      return;
+    }
+    this.drop(conn);
+    const spectator: Spectator = {
+      name: cleanSpectatorName(msg.name, room.spectators.size),
+      conn,
+    };
+    room.spectators.set(conn, spectator);
+    this.where.set(conn, { kind: 'spectator', room, spectator });
+    this.sendSpectatorRoom(room, conn);
+    this.broadcastSpectators(room, conn);
   }
 
   private rejoin(conn: Conn, msg: Record<string, unknown>): void {
@@ -669,6 +803,9 @@ export class Lobby {
     const players = this.players(room);
     for (let i = 0; i < room.seats.length; i++) {
       if (i !== seat) room.seats[i]?.conn?.send({ t: 'players', players });
+    }
+    for (const sp of room.spectators.values()) {
+      sp.conn.send({ t: 'players', players });
     }
   }
 }

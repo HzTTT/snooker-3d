@@ -288,7 +288,30 @@ export interface UnlockCondition {
   readonly evaluate: (stats: UserStats, achievementCount: number, economy?: UserEconomy) => UnlockProgress;
 }
 
-/** RGB tuples use 0-255 sRGB; grain tuples blend linearly from base as grain noise g moves 0..1. */
+export interface CueShaftFinish {
+  readonly roughness: number;
+  readonly clearcoat: number;
+  readonly clearcoatRoughness: number;
+  readonly anisotropy: number;
+  readonly fiberSheen: number;
+  readonly fiberSheenColor: number;
+}
+
+export interface CueButtFinish {
+  readonly roughness: number;
+  readonly clearcoat: number;
+  readonly clearcoatRoughness: number;
+  readonly anisotropy: number;
+}
+
+export interface CueInlayMetal {
+  readonly color: [number, number, number];
+  readonly roughness: number;
+  readonly metalness: number;
+  readonly anisotropy: number;
+}
+
+/** RGB tuples use 0-255 sRGB; dark bases stay calibrated (>= 32 peak channel) to avoid black crush. */
 export interface CueVisualSpec {
   readonly shaftBase: [number, number, number];
   readonly shaftGrain: [number, number, number];
@@ -298,11 +321,14 @@ export interface CueVisualSpec {
   readonly ferruleColor: number;
   readonly ferruleMetalness: number;
   readonly ferruleRoughness: number;
+  readonly ferruleSheen: number;
   readonly chalkColor: number;
+  readonly chalkDust: number;
   readonly pattern: CueVisualPattern;
-  readonly previewGradient: string;
-  readonly ferruleHex: string;
-  readonly chalkHex: string;
+  readonly shaftFinish: CueShaftFinish;
+  readonly buttFinish: CueButtFinish;
+  readonly inlayMetal: CueInlayMetal;
+  readonly gripRange: readonly [number, number] | null;
 }
 
 export interface CueStyleDef {
@@ -672,20 +698,39 @@ export const CUE_STYLES: readonly CueStyleDef[] = [
     shortLabel: '白蜡',
     subtitle: '传统英国白蜡前肢配乌木四插花',
     visual: {
-      shaftBase: [214, 178, 118],
-      shaftGrain: [168, 128, 74],
-      buttBase: [20, 13, 10],
-      buttGrain: [36, 23, 18],
-      veneer: [190, 60, 40],
-      ferruleColor: 0xd4a948,
-      ferruleMetalness: 0.86,
-      ferruleRoughness: 0.32,
+      shaftBase: [222, 188, 128],
+      shaftGrain: [164, 124, 72],
+      buttBase: [36, 26, 22],
+      buttGrain: [56, 40, 32],
+      veneer: [186, 52, 36],
+      ferruleColor: 0xd8b152,
+      ferruleMetalness: 0.92,
+      ferruleRoughness: 0.28,
+      ferruleSheen: 0,
       chalkColor: 0x2f6fb8,
+      chalkDust: 0.36,
       pattern: 'ash4',
-      previewGradient:
-        'linear-gradient(90deg, #140d0a 0%, #241712 42%, #be3c28 48%, #d6b276 54%, #c49b5f 94%, #d4a948 97%, #2f6fb8 100%)',
-      ferruleHex: '#d4a948',
-      chalkHex: '#2f6fb8',
+      shaftFinish: {
+        roughness: 0.38,
+        clearcoat: 0.18,
+        clearcoatRoughness: 0.42,
+        anisotropy: 0.42,
+        fiberSheen: 0.22,
+        fiberSheenColor: 0xe6c896,
+      },
+      buttFinish: {
+        roughness: 0.18,
+        clearcoat: 0.94,
+        clearcoatRoughness: 0.08,
+        anisotropy: 0.28,
+      },
+      inlayMetal: {
+        color: [216, 177, 82],
+        roughness: 0.24,
+        metalness: 0.92,
+        anisotropy: 0.78,
+      },
+      gripRange: null,
     },
     unlock: starterCondition(),
   },
@@ -695,20 +740,39 @@ export const CUE_STYLES: readonly CueStyleDef[] = [
     shortLabel: '枫木',
     subtitle: '高密度硬枫前肢配暖胡桃插花',
     visual: {
-      shaftBase: [236, 214, 176],
-      shaftGrain: [208, 180, 136],
-      buttBase: [74, 42, 24],
-      buttGrain: [102, 62, 36],
+      shaftBase: [238, 218, 182],
+      shaftGrain: [204, 174, 128],
+      buttBase: [76, 44, 28],
+      buttGrain: [112, 68, 40],
       veneer: [212, 166, 78],
-      ferruleColor: 0xd8dce2,
-      ferruleMetalness: 0.78,
-      ferruleRoughness: 0.28,
+      ferruleColor: 0xdbe0e8,
+      ferruleMetalness: 0.90,
+      ferruleRoughness: 0.24,
+      ferruleSheen: 0,
       chalkColor: 0x2b7cc4,
+      chalkDust: 0.34,
       pattern: 'maple4',
-      previewGradient:
-        'linear-gradient(90deg, #4a2a18 0%, #663e24 42%, #d4a64e 48%, #ecd6b0 54%, #dec092 94%, #d8dce2 97%, #2b7cc4 100%)',
-      ferruleHex: '#d8dce2',
-      chalkHex: '#2b7cc4',
+      shaftFinish: {
+        roughness: 0.34,
+        clearcoat: 0.22,
+        clearcoatRoughness: 0.38,
+        anisotropy: 0.56,
+        fiberSheen: 0.34,
+        fiberSheenColor: 0xf4e2c2,
+      },
+      buttFinish: {
+        roughness: 0.16,
+        clearcoat: 0.96,
+        clearcoatRoughness: 0.07,
+        anisotropy: 0.34,
+      },
+      inlayMetal: {
+        color: [220, 226, 236],
+        roughness: 0.22,
+        metalness: 1.0,
+        anisotropy: 0.82,
+      },
+      gripRange: null,
     },
     unlock: thresholdCondition('正式模式累计进袋 3 颗球', (s) => s.totalPots, 3),
   },
@@ -718,20 +782,39 @@ export const CUE_STYLES: readonly CueStyleDef[] = [
     shortLabel: '紫檀',
     subtitle: '蜜色白蜡配深红紫檀四尖手作',
     visual: {
-      shaftBase: [222, 182, 122],
-      shaftGrain: [180, 136, 80],
-      buttBase: [72, 20, 22],
-      buttGrain: [108, 34, 32],
+      shaftBase: [226, 188, 128],
+      shaftGrain: [174, 130, 74],
+      buttBase: [78, 28, 30],
+      buttGrain: [122, 42, 38],
       veneer: [218, 172, 82],
-      ferruleColor: 0xdcb454,
-      ferruleMetalness: 0.88,
-      ferruleRoughness: 0.26,
+      ferruleColor: 0xe0b95a,
+      ferruleMetalness: 0.94,
+      ferruleRoughness: 0.22,
+      ferruleSheen: 0,
       chalkColor: 0x265fa8,
+      chalkDust: 0.38,
       pattern: 'rosewood4',
-      previewGradient:
-        'linear-gradient(90deg, #481416 0%, #6c2220 42%, #daac52 48%, #deb67a 54%, #c99858 94%, #dcb454 97%, #265fa8 100%)',
-      ferruleHex: '#dcb454',
-      chalkHex: '#265fa8',
+      shaftFinish: {
+        roughness: 0.36,
+        clearcoat: 0.20,
+        clearcoatRoughness: 0.40,
+        anisotropy: 0.46,
+        fiberSheen: 0.26,
+        fiberSheenColor: 0xebc890,
+      },
+      buttFinish: {
+        roughness: 0.15,
+        clearcoat: 0.98,
+        clearcoatRoughness: 0.06,
+        anisotropy: 0.36,
+      },
+      inlayMetal: {
+        color: [230, 188, 92],
+        roughness: 0.21,
+        metalness: 1.0,
+        anisotropy: 0.80,
+      },
+      gripRange: null,
     },
     unlock: thresholdCondition('赢下 1 场对战', (s) => s.wins, 1),
   },
@@ -741,20 +824,39 @@ export const CUE_STYLES: readonly CueStyleDef[] = [
     shortLabel: '碳纤',
     subtitle: '航空碳纤低偏前肢配熔金环饰',
     visual: {
-      shaftBase: [34, 38, 44],
-      shaftGrain: [58, 64, 74],
-      buttBase: [16, 18, 22],
-      buttGrain: [30, 34, 42],
-      veneer: [232, 188, 72],
-      ferruleColor: 0xe6be5a,
-      ferruleMetalness: 0.92,
-      ferruleRoughness: 0.22,
+      shaftBase: [38, 42, 48],
+      shaftGrain: [74, 80, 90],
+      buttBase: [32, 35, 42],
+      buttGrain: [50, 55, 64],
+      veneer: [242, 200, 92],
+      ferruleColor: 0xe8c260,
+      ferruleMetalness: 0.95,
+      ferruleRoughness: 0.20,
+      ferruleSheen: 0,
       chalkColor: 0x1e88b8,
+      chalkDust: 0.30,
       pattern: 'carbon',
-      previewGradient:
-        'linear-gradient(90deg, #101216 0%, #1e222a 44%, #e8bc48 49%, #22262c 54%, #363c46 94%, #e6be5a 97%, #1e88b8 100%)',
-      ferruleHex: '#e6be5a',
-      chalkHex: '#1e88b8',
+      shaftFinish: {
+        roughness: 0.34,
+        clearcoat: 0.62,
+        clearcoatRoughness: 0.17,
+        anisotropy: 0.88,
+        fiberSheen: 0.18,
+        fiberSheenColor: 0x8ea0b8,
+      },
+      buttFinish: {
+        roughness: 0.22,
+        clearcoat: 0.66,
+        clearcoatRoughness: 0.16,
+        anisotropy: 0.40,
+      },
+      inlayMetal: {
+        color: [242, 200, 92],
+        roughness: 0.19,
+        metalness: 1.0,
+        anisotropy: 0.84,
+      },
+      gripRange: [0.58, 0.85],
     },
     unlock: anyOfCondition('单杆 25 分或连进 4 球', [
       { current: (s) => s.bestSnookerBreak, target: 25 },
@@ -767,20 +869,39 @@ export const CUE_STYLES: readonly CueStyleDef[] = [
     shortLabel: '象牙',
     subtitle: '象牙白镶嵌六尖黑檀大师藏品',
     visual: {
-      shaftBase: [242, 232, 210],
-      shaftGrain: [218, 202, 174],
-      buttBase: [26, 24, 28],
-      buttGrain: [48, 44, 52],
+      shaftBase: [240, 232, 212],
+      shaftGrain: [216, 202, 174],
+      buttBase: [34, 32, 38],
+      buttGrain: [54, 50, 60],
       veneer: [244, 236, 216],
-      ferruleColor: 0xf4eee0,
-      ferruleMetalness: 0.08,
-      ferruleRoughness: 0.2,
+      ferruleColor: 0xf2ead6,
+      ferruleMetalness: 0,
+      ferruleRoughness: 0.22,
+      ferruleSheen: 0.26,
       chalkColor: 0x267c68,
+      chalkDust: 0.40,
       pattern: 'ivory6',
-      previewGradient:
-        'linear-gradient(90deg, #1a181c 0%, #302c34 40%, #f4ecd8 48%, #f2e8d2 55%, #e2d4b8 94%, #f4eee0 97%, #267c68 100%)',
-      ferruleHex: '#f4eee0',
-      chalkHex: '#267c68',
+      shaftFinish: {
+        roughness: 0.33,
+        clearcoat: 0.24,
+        clearcoatRoughness: 0.36,
+        anisotropy: 0.50,
+        fiberSheen: 0.30,
+        fiberSheenColor: 0xf7efe0,
+      },
+      buttFinish: {
+        roughness: 0.14,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.06,
+        anisotropy: 0.26,
+      },
+      inlayMetal: {
+        color: [232, 192, 98],
+        roughness: 0.18,
+        metalness: 1.0,
+        anisotropy: 0.78,
+      },
+      gripRange: null,
     },
     unlock: anyOfCondition('击败职业大师 AI 或累计 5 胜', [
       { current: (s) => s.proAiWins, target: 1 },
@@ -793,20 +914,39 @@ export const CUE_STYLES: readonly CueStyleDef[] = [
     shortLabel: '紫金',
     subtitle: '紫檀乌木配六尖红金插花与鎏金先角',
     visual: {
-      shaftBase: [232, 198, 134],
-      shaftGrain: [196, 156, 94],
-      buttBase: [54, 20, 62],
-      buttGrain: [84, 34, 96],
+      shaftBase: [232, 200, 138],
+      shaftGrain: [188, 146, 86],
+      buttBase: [64, 28, 74],
+      buttGrain: [98, 44, 110],
       veneer: [242, 198, 78],
-      ferruleColor: 0xf0c450,
-      ferruleMetalness: 0.94,
-      ferruleRoughness: 0.18,
+      ferruleColor: 0xf2c858,
+      ferruleMetalness: 0.96,
+      ferruleRoughness: 0.16,
+      ferruleSheen: 0,
       chalkColor: 0x3b58c8,
+      chalkDust: 0.36,
       pattern: 'imperial6',
-      previewGradient:
-        'linear-gradient(90deg, #36143e 0%, #542260 40%, #f2c64e 48%, #e8c686 55%, #d6ae6a 94%, #f0c450 97%, #3b58c8 100%)',
-      ferruleHex: '#f0c450',
-      chalkHex: '#3b58c8',
+      shaftFinish: {
+        roughness: 0.35,
+        clearcoat: 0.22,
+        clearcoatRoughness: 0.38,
+        anisotropy: 0.48,
+        fiberSheen: 0.28,
+        fiberSheenColor: 0xf4d898,
+      },
+      buttFinish: {
+        roughness: 0.14,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.06,
+        anisotropy: 0.32,
+      },
+      inlayMetal: {
+        color: [244, 202, 86],
+        roughness: 0.18,
+        metalness: 1.0,
+        anisotropy: 0.82,
+      },
+      gripRange: null,
     },
     unlock: anyOfCondition('解锁 6 项成就或累计 10 胜', [
       { current: (_s, achievements) => achievements, target: 6 },
@@ -1369,6 +1509,26 @@ export function getAchievement(id: AchievementId): AchievementDef {
   return ACHIEVEMENT_BY_ID.get(id) ?? ACHIEVEMENTS[0];
 }
 
+export interface RandomUsernameOptions {
+  readonly rng?: () => number;
+  readonly exclude?: string;
+}
+
+const RANDOM_USERNAME_PREFIX = '球手';
+const RANDOM_USERNAME_MIN = 100_000;
+const RANDOM_USERNAME_SPAN = 900_000;
+const RANDOM_USERNAME_MAX_ATTEMPTS = 16;
+
+function defaultRandomUnit(): number {
+  const cryptoObj = globalThis.crypto;
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    const buf = new Uint32Array(1);
+    cryptoObj.getRandomValues(buf);
+    return buf[0] / 0x100000000;
+  }
+  return Math.random();
+}
+
 export function normalizeUsername(raw: unknown): NormalizedUser | null {
   if (typeof raw !== 'string') return null;
   const cleaned = raw.replace(CONTROL_CHARS_GLOBAL, '').trim().replace(/\s+/g, ' ');
@@ -1378,6 +1538,23 @@ export function normalizeUsername(raw: unknown): NormalizedUser | null {
     username: cleaned,
     key: cleaned.toLowerCase() as UserKey,
   };
+}
+
+export function generateRandomUsername(options?: RandomUsernameOptions): string {
+  const rng = options?.rng ?? defaultRandomUnit;
+  const excludeKey = options?.exclude !== undefined ? (normalizeUsername(options.exclude)?.key ?? null) : null;
+  let digits = RANDOM_USERNAME_MIN;
+  for (let attempt = 0; attempt < RANDOM_USERNAME_MAX_ATTEMPTS; attempt++) {
+    const raw = rng();
+    const unit = Number.isFinite(raw) ? Math.min(Math.max(raw, 0), 1 - Number.EPSILON) : 0;
+    digits = RANDOM_USERNAME_MIN + Math.min(RANDOM_USERNAME_SPAN - 1, Math.floor(unit * RANDOM_USERNAME_SPAN));
+    const candidate = `${RANDOM_USERNAME_PREFIX}${digits}`;
+    if (!excludeKey || candidate.toLowerCase() !== excludeKey) {
+      return candidate;
+    }
+  }
+  const fallbackDigits = RANDOM_USERNAME_MIN + ((digits - RANDOM_USERNAME_MIN + 1) % RANDOM_USERNAME_SPAN);
+  return `${RANDOM_USERNAME_PREFIX}${fallbackDigits}`;
 }
 
 export function userKeyToFileSlug(key: UserKey): string {

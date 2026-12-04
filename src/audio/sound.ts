@@ -20,6 +20,7 @@ export class SoundEngine {
   private volume = 0.8;
   private ambienceOn = true;
   private lastClackAt = 0;
+  private lastDryWarnAt = 0;
 
   unlock(): void {
     if (typeof window === 'undefined') return;
@@ -100,12 +101,12 @@ export class SoundEngine {
     this.rollFilter.frequency.setTargetAtTime(clamp(190 + aggregateSpeed * 62, 190, 580), now, 0.055);
   }
 
-  playEvent(ev: SimEvent, pan = 0): void {
+  playEvent(ev: SimEvent, pan = 0, chalkLevel = 1): void {
     if (!this.ctx || this.ctx.state !== 'running') return;
     const p = clamp(pan, -0.85, 0.85);
     switch (ev.kind) {
       case EV_STRIKE:
-        this.playStrike(ev.speed, p);
+        this.playStrike(ev.speed, p, chalkLevel);
         break;
       case EV_MISCUE:
         this.playMiscue(ev.speed, p);
@@ -176,6 +177,83 @@ export class SoundEngine {
     }
   }
 
+  playChalkSwipe(intensity: number, swipeIndex: number, pan = 0): void {
+    if (!this.ctx || this.ctx.state !== 'running' || !this.noiseBuf) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const level = clamp(Number.isFinite(intensity) ? intensity : 0.7, 0, 1);
+    const idx = clamp(Number.isFinite(swipeIndex) ? Math.floor(swipeIndex) : 0, 0, 2);
+    const out = this.createPannedBus(clamp(pan, -0.85, 0.85));
+
+    const peak = 0.09 + level * 0.11;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 2.6;
+    bp.frequency.setValueAtTime(1850 + level * 950 + idx * 140, now);
+    bp.frequency.exponentialRampToValueAtTime(2750 + level * 1050 + idx * 160, now + 0.135);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(peak, now + 0.014);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.014 + 0.145);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(out);
+    src.start(now, Math.random() * 1.4, 0.175);
+
+    const grit = ctx.createBufferSource();
+    grit.buffer = this.noiseBuf;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 3800;
+    const hg = ctx.createGain();
+    hg.gain.setValueAtTime(0.0001, now);
+    hg.gain.linearRampToValueAtTime(peak * 0.3, now + 0.014);
+    hg.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+    grit.connect(hp);
+    hp.connect(hg);
+    hg.connect(out);
+    grit.start(now, Math.random() * 1.4, 0.16);
+  }
+
+  playChalkTap(rhythmBoost: boolean, pan = 0): void {
+    if (!this.ctx || this.ctx.state !== 'running' || !this.dryBus || !this.wetBus) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const out = this.createPannedBus(clamp(pan, -0.85, 0.85));
+
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(rhythmBoost ? 580 : 520, now);
+    osc.frequency.exponentialRampToValueAtTime(rhythmBoost ? 290 : 260, now + 0.028);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(rhythmBoost ? 0.19 : 0.13, now + 0.003);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.036);
+    osc.connect(g);
+    g.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.042);
+
+    if (this.noiseBuf) {
+      const n = ctx.createBufferSource();
+      n.buffer = this.noiseBuf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = rhythmBoost ? 2750 : 2400;
+      bp.Q.value = 2.2;
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(rhythmBoost ? 0.1 : 0.065, now + 0.004);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.032);
+      n.connect(bp);
+      bp.connect(ng);
+      ng.connect(out);
+      n.start(now, Math.random() * 1.6, 0.04);
+    }
+  }
+
   private createPannedBus(pan: number): GainNode {
     const ctx = this.ctx!;
     const input = ctx.createGain();
@@ -187,10 +265,52 @@ export class SoundEngine {
     return input;
   }
 
-  private playStrike(speed: number, pan: number): void {
+  /** Subtle dry-leather creak when drawing back with spin near or past the chalk limit. */
+  playDryTipWarn(risk01: number, pan = 0): void {
+    if (!this.ctx || this.ctx.state !== 'running' || !this.dryBus) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastDryWarnAt < 0.45) return;
+    this.lastDryWarnAt = now;
+
+    const r = clamp(risk01, 0, 1);
+    const out = this.createPannedBus(clamp(pan, -0.85, 0.85));
+    const amp = 0.025 + r * 0.04;
+
+    if (this.noiseBuf) {
+      const n = this.ctx.createBufferSource();
+      n.buffer = this.noiseBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1950 + r * 700, now);
+      bp.frequency.exponentialRampToValueAtTime(1250, now + 0.048);
+      bp.Q.value = 4.2;
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(amp, now);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.052);
+      n.connect(bp);
+      bp.connect(ng);
+      ng.connect(out);
+      n.start(now, Math.random(), 0.06);
+    }
+
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(860 + r * 240, now);
+    osc.frequency.exponentialRampToValueAtTime(520, now + 0.036);
+    g.gain.setValueAtTime(amp * 0.55, now);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.04);
+    osc.connect(g);
+    g.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.045);
+  }
+
+  private playStrike(speed: number, pan: number, chalkLevel = 1): void {
     const ctx = this.ctx!;
     const now = ctx.currentTime;
     const amp = clamp(0.15 + speed * 0.17, 0.15, 0.94);
+    const dryness = 1 - clamp(chalkLevel, 0, 1);
     const out = this.createPannedBus(pan);
 
     if (this.noiseBuf) {
@@ -198,36 +318,36 @@ export class SoundEngine {
       n.buffer = this.noiseBuf;
       const bp = ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.value = 1480 + speed * 280;
-      bp.Q.value = 2.0;
+      bp.frequency.value = 1480 + speed * 280 + dryness * 520;
+      bp.Q.value = 2.0 + dryness * 1.1;
       const ng = ctx.createGain();
       ng.gain.setValueAtTime(amp * 0.68, now);
-      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.016);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.016 - dryness * 0.004);
       n.connect(bp);
       bp.connect(ng);
       ng.connect(out);
       n.start(now, Math.random(), 0.024);
     }
 
-    // Crisp laminated leather tip + solid shaft delivery punch
+    // Crisp laminated leather tip + solid shaft delivery punch; drier tips sound harder and thinner
     const body = ctx.createOscillator();
     const bg = ctx.createGain();
     body.type = 'triangle';
-    body.frequency.setValueAtTime(410 + speed * 36, now);
-    body.frequency.exponentialRampToValueAtTime(178, now + 0.032);
-    bg.gain.setValueAtTime(amp * 0.44, now);
-    bg.gain.exponentialRampToValueAtTime(0.0001, now + 0.038);
+    body.frequency.setValueAtTime(410 + speed * 36 + dryness * 150, now);
+    body.frequency.exponentialRampToValueAtTime(178 + dryness * 55, now + 0.032 - dryness * 0.008);
+    bg.gain.setValueAtTime(amp * (0.44 - dryness * 0.09), now);
+    bg.gain.exponentialRampToValueAtTime(0.0001, now + 0.038 - dryness * 0.009);
     body.connect(bg);
     bg.connect(out);
     body.start(now);
     body.stop(now + 0.044);
 
-    // Subtle phenolic cue-ball excitation click
+    // Subtle phenolic cue-ball excitation click; amplified when chalk is thin
     const click = ctx.createOscillator();
     const cg = ctx.createGain();
     click.type = 'sine';
-    click.frequency.setValueAtTime(2560 + speed * 55, now);
-    cg.gain.setValueAtTime(amp * 0.14, now);
+    click.frequency.setValueAtTime(2560 + speed * 55 + dryness * 420, now);
+    cg.gain.setValueAtTime(amp * (0.14 + dryness * 0.11), now);
     cg.gain.exponentialRampToValueAtTime(0.0001, now + 0.009);
     click.connect(cg);
     cg.connect(out);
@@ -240,6 +360,20 @@ export class SoundEngine {
     const now = ctx.currentTime;
     const amp = clamp(0.25 + speed * 0.16, 0.25, 0.85);
     const out = this.createPannedBus(pan);
+    if (this.noiseBuf) {
+      const n = ctx.createBufferSource();
+      n.buffer = this.noiseBuf;
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 2200;
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(amp * 0.42, now);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.032);
+      n.connect(hp);
+      hp.connect(ng);
+      ng.connect(out);
+      n.start(now, Math.random(), 0.04);
+    }
     for (const freq of [1680, 2940]) {
       const osc = ctx.createOscillator();
       const g = ctx.createGain();

@@ -1,3 +1,4 @@
+import { CHALK_INITIAL, chalkToMuTip } from './chalk.ts';
 import { PHYS } from './constants.ts';
 import { VARIANTS } from './variants.ts';
 import type { ClothTheme, GameVariant, TableSpec } from './variants.ts';
@@ -564,6 +565,35 @@ export function applyMaintenanceToPhysics(
     eTip: clamp(base.eTip * factors.eTipScale, 0.55, 0.88),
     muTip: clamp(base.muTip * factors.muTipScale * ratio, MAINTENANCE_MIN_MU_TIP, MAINTENANCE_MAX_MU_TIP),
     maxCueSpeedScale: base.maxCueSpeedScale,
+  };
+}
+
+/**
+ * Composes per-frame dynamic chalk coverage (0..1 from shared/chalk.ts) onto a resolved
+ * CuePhysicsProfile (which may already include equipment sidegrades and career maintenance).
+ * Exact 0-ULP match with chalkToMuTip(chalk) when base.muTip === PHYS.muTip.
+ */
+export function applyInFrameChalkToPhysics(
+  base: Partial<CuePhysicsProfile> | undefined,
+  inFrameChalk?: number,
+): CuePhysicsProfile {
+  const profile: CuePhysicsProfile = {
+    cueMass: base?.cueMass ?? PHYS.cueMass,
+    cueEndMass: base?.cueEndMass ?? PHYS.cueEndMass,
+    eTip: base?.eTip ?? PHYS.eTip,
+    muTip: base?.muTip ?? PHYS.muTip,
+    maxCueSpeedScale: base?.maxCueSpeedScale ?? 1,
+  };
+  const chalk = inFrameChalk === undefined ? CHALK_INITIAL : inFrameChalk;
+  const chalkMu = chalkToMuTip(chalk);
+  if (chalkMu === PHYS.muTip) return profile;
+  const effectiveMu =
+    profile.muTip === PHYS.muTip
+      ? chalkMu
+      : clamp(profile.muTip * (chalkMu / PHYS.muTip), MAINTENANCE_MIN_MU_TIP, MAINTENANCE_MAX_MU_TIP);
+  return {
+    ...profile,
+    muTip: effectiveMu,
   };
 }
 

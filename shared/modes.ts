@@ -156,6 +156,7 @@ function cloneGameState(s: GameState): GameState {
     suits: s.suits.slice(),
     consecFouls: s.consecFouls.slice(),
     lastDeltas: s.lastDeltas.slice(),
+    chalk: s.chalk ? s.chalk.slice() : new Array<number>(s.playerCount).fill(1),
   };
 }
 

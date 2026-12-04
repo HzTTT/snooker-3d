@@ -53,13 +53,18 @@ export class BallsView {
       map: ballContactShadowTexture(),
       transparent: true,
       depthWrite: false,
+      toneMapped: false,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.AddEquation,
+      blendSrc: THREE.ZeroFactor,
+      blendDst: THREE.SrcColorFactor,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
 
     this.sphereGeo = new THREE.SphereGeometry(variant.table.ballR, 28, 18);
-    this.shadowGeo = new THREE.PlaneGeometry(variant.table.ballR * 2.9, variant.table.ballR * 2.9).rotateX(-Math.PI / 2);
+    this.shadowGeo = new THREE.PlaneGeometry(variant.table.ballR * 3.6, variant.table.ballR * 3.6).rotateX(-Math.PI / 2);
     this.contactShadows = this.createContactShadows(variant.numBalls);
     this.rebuildMeshes();
   }
@@ -93,10 +98,11 @@ export class BallsView {
       return { unique, byBall };
     }
 
+    const poolScale: 0.5 | 1 = tier === 'fast' ? textureScale : 1;
     const unique: THREE.Material[] = [];
     const byBall: THREE.Material[] = new Array(spec.numBalls);
     for (let i = 0; i < spec.numBalls; i++) {
-      const map = poolBallTexture(spec.balls[i], textureScale);
+      const map = poolBallTexture(spec.balls[i], poolScale);
       const mat = poolBallMaterial(tier, map);
       unique.push(mat);
       byBall[i] = mat;
@@ -133,7 +139,7 @@ export class BallsView {
     this.group.remove(this.contactShadows);
     this.contactShadows.dispose();
     this.shadowGeo.dispose();
-    this.shadowGeo = new THREE.PlaneGeometry(spec.table.ballR * 2.9, spec.table.ballR * 2.9).rotateX(-Math.PI / 2);
+    this.shadowGeo = new THREE.PlaneGeometry(spec.table.ballR * 3.6, spec.table.ballR * 3.6).rotateX(-Math.PI / 2);
     this.contactShadows = this.createContactShadows(spec.numBalls);
 
     this.rebuildMeshes();

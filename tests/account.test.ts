@@ -252,12 +252,19 @@ test('progressive unlock flow gates locked loadouts and triggers unlock notices'
     onUnlocks: (newly) => unlockEvents.push(newly),
   });
 
-  const guestStarter = await manager.updateLoadout({ cueStyle: 'classic', handGesture: 'classic-open', bridgeAccessory: 'none' });
-  assert.equal(guestStarter.ok, true);
-  const guestLocked = await manager.updateLoadout({ cueStyle: 'maple' });
-  assert.equal(guestLocked.ok, false);
-  if (!guestLocked.ok) {
-    assert.equal(guestLocked.error, 'locked');
+  const unauthStarter = await manager.updateLoadout({
+    cueStyle: 'classic',
+    handGesture: 'classic-open',
+    bridgeAccessory: 'none',
+  });
+  assert.equal(unauthStarter.ok, false);
+  if (!unauthStarter.ok) {
+    assert.equal(unauthStarter.error, 'unauthenticated');
+  }
+  const unauthLocked = await manager.updateLoadout({ cueStyle: 'maple' });
+  assert.equal(unauthLocked.ok, false);
+  if (!unauthLocked.ok) {
+    assert.equal(unauthLocked.error, 'unauthenticated');
   }
 
   await manager.login('Judd');
@@ -361,15 +368,101 @@ test('refreshProfile diffs server unlocks and ratingDelta after online match win
   assert.deepEqual(unlockEvents[0], refreshed.newlyUnlocked);
 });
 
-test('logout clears active user, keeps recent users, resets guest unlocks, and ignores guest progress', async () => {
+test('unauthenticated initialization, reroll, restoreSession, and corrupt storage handling enforce mandatory login', async () => {
+  const storage = new MemoryStorage();
+  const api = createMockApiBackend();
+  let changes = 0;
+
+  const seq = [0.1, 0.6];
+  let idx = 0;
+  const manager = new AccountManager({
+    fetchImpl: api.fetchImpl,
+    storage,
+    rng: () => seq[Math.min(idx++, seq.length - 1)],
+    onChange: () => {
+      changes += 1;
+    },
+  });
+
+  const initialState = manager.getAuthState();
+  assert.equal(initialState.status, 'unauthenticated');
+  assert.match(initialState.suggestedUsername, /^球手\d{6}$/);
+  assert.equal(manager.isLoggedIn(), false);
+  assert.equal(manager.getUser(), null);
+  assert.equal(manager.isOnlineMode(), false);
+  assert.equal(storage.getItem(ACTIVE_USER_STORAGE_KEY), null);
+  assert.equal(api.requests.length, 0);
+
+  const emptyRestore = await manager.restoreSession();
+  assert.equal(emptyRestore, null);
+  assert.equal(changes, 0);
+  const afterRestoreState = manager.getAuthState();
+  assert.equal(afterRestoreState.status, 'unauthenticated');
+  assert.equal(afterRestoreState.suggestedUsername, initialState.suggestedUsername);
+
+  const rerolled = manager.rerollSuggestedUsername();
+  assert.match(rerolled, /^球手\d{6}$/);
+  assert.notEqual(rerolled, initialState.suggestedUsername);
+  assert.equal(changes, 1);
+  const afterReroll = manager.getAuthState();
+  assert.equal(afterReroll.status, 'unauthenticated');
+  assert.equal(afterReroll.suggestedUsername, rerolled);
+
+  const corruptStorage = new MemoryStorage();
+  corruptStorage.setItem(ACTIVE_USER_STORAGE_KEY, '   \u0000  ');
+  const cleanManager = new AccountManager({ fetchImpl: api.fetchImpl, storage: corruptStorage });
+  assert.equal(corruptStorage.getItem(ACTIVE_USER_STORAGE_KEY), null);
+  const cleanState = cleanManager.getAuthState();
+  assert.equal(cleanState.status, 'unauthenticated');
+  assert.match(cleanState.suggestedUsername, /^球手\d{6}$/);
+
+  const validStorage = new MemoryStorage();
+  validStorage.setItem(ACTIVE_USER_STORAGE_KEY, '  Mark Williams  ');
+  const restoringManager = new AccountManager({ fetchImpl: api.fetchImpl, storage: validStorage });
+  const restoringState = restoringManager.getAuthState();
+  assert.equal(restoringState.status, 'restoring');
+  assert.equal(restoringState.username, 'Mark Williams');
+  assert.equal(restoringManager.isLoggedIn(), false);
+  const restored = await restoringManager.restoreSession();
+  assert.ok(restored);
+  assert.equal(restoringManager.getAuthState().status, 'authenticated');
+  assert.equal(restoringManager.getUser()?.username, 'Mark Williams');
+
+  const rejectingStorage = new MemoryStorage();
+  rejectingStorage.setItem(ACTIVE_USER_STORAGE_KEY, 'RejectedUser');
+  let rejectChanges = 0;
+  const rejectManager = new AccountManager({
+    fetchImpl: async () => jsonResponse(400, { error: 'invalid_username' }),
+    storage: rejectingStorage,
+    onChange: () => {
+      rejectChanges += 1;
+    },
+  });
+  assert.equal(rejectManager.getAuthState().status, 'restoring');
+  const failedRestore = await rejectManager.restoreSession();
+  assert.equal(failedRestore, null);
+  assert.equal(rejectingStorage.getItem(ACTIVE_USER_STORAGE_KEY), null);
+  assert.equal(rejectManager.getAuthState().status, 'unauthenticated');
+  assert.equal(rejectChanges, 1);
+});
+
+test('logout clears active session, ignores unauthenticated actions, and re-entering generated username restores profile', async () => {
   const storage = new MemoryStorage();
   const api = createMockApiBackend();
 
   const manager = new AccountManager({ fetchImpl: api.fetchImpl, storage });
-  await manager.login('Higgins');
+  const initialState = manager.getAuthState();
+  assert.equal(initialState.status, 'unauthenticated');
+  const chosenName = initialState.suggestedUsername;
+  assert.match(chosenName, /^球手\d{6}$/);
+
+  const firstLogin = await manager.login(chosenName);
+  assert.equal(firstLogin.ok, true);
+  assert.equal(manager.getUser()?.username, chosenName);
+
   await manager.recordLocalProgress({
     kind: 'shot',
-    recordId: 'higgins:s1',
+    recordId: 'auto-user:s1',
     variant: 'snooker',
     mode: 'ai',
     pots: 5,
@@ -381,32 +474,50 @@ test('logout clears active user, keeps recent users, resets guest unlocks, and i
 
   manager.logout();
 
+  const loggedOutState = manager.getAuthState();
+  assert.equal(loggedOutState.status, 'unauthenticated');
+  assert.match(loggedOutState.suggestedUsername, /^球手\d{6}$/);
+  assert.notEqual(loggedOutState.suggestedUsername, chosenName);
   assert.equal(manager.isLoggedIn(), false);
   assert.equal(manager.getUser(), null);
   assert.equal(storage.getItem(ACTIVE_USER_STORAGE_KEY), null);
-  assert.deepEqual(manager.getRecentUsers(), ['Higgins']);
-  assert.ok(storage.getItem(RECENT_USERS_STORAGE_KEY)?.includes('Higgins'));
+  assert.deepEqual(manager.getRecentUsers(), [chosenName]);
+  assert.ok(storage.getItem(RECENT_USERS_STORAGE_KEY)?.includes(chosenName));
 
-  const guestUnlocks = manager.getUnlocks();
-  assert.equal(isCueUnlocked(guestUnlocks, 'classic'), true);
-  assert.equal(isCueUnlocked(guestUnlocks, 'maple'), false);
-  assert.equal(isGestureUnlocked(guestUnlocks, 'classic-open'), true);
-  assert.equal(isGestureUnlocked(guestUnlocks, 'closed-loop'), false);
-  assert.equal(isAccessoryUnlocked(guestUnlocks, 'none'), true);
-  assert.equal(isAccessoryUnlocked(guestUnlocks, 'glove'), false);
+  const starterUnlocks = manager.getUnlocks();
+  assert.equal(isCueUnlocked(starterUnlocks, 'classic'), true);
+  assert.equal(isCueUnlocked(starterUnlocks, 'maple'), false);
+  assert.equal(isGestureUnlocked(starterUnlocks, 'classic-open'), true);
+  assert.equal(isGestureUnlocked(starterUnlocks, 'closed-loop'), false);
+  assert.equal(isAccessoryUnlocked(starterUnlocks, 'none'), true);
+  assert.equal(isAccessoryUnlocked(starterUnlocks, 'glove'), false);
 
   const reqCountBefore = api.requests.length;
-  const guestProgress = await manager.recordLocalProgress({
+  const unauthProgress = await manager.recordLocalProgress({
     kind: 'shot',
-    recordId: 'guest:s1',
+    recordId: 'unauth:s1',
     variant: 'snooker',
     mode: 'practice',
     pots: 4,
     snookerBreak: 15,
     potStreak: 4,
   });
-  assert.equal(guestProgress, null);
+  assert.equal(unauthProgress, null);
+  const unauthLoadout = await manager.updateLoadout({ cueStyle: 'classic' });
+  assert.equal(unauthLoadout.ok, false);
+  if (!unauthLoadout.ok) {
+    assert.equal(unauthLoadout.error, 'unauthenticated');
+  }
   assert.equal(api.requests.length, reqCountBefore);
+
+  const relogin = await manager.login(chosenName);
+  assert.equal(relogin.ok, true);
+  assert.equal(manager.getAuthState().status, 'authenticated');
+  assert.equal(manager.getUser()?.username, chosenName);
+  assert.equal(manager.getUser()?.stats.totalPots, 5);
+  assert.equal(manager.getUser()?.stats.bestSnookerBreak, 25);
+  assert.equal(isCueUnlocked(manager.getUnlocks(), 'maple'), true);
+  assert.equal(isGestureUnlocked(manager.getUnlocks(), 'closed-loop'), true);
 });
 
 test('AccountManager handles full Cue Bag loadout updates, shop purchases, stipend floor, maintenance, and variant leaderboards', async () => {

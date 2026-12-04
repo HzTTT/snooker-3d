@@ -7,7 +7,10 @@ import { TABLE_SPECS, VARIANTS, getVariant } from '../../shared/variants.ts';
 import type { ClothTheme, GameVariant, TableSpec, VariantSpec } from '../../shared/variants.ts';
 import { BallsView } from './ballsMesh.ts';
 import { BridgeHandView } from './bridgeHand.ts';
+import { disposeCueSurfaceMapCache } from './cueMaps.ts';
 import { CueView } from './cueMesh.ts';
+import { CuePreviewBaker } from './cuePreview.ts';
+import type { CuePreviewMap } from './cuePreview.ts';
 import { TableEffects } from './effects.ts';
 import type { Engine, MaterialTier, Quality } from './engine.ts';
 import { createMaterials, disposeMaterials, setLightLevel, setVariantUniforms } from './materials.ts';
@@ -44,6 +47,7 @@ export class Stage {
   private envMaterials: THREE.MeshStandardMaterial[] = [];
   private environment: THREE.WebGLRenderTarget | null = null;
   private envSize = 0;
+  private cuePreviewBaker: CuePreviewBaker | null = null;
 
   constructor(engine: Engine) {
     this.engine = engine;
@@ -192,6 +196,38 @@ export class Stage {
     }
   }
 
+  getCuePreviews(): CuePreviewMap {
+    return this.cuePreviewBaker?.getCached() ?? {};
+  }
+
+  ensureCuePreviews(): CuePreviewMap {
+    this.cuePreviewBaker ??= new CuePreviewBaker(this.engine.renderer);
+    return this.cuePreviewBaker.ensureAll(this.materialTier, this.textureScale);
+  }
+
+  invalidateCuePreviews(): void {
+    this.cuePreviewBaker?.invalidate();
+    disposeCueSurfaceMapCache();
+    this.cue.refreshMaterials();
+    this.rivalCue.refreshMaterials();
+    this.room.refreshRackCues(this.textureScale);
+    const nextMaterials = createMaterials(this.materialTier, this.textureScale, this.activeClothTheme);
+    this.swapSceneMaterials(nextMaterials);
+    this.collectEnvMaterials();
+    const q = this.engine.quality;
+    if (q.envMapSize > 0 && !this.engine.isContextLost) {
+      this.captureEnvironment(q.envMapSize);
+    } else {
+      const envTex = this.environment?.texture ?? null;
+      for (const m of this.envMaterials) {
+        if (m.envMap !== envTex) {
+          m.envMap = envTex;
+          m.needsUpdate = true;
+        }
+      }
+    }
+  }
+
   setHandGesture(gestureId: HandGestureId): void {
     this.bridgeHand.setGesture(gestureId);
   }
@@ -220,6 +256,7 @@ export class Stage {
       if (textureScaleChanged) {
         this.room.updateTrophyRoom(this.trophyRoomState, this.textureScale);
       }
+      this.cuePreviewBaker?.invalidate();
       materialsRebuilt = true;
     }
 
@@ -270,22 +307,24 @@ export class Stage {
 
   /** Adds/removes lights in the scene graph so Three.js compiles shaders for the exact active light count. */
   private configureLights(q: Quality): void {
-    const { group, lamps, lampBasePos, lampBaseIntensity, wallLights, hemi } = this.room;
+    const { group, lamps, lampBasePos, lampBaseIntensity, wallLights, hemi, staticShadowReceivers } = this.room;
     const xScale = this.variant.table.hl / TABLE_SPECS.snooker12.hl;
 
     let activeOrder: number[];
     let overridePos: Record<number, readonly [number, number]> | null = null;
     let intensityScale = 1;
     let angle = 1.2;
+    let penumbra = 0.55;
     let shadowFar = 3.4;
 
     if (q.activeLamps >= 6) {
       activeOrder = [0, 5, 2, 3, 1, 4];
     } else if (q.activeLamps >= 3) {
       activeOrder = [2, 0, 5];
-      overridePos = { 2: [0, 0], 0: [-1.35, 0], 5: [1.35, 0] };
-      intensityScale = 1.62;
+      overridePos = { 2: [0, 0], 0: [-1.45, 0], 5: [1.45, 0] };
+      intensityScale = 1.74;
       angle = 1.34;
+      penumbra = 0.68;
       shadowFar = 3.8;
     } else {
       activeOrder = [0, 5];
@@ -296,6 +335,17 @@ export class Stage {
     }
 
     const activeSet = new Set(activeOrder);
+    const singleTableShadow = q.shadowLamps === 1;
+    const mapW = q.shadow;
+    const mapH = singleTableShadow ? Math.max(256, q.shadow >> 1) : q.shadow;
+    const singleHalfZ = this.variant.table.hw + this.variant.table.tableOut + 0.09;
+    const singleHalfX = this.variant.table.hl + this.variant.table.tableOut + 0.12;
+    const singleAspect = mapW > 0 && mapH > 0 ? mapW / mapH : 2;
+    const singleReqHalfV = Math.max(
+      Math.atan(singleHalfZ / LAMP_H),
+      Math.atan((singleHalfX / singleAspect) / LAMP_H),
+    );
+
     lamps.forEach((lamp, i) => {
       if (!activeSet.has(i)) {
         lamp.castShadow = false;
@@ -312,15 +362,34 @@ export class Stage {
       lamp.target.position.set(x, 0, z);
       lamp.target.updateMatrixWorld();
       lamp.angle = angle;
+      lamp.penumbra = penumbra;
       lamp.intensity = lampBaseIntensity[i] * intensityScale;
 
       const casts = q.shadow > 0 && activeOrder.indexOf(i) < q.shadowLamps;
       lamp.castShadow = casts;
       if (casts) {
-        lamp.shadow.camera.far = shadowFar;
+        if (singleTableShadow) {
+          lamp.shadow.camera.up.set(0, 0, 1);
+          lamp.shadow.focus = Math.min(1, singleReqHalfV / angle);
+          lamp.shadow.aspect = 1;
+          lamp.shadow.camera.near = 0.35;
+          lamp.shadow.camera.far = 2.0;
+          lamp.shadow.bias = -0.0002;
+          lamp.shadow.normalBias = 0.0022;
+          lamp.shadow.radius = 2.2;
+        } else {
+          lamp.shadow.camera.up.set(0, 1, 0);
+          lamp.shadow.focus = 1;
+          lamp.shadow.aspect = 1;
+          lamp.shadow.camera.near = 0.25;
+          lamp.shadow.camera.far = shadowFar;
+          lamp.shadow.bias = -0.00025;
+          lamp.shadow.normalBias = 0.0035;
+          lamp.shadow.radius = 2.4;
+        }
         lamp.shadow.camera.updateProjectionMatrix();
-        if (lamp.shadow.mapSize.x !== q.shadow) {
-          lamp.shadow.mapSize.set(q.shadow, q.shadow);
+        if (lamp.shadow.mapSize.x !== mapW || lamp.shadow.mapSize.y !== mapH) {
+          lamp.shadow.mapSize.set(mapW, mapH);
           lamp.shadow.map?.dispose();
           lamp.shadow.map = null;
         }
@@ -338,10 +407,24 @@ export class Stage {
       }
     }
 
+    const fullRoomShadows = q.shadowLamps > 1;
+    for (const m of staticShadowReceivers) {
+      m.receiveShadow = fullRoomShadows;
+    }
+    this.tableGroup.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.userData.underTableShadow === true) {
+        obj.castShadow = fullRoomShadows;
+      }
+    });
+
     if (q.wallLights) {
       hemi.intensity = 1.15;
       hemi.color.setHex(0x888076);
       hemi.groundColor.setHex(0x3c2c20);
+    } else if (q.materialTier !== 'fast') {
+      hemi.intensity = 1.24;
+      hemi.color.setHex(0x90887e);
+      hemi.groundColor.setHex(0x3e2d21);
     } else {
       hemi.intensity = 1.55;
       hemi.color.setHex(0x9a8f82);

@@ -3,7 +3,14 @@ import * as THREE from 'three';
 import { getRestStyle } from '../../shared/equipment.ts';
 import type { RestStyleId } from '../../shared/equipment.ts';
 import type { HandGestureId } from '../../shared/progression.ts';
+import { TABLE_SPECS } from '../../shared/variants.ts';
+import type { TableSpec } from '../../shared/variants.ts';
+import { createBridgeLocalSurfaceFn } from '../game/bridge.ts';
 import type { BridgeAccessoryId, BridgePlacement, BridgePosture } from '../game/bridge.ts';
+import {
+  CHALK_CUBE_SIZE,
+  solveChalkPinchSkeleton,
+} from './chalkKinematics.ts';
 import type { MaterialTier } from './engine.ts';
 import {
   DEFAULT_LEFT_HAND_REST_RIG,
@@ -11,8 +18,10 @@ import {
   FINGER_IDS,
   FingerTapMotion,
   HAND_JOINT_NAMES,
+  HandPoseInertializer,
   MAX_ARCH_HEIGHT,
   MIN_ARCH_HEIGHT,
+  applyTapOverlayToPose,
   solveHandSkeleton,
 } from './handKinematics.ts';
 import type {
@@ -20,6 +29,7 @@ import type {
   FingerId,
   FingerTapSample,
   HandRestRig,
+  HandSolveInput,
   SolvedHandPose,
   TransformFrame,
 } from './handKinematics.ts';
@@ -79,6 +89,22 @@ interface HandMaterials {
   restFoot: THREE.Material;
   restWood: THREE.Material;
   restButt: THREE.Material;
+  chalkBody: THREE.MeshLambertMaterial | THREE.MeshStandardMaterial;
+  chalkWell: THREE.MeshLambertMaterial | THREE.MeshStandardMaterial;
+  chalkPaper: THREE.Material;
+}
+
+export interface ChalkHandPoseInput {
+  tipWorld: THREE.Vector3;
+  axisWorld: THREE.Vector3;
+  cameraRight: THREE.Vector3;
+  cameraUp: THREE.Vector3;
+  rubPhase: number;
+  swipeProgress: number;
+  swipeIndex: number;
+  swipeSpeed: number;
+  blend: number;
+  chalkColor: number;
 }
 
 type MaterialSlot = keyof HandMaterials;
@@ -571,6 +597,195 @@ function createCottonCuffTextures(): WoolClothTextures {
   return { bumpMap, roughnessMap };
 }
 
+function createChalkLabelTexture(): THREE.Texture | null {
+  if (typeof document === 'undefined') return null;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#ece6d8';
+  ctx.fillRect(0, 0, size, size);
+
+  const img = ctx.getImageData(0, 0, size, size);
+  const buf = img.data;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const grain = (valueNoise2D(x * 0.42 + 1.3, y * 0.42 + 2.7) - 0.5) * 14;
+      const o = (y * size + x) * 4;
+      buf[o] = THREE.MathUtils.clamp(Math.round(buf[o] + grain), 0, 255);
+      buf[o + 1] = THREE.MathUtils.clamp(Math.round(buf[o + 1] + grain * 0.95), 0, 255);
+      buf[o + 2] = THREE.MathUtils.clamp(Math.round(buf[o + 2] + grain * 0.9), 0, 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  ctx.fillStyle = '#1b2b3a';
+  ctx.fillRect(0, 8, size, 10);
+  ctx.fillRect(0, size - 18, size, 10);
+
+  ctx.strokeStyle = '#b4924b';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(10, 24, size - 20, size - 48);
+
+  ctx.fillStyle = '#1b2b3a';
+  ctx.beginPath();
+  ctx.moveTo(size * 0.5, 36);
+  ctx.lineTo(size * 0.68, size * 0.5);
+  ctx.lineTo(size * 0.5, size - 36);
+  ctx.lineTo(size * 0.32, size * 0.5);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#ece6d8';
+  ctx.beginPath();
+  ctx.arc(size * 0.5, size * 0.5, 11, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#b4924b';
+  ctx.beginPath();
+  ctx.arc(size * 0.5, size * 0.5, 5, 0, Math.PI * 2);
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+const HAND_SKIN_NORMAL_SCALE = 0.26;
+
+const DQS_PARS_GLSL = `
+#ifdef USE_SKINNING
+vec4 dqsMatToQuat( const in mat3 m ) {
+  float m00 = m[0][0], m10 = m[0][1], m20 = m[0][2];
+  float m01 = m[1][0], m11 = m[1][1], m21 = m[1][2];
+  float m02 = m[2][0], m12 = m[2][1], m22 = m[2][2];
+  float tr = m00 + m11 + m22;
+  vec4 q;
+  if ( tr > 0.0 ) {
+    float s = 2.0 * sqrt( max( tr + 1.0, 1e-8 ) );
+    q = vec4( ( m21 - m12 ) / s, ( m02 - m20 ) / s, ( m10 - m01 ) / s, 0.25 * s );
+  } else if ( m00 > m11 && m00 > m22 ) {
+    float s = 2.0 * sqrt( max( 1.0 + m00 - m11 - m22, 1e-8 ) );
+    q = vec4( 0.25 * s, ( m01 + m10 ) / s, ( m02 + m20 ) / s, ( m21 - m12 ) / s );
+  } else if ( m11 > m22 ) {
+    float s = 2.0 * sqrt( max( 1.0 + m11 - m00 - m22, 1e-8 ) );
+    q = vec4( ( m01 + m10 ) / s, 0.25 * s, ( m12 + m21 ) / s, ( m02 - m20 ) / s );
+  } else {
+    float s = 2.0 * sqrt( max( 1.0 + m22 - m00 - m11, 1e-8 ) );
+    q = vec4( ( m02 + m20 ) / s, ( m12 + m21 ) / s, 0.25 * s, ( m10 - m01 ) / s );
+  }
+  return normalize( q );
+}
+
+vec4 dqsDualPart( const in vec4 q, const in vec3 t ) {
+  return 0.5 * vec4(
+     t.x * q.w + t.y * q.z - t.z * q.y,
+    -t.x * q.z + t.y * q.w + t.z * q.x,
+     t.x * q.y - t.y * q.x + t.z * q.w,
+    -t.x * q.x - t.y * q.y - t.z * q.z
+  );
+}
+
+vec3 dqsRotate( const in vec4 q, const in vec3 v ) {
+  return v + 2.0 * cross( q.xyz, cross( q.xyz, v ) + q.w * v );
+}
+#endif
+`;
+
+const DQS_BASE_GLSL = `
+#ifdef USE_SKINNING
+  mat4 boneMatX = getBoneMatrix( skinIndex.x );
+  mat4 boneMatY = getBoneMatrix( skinIndex.y );
+  mat4 boneMatZ = getBoneMatrix( skinIndex.z );
+  mat4 boneMatW = getBoneMatrix( skinIndex.w );
+
+  vec4 dqsQ0 = dqsMatToQuat( mat3( boneMatX ) );
+  vec4 dqsQ1 = dqsMatToQuat( mat3( boneMatY ) );
+  vec4 dqsQ2 = dqsMatToQuat( mat3( boneMatZ ) );
+  vec4 dqsQ3 = dqsMatToQuat( mat3( boneMatW ) );
+
+  vec4 dqsRef = dqsQ0;
+  float dqsMaxW = skinWeight.x;
+  if ( skinWeight.y > dqsMaxW ) { dqsMaxW = skinWeight.y; dqsRef = dqsQ1; }
+  if ( skinWeight.z > dqsMaxW ) { dqsMaxW = skinWeight.z; dqsRef = dqsQ2; }
+  if ( skinWeight.w > dqsMaxW ) { dqsRef = dqsQ3; }
+
+  float dqsS0 = dot( dqsQ0, dqsRef ) < 0.0 ? -1.0 : 1.0;
+  float dqsS1 = dot( dqsQ1, dqsRef ) < 0.0 ? -1.0 : 1.0;
+  float dqsS2 = dot( dqsQ2, dqsRef ) < 0.0 ? -1.0 : 1.0;
+  float dqsS3 = dot( dqsQ3, dqsRef ) < 0.0 ? -1.0 : 1.0;
+
+  vec4 dqsD0 = dqsDualPart( dqsQ0, boneMatX[3].xyz );
+  vec4 dqsD1 = dqsDualPart( dqsQ1, boneMatY[3].xyz );
+  vec4 dqsD2 = dqsDualPart( dqsQ2, boneMatZ[3].xyz );
+  vec4 dqsD3 = dqsDualPart( dqsQ3, boneMatW[3].xyz );
+
+  vec4 dqsQB = dqsQ0 * ( skinWeight.x * dqsS0 )
+             + dqsQ1 * ( skinWeight.y * dqsS1 )
+             + dqsQ2 * ( skinWeight.z * dqsS2 )
+             + dqsQ3 * ( skinWeight.w * dqsS3 );
+  vec4 dqsDB = dqsD0 * ( skinWeight.x * dqsS0 )
+             + dqsD1 * ( skinWeight.y * dqsS1 )
+             + dqsD2 * ( skinWeight.z * dqsS2 )
+             + dqsD3 * ( skinWeight.w * dqsS3 );
+
+  float dqsInvLen = inversesqrt( max( dot( dqsQB, dqsQB ), 1e-12 ) );
+  vec4 dqsQ = dqsQB * dqsInvLen;
+  vec4 dqsD = dqsDB * dqsInvLen;
+  dqsD -= dqsQ * dot( dqsQ, dqsD );
+  vec3 dqsT = 2.0 * ( dqsQ.w * dqsD.xyz - dqsD.w * dqsQ.xyz + cross( dqsQ.xyz, dqsD.xyz ) );
+#endif
+`;
+
+const DQS_NORMAL_GLSL = `
+#ifdef USE_SKINNING
+  vec3 dqsBindNormal = ( bindMatrix * vec4( objectNormal, 0.0 ) ).xyz;
+  objectNormal = ( bindMatrixInverse * vec4( dqsRotate( dqsQ, dqsBindNormal ), 0.0 ) ).xyz;
+  #ifdef USE_TANGENT
+    vec3 dqsBindTangent = ( bindMatrix * vec4( objectTangent, 0.0 ) ).xyz;
+    objectTangent = ( bindMatrixInverse * vec4( dqsRotate( dqsQ, dqsBindTangent ), 0.0 ) ).xyz;
+  #endif
+#endif
+`;
+
+const DQS_VERTEX_GLSL = `
+#ifdef USE_SKINNING
+  vec3 dqsBindPos = ( bindMatrix * vec4( transformed, 1.0 ) ).xyz;
+  vec3 dqsSkinned = dqsRotate( dqsQ, dqsBindPos ) + dqsT;
+  transformed = ( bindMatrixInverse * vec4( dqsSkinned, 1.0 ) ).xyz;
+#endif
+`;
+
+function applyDualQuaternionSkinning<T extends THREE.Material>(mat: T, warmSkinSheen = false): T {
+  mat.customProgramCacheKey = () => (warmSkinSheen ? 'dqs-skinning-v1-sheen' : 'dqs-skinning-v1');
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <skinning_pars_vertex>', `#include <skinning_pars_vertex>\n${DQS_PARS_GLSL}`)
+      .replace('#include <skinbase_vertex>', DQS_BASE_GLSL)
+      .replace('#include <skinnormal_vertex>', DQS_NORMAL_GLSL)
+      .replace('#include <skinning_vertex>', DQS_VERTEX_GLSL);
+    if (warmSkinSheen) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <lights_fragment_end>',
+        /* glsl */ `#include <lights_fragment_end>
+        {
+          float skinNdotV = clamp(dot(geometryNormal, geometryViewDir), 0.0, 1.0);
+          float skinRim = pow(1.0 - skinNdotV, 2.6);
+          vec3 skinLit = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
+          reflectedLight.directDiffuse += skinLit * vec3(1.0, 0.75, 0.64) * (skinRim * 0.34);
+        }`,
+      );
+    }
+  };
+  return mat;
+}
+
 function createHandMaterials(
   tier: MaterialTier,
   skinTex: HandSkinTextures,
@@ -579,7 +794,11 @@ function createHandMaterials(
   sleeveFadeAlphaMap: THREE.Texture | null,
   nailTex: NailTextures,
   cuffTex: WoolClothTextures,
+  chalkLabelTex: THREE.Texture | null,
+  chalkColorHex: number,
 ): HandMaterials {
+  const chalkWellColor = new THREE.Color(chalkColorHex).multiplyScalar(0.70);
+  const chalkPaperColor = chalkLabelTex ? 0xffffff : 0xe8e2d4;
   const cigEmberOuter = new THREE.MeshBasicMaterial({
     color: new THREE.Color(1.85, 0.42, 0.08),
   });
@@ -594,7 +813,7 @@ function createHandMaterials(
 
   if (tier === 'fast') {
     return {
-      handSkin: new THREE.MeshLambertMaterial({ color: handSkinColor, map: skinTex.map }),
+      handSkin: applyDualQuaternionSkinning(new THREE.MeshLambertMaterial({ color: handSkinColor, map: skinTex.map })),
       wristSkin: new THREE.MeshLambertMaterial({ color: wristSkinColor }),
       nail: new THREE.MeshPhongMaterial({ color: nailColor, map: nailTex.map, specular: 0x6a5a52, shininess: 68 }),
       sleeve: new THREE.MeshLambertMaterial({ color: 0x1d2026 }),
@@ -616,7 +835,7 @@ function createHandMaterials(
       sleeveInner: new THREE.MeshLambertMaterial({ color: 0x0b0c0e, side: THREE.DoubleSide }),
       cuff: new THREE.MeshLambertMaterial({ color: 0xf0eadc }),
       gold: new THREE.MeshPhongMaterial({ color: 0xdab258, specular: 0xfff3cc, shininess: 118 }),
-      gloveLycra: new THREE.MeshLambertMaterial({ color: 0x1b1e24 }),
+      gloveLycra: applyDualQuaternionSkinning(new THREE.MeshLambertMaterial({ color: 0x1b1e24 })),
       gloveTrim: new THREE.MeshPhongMaterial({ color: 0x15864c, specular: 0x264836, shininess: 32 }),
       leather: new THREE.MeshPhongMaterial({ color: 0x331d11, specular: 0x2a1c14, shininess: 24 }),
       watchDial: new THREE.MeshLambertMaterial({ color: 0xf4ede0 }),
@@ -644,20 +863,23 @@ function createHandMaterials(
       restFoot: new THREE.MeshLambertMaterial({ color: 0x151619 }),
       restWood: new THREE.MeshPhongMaterial({ color: woodColor, map: restWoodTex, specular: 0x564230, shininess: 58 }),
       restButt: new THREE.MeshPhongMaterial({ color: 0x161210, specular: 0x382e28, shininess: 32 }),
+      chalkBody: new THREE.MeshLambertMaterial({ color: chalkColorHex }),
+      chalkWell: new THREE.MeshLambertMaterial({ color: chalkWellColor }),
+      chalkPaper: new THREE.MeshLambertMaterial({ color: chalkPaperColor, map: chalkLabelTex }),
     };
   }
 
   if (tier === 'standard') {
     return {
-      handSkin: new THREE.MeshStandardMaterial({
+      handSkin: applyDualQuaternionSkinning(new THREE.MeshStandardMaterial({
         color: handSkinColor,
         map: skinTex.map,
         normalMap: skinTex.normalMap,
-        normalScale: new THREE.Vector2(0.48, 0.48),
+        normalScale: new THREE.Vector2(HAND_SKIN_NORMAL_SCALE, HAND_SKIN_NORMAL_SCALE),
         roughnessMap: skinTex.roughnessMap,
-        roughness: skinTex.roughnessMap ? 0.96 : 0.66,
+        roughness: skinTex.roughnessMap ? 0.94 : 0.64,
         metalness: 0,
-      }),
+      }), true),
       wristSkin: new THREE.MeshStandardMaterial({
         color: wristSkinColor,
         roughness: 0.72,
@@ -669,57 +891,43 @@ function createHandMaterials(
         bumpMap: nailTex.bumpMap,
         bumpScale: 0.00035,
         roughnessMap: nailTex.roughnessMap,
-        roughness: nailTex.roughnessMap ? 1.0 : 0.28,
+        roughness: nailTex.roughnessMap ? 0.92 : 0.22,
         metalness: 0,
+        envMapIntensity: 0.55,
       }),
-      sleeve: new THREE.MeshStandardMaterial({
-        color: 0x1e2128,
+      sleeve: new THREE.MeshLambertMaterial({
+        color: 0x20232b,
         bumpMap: woolTex.bumpMap,
         bumpScale: 0.0014,
-        roughnessMap: woolTex.roughnessMap,
-        roughness: woolTex.roughnessMap ? 1.0 : 0.89,
-        metalness: 0,
       }),
-      sleeveInnerBack: new THREE.MeshStandardMaterial({
+      sleeveInnerBack: new THREE.MeshLambertMaterial({
         color: 0x0f1116,
-        roughness: 0.96,
-        metalness: 0,
         side: THREE.BackSide,
       }),
-      sleeveFade: new THREE.MeshStandardMaterial({
-        color: 0x1e2128,
+      sleeveFade: new THREE.MeshLambertMaterial({
+        color: 0x20232b,
         bumpMap: woolTex.bumpMap,
         bumpScale: 0.0014,
-        roughnessMap: woolTex.roughnessMap,
-        roughness: woolTex.roughnessMap ? 1.0 : 0.89,
-        metalness: 0,
         alphaMap: sleeveFadeAlphaMap,
         transparent: true,
         depthWrite: false,
         side: THREE.FrontSide,
       }),
-      sleeveFadeBack: new THREE.MeshStandardMaterial({
+      sleeveFadeBack: new THREE.MeshLambertMaterial({
         color: 0x101218,
-        roughness: 0.96,
-        metalness: 0,
         alphaMap: sleeveFadeAlphaMap,
         transparent: true,
         depthWrite: false,
         side: THREE.BackSide,
       }),
-      sleeveInner: new THREE.MeshStandardMaterial({
+      sleeveInner: new THREE.MeshLambertMaterial({
         color: 0x0b0c0e,
-        roughness: 0.96,
-        metalness: 0,
         side: THREE.DoubleSide,
       }),
-      cuff: new THREE.MeshStandardMaterial({
+      cuff: new THREE.MeshLambertMaterial({
         color: 0xf0eadc,
         bumpMap: cuffTex.bumpMap,
         bumpScale: 0.00065,
-        roughnessMap: cuffTex.roughnessMap,
-        roughness: cuffTex.roughnessMap ? 1.0 : 0.82,
-        metalness: 0,
       }),
       gold: new THREE.MeshStandardMaterial({
         color: 0xdab258,
@@ -727,7 +935,7 @@ function createHandMaterials(
         roughness: 0.22,
         envMapIntensity: 0.72,
       }),
-      gloveLycra: new THREE.MeshStandardMaterial({ color: 0x1b1e24, roughness: 0.85, metalness: 0.04 }),
+      gloveLycra: applyDualQuaternionSkinning(new THREE.MeshStandardMaterial({ color: 0x1b1e24, roughness: 0.85, metalness: 0.04 })),
       gloveTrim: new THREE.MeshStandardMaterial({ color: 0x15864c, roughness: 0.58, metalness: 0.06 }),
       leather: new THREE.MeshStandardMaterial({ color: 0x331d11, roughness: 0.60, metalness: 0 }),
       watchDial: new THREE.MeshStandardMaterial({ color: 0xf4ede0, roughness: 0.48, metalness: 0 }),
@@ -787,15 +995,21 @@ function createHandMaterials(
         envMapIntensity: 0.56,
       }),
       restButt: new THREE.MeshStandardMaterial({ color: 0x161210, roughness: 0.72, metalness: 0.04 }),
+      chalkBody: new THREE.MeshLambertMaterial({ color: chalkColorHex }),
+      chalkWell: new THREE.MeshLambertMaterial({ color: chalkWellColor }),
+      chalkPaper: new THREE.MeshLambertMaterial({
+        color: chalkPaperColor,
+        map: chalkLabelTex,
+      }),
     };
   }
 
   return {
-    handSkin: new THREE.MeshPhysicalMaterial({
+    handSkin: applyDualQuaternionSkinning(new THREE.MeshPhysicalMaterial({
       color: handSkinColor,
       map: skinTex.map,
       normalMap: skinTex.normalMap,
-      normalScale: new THREE.Vector2(0.48, 0.48),
+      normalScale: new THREE.Vector2(HAND_SKIN_NORMAL_SCALE, HAND_SKIN_NORMAL_SCALE),
       roughnessMap: skinTex.roughnessMap,
       roughness: skinTex.roughnessMap ? 0.92 : 0.64,
       metalness: 0,
@@ -804,7 +1018,7 @@ function createHandMaterials(
       sheen: 0.34,
       sheenRoughness: 0.72,
       sheenColor: new THREE.Color(0xffbfa3),
-    }),
+    })),
     wristSkin: new THREE.MeshPhysicalMaterial({
       color: wristSkinColor,
       roughness: 0.72,
@@ -890,14 +1104,14 @@ function createHandMaterials(
       clearcoatRoughness: 0.16,
       envMapIntensity: 0.76,
     }),
-    gloveLycra: new THREE.MeshPhysicalMaterial({
+    gloveLycra: applyDualQuaternionSkinning(new THREE.MeshPhysicalMaterial({
       color: 0x1b1e24,
       roughness: 0.84,
       metalness: 0.04,
       sheen: 0.22,
       sheenRoughness: 0.74,
       sheenColor: new THREE.Color(0x3a404a),
-    }),
+    })),
     gloveTrim: new THREE.MeshStandardMaterial({ color: 0x15864c, roughness: 0.56, metalness: 0.06 }),
     leather: new THREE.MeshStandardMaterial({ color: 0x331d11, roughness: 0.58, metalness: 0 }),
     watchDial: new THREE.MeshStandardMaterial({ color: 0xf4ede0, roughness: 0.46, metalness: 0 }),
@@ -971,6 +1185,14 @@ function createHandMaterials(
       envMapIntensity: 0.62,
     }),
     restButt: new THREE.MeshStandardMaterial({ color: 0x161210, roughness: 0.72, metalness: 0.04 }),
+    chalkBody: new THREE.MeshStandardMaterial({ color: chalkColorHex, roughness: 0.96, metalness: 0 }),
+    chalkWell: new THREE.MeshStandardMaterial({ color: chalkWellColor, roughness: 0.98, metalness: 0 }),
+    chalkPaper: new THREE.MeshStandardMaterial({
+      color: chalkPaperColor,
+      map: chalkLabelTex,
+      roughness: 0.86,
+      metalness: 0,
+    }),
   };
 }
 
@@ -1595,6 +1817,140 @@ function createRestButtCapGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
+function pushFlatQuad(
+  positions: number[],
+  uvs: number[],
+  indices: number[],
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
+  c: readonly [number, number, number],
+  d: readonly [number, number, number],
+): void {
+  const base = positions.length / 3;
+  positions.push(
+    a[0], a[1], a[2],
+    b[0], b[1], b[2],
+    c[0], c[1], c[2],
+    d[0], d[1], d[2],
+  );
+  uvs.push(0, 0, 1, 0, 1, 1, 0, 1);
+  indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+}
+
+function createChalkOuterBodyGeometry(size: number, wellRadius: number): THREE.BufferGeometry {
+  const h = size * 0.5;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  pushFlatQuad(positions, uvs, indices, [-h, -h, -h], [h, -h, -h], [h, -h, h], [-h, -h, h]);
+  pushFlatQuad(positions, uvs, indices, [-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h]);
+  pushFlatQuad(positions, uvs, indices, [h, -h, -h], [-h, -h, -h], [-h, h, -h], [h, h, -h]);
+  pushFlatQuad(positions, uvs, indices, [h, -h, h], [h, -h, -h], [h, h, -h], [h, h, h]);
+  pushFlatQuad(positions, uvs, indices, [-h, -h, -h], [-h, -h, h], [-h, h, h], [-h, h, -h]);
+
+  const segs = 24;
+  const rimBase = positions.length / 3;
+  for (let i = 0; i <= segs; i++) {
+    const theta = (i / segs) * Math.PI * 2;
+    const ct = Math.cos(theta);
+    const st = Math.sin(theta);
+    const tOut = h / Math.max(Math.abs(ct), Math.abs(st));
+    const ix = ct * wellRadius;
+    const iz = st * wellRadius;
+    const ox = ct * tOut;
+    const oz = st * tOut;
+    positions.push(ix, h, iz, ox, h, oz);
+    uvs.push(ix / size + 0.5, iz / size + 0.5, ox / size + 0.5, oz / size + 0.5);
+  }
+  for (let i = 0; i < segs; i++) {
+    const in0 = rimBase + i * 2;
+    const out0 = in0 + 1;
+    const in1 = in0 + 2;
+    const out1 = in0 + 3;
+    indices.push(in0, in1, out1, in0, out1, out0);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createChalkConcaveWellGeometry(
+  size: number,
+  wellRadius: number,
+  wellDepth: number,
+): THREE.BufferGeometry {
+  const h = size * 0.5;
+  const segs = 24;
+  const rings = 6;
+  const positions: number[] = [0, h - wellDepth, 0];
+  const uvs: number[] = [0.5, 0.5];
+  const indices: number[] = [];
+
+  for (let ir = 1; ir <= rings; ir++) {
+    const u = ir / rings;
+    const r = wellRadius * u;
+    const y = h - wellDepth * (1 - u * u);
+    for (let i = 0; i <= segs; i++) {
+      const theta = (i / segs) * Math.PI * 2;
+      const x = Math.cos(theta) * r;
+      const z = Math.sin(theta) * r;
+      positions.push(x, y, z);
+      uvs.push(0.5 + (x / (wellRadius * 2)), 0.5 + (z / (wellRadius * 2)));
+    }
+  }
+
+  const cols = segs + 1;
+  for (let i = 0; i < segs; i++) {
+    indices.push(0, 1 + i + 1, 1 + i);
+  }
+  for (let ir = 1; ir < rings; ir++) {
+    const row0 = 1 + (ir - 1) * cols;
+    const row1 = 1 + ir * cols;
+    for (let i = 0; i < segs; i++) {
+      const a = row0 + i;
+      const b = a + 1;
+      const d = row1 + i;
+      const c = d + 1;
+      indices.push(a, b, c, a, c, d);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createChalkPaperWrapGeometry(size: number): THREE.BufferGeometry {
+  const h = size * 0.5;
+  const hw = h + 0.00022;
+  const yBot = -h - 0.00018;
+  const yTop = h - 0.0022;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  pushFlatQuad(positions, uvs, indices, [-hw, yBot, hw], [hw, yBot, hw], [hw, yTop, hw], [-hw, yTop, hw]);
+  pushFlatQuad(positions, uvs, indices, [hw, yBot, -hw], [-hw, yBot, -hw], [-hw, yTop, -hw], [hw, yTop, -hw]);
+  pushFlatQuad(positions, uvs, indices, [hw, yBot, hw], [hw, yBot, -hw], [hw, yTop, -hw], [hw, yTop, hw]);
+  pushFlatQuad(positions, uvs, indices, [-hw, yBot, -hw], [-hw, yBot, hw], [-hw, yTop, hw], [-hw, yTop, -hw]);
+  pushFlatQuad(positions, uvs, indices, [-hw, yBot, -hw], [hw, yBot, -hw], [hw, yBot, hw], [-hw, yBot, hw]);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 export class BridgeHandView {
   readonly group = new THREE.Group();
 
@@ -1609,6 +1965,7 @@ export class BridgeHandView {
   private readonly signetRingGroup = new THREE.Group();
   private readonly jadeRingGroup = new THREE.Group();
   private readonly cigaretteGroup = new THREE.Group();
+  private readonly chalkCubeGroup = new THREE.Group();
   private readonly emberTip = new THREE.Object3D();
 
   private readonly crossRestGroup = new THREE.Group();
@@ -1628,15 +1985,21 @@ export class BridgeHandView {
   private readonly sleeveFadeAlphaMap: THREE.Texture | null;
   private readonly nailTextures: NailTextures;
   private readonly cuffTextures: WoolClothTextures;
+  private readonly chalkLabelTexture: THREE.Texture | null;
   private readonly smokeTexture: THREE.Texture;
   private readonly smokePool: SmokePuff[] = [];
   private readonly tapMotion = new FingerTapMotion();
+  private readonly inertializer = new HandPoseInertializer();
+  private readonly dqsDepthMaterial = applyDualQuaternionSkinning(
+    new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }),
+  );
 
   private tier: MaterialTier;
   private skinTextures: HandSkinTextures = EMPTY_SKIN_TEXTURES;
   private materials: HandMaterials;
   private riggedAsset: RiggedLeftHandAsset | null = null;
   private restRig: HandRestRig = DEFAULT_LEFT_HAND_REST_RIG;
+  private tableSpec: TableSpec = TABLE_SPECS.snooker12;
   private accessory: BridgeAccessoryId = 'none';
   private gesture: HandGestureId = 'classic-open';
   private restStyle: RestStyleId = 'brass_cross';
@@ -1647,14 +2010,27 @@ export class BridgeHandView {
   private smokeCursor = 0;
   private hasPlacedEmber = false;
   private lastPoseKey = '';
+  private lastSurfaceY = 0;
   private lastPlacement: BridgePlacement | null = null;
   private lastTension = 0;
   private lastTapSample: FingerTapSample = EMPTY_FINGER_TAP_SAMPLE;
+  private cachedBasePose: SolvedHandPose | null = null;
+  private cachedSolveInput: HandSolveInput | null = null;
   private glbLoadRevision = 0;
   private gestureRevision = 0;
   private tapShadowBucket = 0;
+  private inertialShadowBucket = 0;
+  private chalkingMode = false;
+  private chalkColorHex = 0x2f7fb8;
+  private chalkShadowRevision = 0;
+  private lastChalkShadowKey = '';
+  private lastChalkInput: ChalkHandPoseInput | null = null;
 
   private readonly tmpEmberWorld = new THREE.Vector3();
+  private readonly tmpChalkX = new THREE.Vector3();
+  private readonly tmpChalkY = new THREE.Vector3();
+  private readonly tmpChalkZ = new THREE.Vector3();
+  private readonly tmpChalkMat = new THREE.Matrix4();
 
   constructor(tier: MaterialTier = 'physical') {
     this.tier = tier;
@@ -1663,6 +2039,7 @@ export class BridgeHandView {
     this.sleeveFadeAlphaMap = createSleeveFadeAlphaMap();
     this.nailTextures = createFingernailTextures();
     this.cuffTextures = createCottonCuffTextures();
+    this.chalkLabelTexture = createChalkLabelTexture();
     this.materials = createHandMaterials(
       tier,
       this.skinTextures,
@@ -1671,12 +2048,15 @@ export class BridgeHandView {
       this.sleeveFadeAlphaMap,
       this.nailTextures,
       this.cuffTextures,
+      this.chalkLabelTexture,
+      this.chalkColorHex,
     );
     this.smokeTexture = createSmokeTexture();
 
     this.handRoot.visible = false;
     this.handVisualGroup.visible = false;
     this.restRoot.visible = false;
+    this.chalkCubeGroup.visible = false;
 
     this.group.add(this.handRoot, this.restRoot, this.smokeGroup);
     this.handRoot.add(this.handVisualGroup);
@@ -1685,6 +2065,7 @@ export class BridgeHandView {
       this.signetRingGroup,
       this.jadeRingGroup,
       this.cigaretteGroup,
+      this.chalkCubeGroup,
     );
 
     const nailGeo = this.trackGeo(createCurvedNailGeometry());
@@ -1722,6 +2103,7 @@ export class BridgeHandView {
     this.buildWristCuffAndAccessories();
     this.buildRingAccessories();
     this.buildCigarette();
+    this.buildChalkCube();
     this.buildMechanicalRests();
     this.buildSmokePool();
     this.applyAccessoryVisuals();
@@ -1737,8 +2119,9 @@ export class BridgeHandView {
     }
     this.applyAccessoryVisuals();
     this.lastPoseKey = '';
-    if (this.lastPlacement && !this.lastPlacement.usingRest) {
-      this.solveAndApply(this.lastPlacement, this.lastTension, this.lastTapSample);
+    this.cachedBasePose = null;
+    if (!this.chalkingMode && this.lastPlacement && !this.lastPlacement.usingRest) {
+      this.solveAndApply(this.lastPlacement, this.lastTension, this.lastTapSample, false);
     }
   }
 
@@ -1751,8 +2134,9 @@ export class BridgeHandView {
     this.gesture = id;
     this.gestureRevision++;
     this.lastPoseKey = '';
-    if (this.lastPlacement && !this.lastPlacement.usingRest) {
-      this.solveAndApply(this.lastPlacement, this.lastTension, this.lastTapSample);
+    this.cachedBasePose = null;
+    if (!this.chalkingMode && this.lastPlacement && !this.lastPlacement.usingRest) {
+      this.solveAndApply(this.lastPlacement, this.lastTension, this.lastTapSample, false);
     }
   }
 
@@ -1782,6 +2166,8 @@ export class BridgeHandView {
       this.sleeveFadeAlphaMap,
       this.nailTextures,
       this.cuffTextures,
+      this.chalkLabelTexture,
+      this.chalkColorHex,
     );
     this.applyRestStyleVisuals();
     this.applyAccessoryVisuals();
@@ -1791,6 +2177,7 @@ export class BridgeHandView {
   getEnvMaterials(): THREE.Material[] {
     if (this.tier === 'fast') return [];
     return [
+      this.materials.nail,
       this.materials.gold,
       this.materials.restBrass,
       this.materials.restWood,
@@ -1803,10 +2190,25 @@ export class BridgeHandView {
   }
 
   getShadowSalt(): number {
-    return this.glbLoadRevision * 17.3 + this.gestureRevision * 7.1 + this.tapShadowBucket * 0.29;
+    return (
+      this.glbLoadRevision * 17.3
+      + this.gestureRevision * 7.1
+      + this.tapShadowBucket * 0.29
+      + this.inertialShadowBucket * 0.37
+      + this.chalkShadowRevision * 0.43
+    );
   }
 
-  address(placement: BridgePlacement, liftOffset = 0, tension = 0): void {
+  address(placement: BridgePlacement, liftOffset = 0, tension = 0, spec?: TableSpec): void {
+    const wasHandVisible = this.handRoot.visible && !this.chalkingMode;
+    this.chalkingMode = false;
+    this.chalkCubeGroup.visible = false;
+    this.lastChalkShadowKey = '';
+    this.cigaretteGroup.visible = this.accessory === 'cigarette';
+    if (spec) {
+      this.tableSpec = spec;
+    }
+
     const h = THREE.MathUtils.clamp(placement.archHeight, MIN_ARCH_HEIGHT, MAX_ARCH_HEIGHT);
     const sr = placement.shaftRadius;
     const t = THREE.MathUtils.clamp(tension, 0, 1);
@@ -1824,6 +2226,10 @@ export class BridgeHandView {
       this.handRoot.visible = false;
       this.restRoot.visible = true;
       this.smokeSpawnAccum = 0;
+      this.inertializer.reset();
+      this.lastPoseKey = '';
+      this.cachedBasePose = null;
+      this.cachedSolveInput = null;
       this.addressMechanicalRest(placement.posture, h, sr);
       return;
     }
@@ -1831,19 +2237,29 @@ export class BridgeHandView {
     this.restRoot.visible = false;
     this.handRoot.visible = true;
 
+    const surfaceDeltaY = wasHandVisible ? placement.surfaceY - this.lastSurfaceY : 0;
+    this.lastSurfaceY = placement.surfaceY;
+    if (Math.abs(surfaceDeltaY) > 1e-6) {
+      this.inertializer.compensateRootShiftY(surfaceDeltaY);
+    }
+
     const sideDistKey = Number.isFinite(placement.sideRailDist)
       ? Math.round(placement.sideRailDist * 10000)
       : 999999;
     const reachKey = Math.round((Number.isFinite(placement.reachDist) ? placement.reachDist : 0.28) * 1000);
     const armFloorKey = Math.round((Number.isFinite(placement.armFloorY ?? 0) ? (placement.armFloorY ?? 0) : 0) * 10000);
+    const nearEdge = placement.onRail || placement.posture === 'rail-side' || placement.behindRailDist < 0.22;
+    const edgeKey = nearEdge
+      ? `|${Math.round(placement.x * 500)}|${Math.round(placement.z * 500)}|${Math.round(placement.yaw * 200)}`
+      : '';
     const poseKey =
       `${placement.posture}|${Math.round(h * 10000)}|${Math.round(sr * 10000)}|`
       + `${placement.railSide}|${sideDistKey}|${reachKey}|${armFloorKey}|${Math.round(t * 1000)}|`
-      + `${this.gesture}|${this.accessory}`;
+      + `${this.gesture}|${this.accessory}${edgeKey}`;
 
-    if (poseKey !== this.lastPoseKey) {
+    if (poseKey !== this.lastPoseKey || Math.abs(surfaceDeltaY) > 1e-6) {
       this.lastPoseKey = poseKey;
-      this.solveAndApply(this.lastPlacement, t, this.lastTapSample);
+      this.solveAndApply(this.lastPlacement, t, this.lastTapSample, !wasHandVisible);
     }
 
     if (this.accessory === 'cigarette') {
@@ -1853,13 +2269,100 @@ export class BridgeHandView {
     }
   }
 
+  addressChalking(input: ChalkHandPoseInput): void {
+    this.chalkingMode = true;
+    this.restRoot.visible = false;
+    this.handRoot.visible = true;
+    this.chalkCubeGroup.visible = true;
+    this.cigaretteGroup.visible = false;
+    this.smokeSpawnAccum = 0;
+
+    this.handRoot.position.copy(input.tipWorld);
+
+    this.tmpChalkX.copy(input.axisWorld);
+    if (this.tmpChalkX.lengthSq() < 1e-8) {
+      this.tmpChalkX.set(1, 0, 0);
+    } else {
+      this.tmpChalkX.normalize();
+    }
+
+    this.tmpChalkY
+      .copy(input.cameraUp)
+      .addScaledVector(this.tmpChalkX, -input.cameraUp.dot(this.tmpChalkX));
+    if (this.tmpChalkY.lengthSq() < 1e-6) {
+      this.tmpChalkY.crossVectors(input.cameraRight, this.tmpChalkX);
+    }
+    if (this.tmpChalkY.lengthSq() < 1e-6) {
+      this.tmpChalkY.set(0, 1, 0).addScaledVector(this.tmpChalkX, -this.tmpChalkX.y);
+      if (this.tmpChalkY.lengthSq() < 1e-6) {
+        this.tmpChalkY.set(0, 0, 1).addScaledVector(this.tmpChalkX, -this.tmpChalkX.z);
+      }
+    }
+    this.tmpChalkY.normalize();
+
+    this.tmpChalkZ.crossVectors(this.tmpChalkX, this.tmpChalkY).normalize();
+    this.tmpChalkMat.makeBasis(this.tmpChalkX, this.tmpChalkY, this.tmpChalkZ);
+    this.handRoot.quaternion.setFromRotationMatrix(this.tmpChalkMat).normalize();
+
+    if (input.chalkColor !== this.chalkColorHex) {
+      this.chalkColorHex = input.chalkColor;
+      this.applyChalkColor(this.chalkColorHex);
+    }
+
+    if (!this.lastChalkInput) {
+      this.lastChalkInput = {
+        tipWorld: input.tipWorld.clone(),
+        axisWorld: input.axisWorld.clone(),
+        cameraRight: input.cameraRight.clone(),
+        cameraUp: input.cameraUp.clone(),
+        rubPhase: input.rubPhase,
+        swipeProgress: input.swipeProgress,
+        swipeIndex: input.swipeIndex,
+        swipeSpeed: input.swipeSpeed,
+        blend: input.blend,
+        chalkColor: input.chalkColor,
+      };
+    } else {
+      this.lastChalkInput.tipWorld.copy(input.tipWorld);
+      this.lastChalkInput.axisWorld.copy(input.axisWorld);
+      this.lastChalkInput.cameraRight.copy(input.cameraRight);
+      this.lastChalkInput.cameraUp.copy(input.cameraUp);
+      this.lastChalkInput.rubPhase = input.rubPhase;
+      this.lastChalkInput.swipeProgress = input.swipeProgress;
+      this.lastChalkInput.swipeIndex = input.swipeIndex;
+      this.lastChalkInput.swipeSpeed = input.swipeSpeed;
+      this.lastChalkInput.blend = input.blend;
+      this.lastChalkInput.chalkColor = input.chalkColor;
+    }
+
+    const solved = solveChalkPinchSkeleton(this.restRig, {
+      rubPhase: input.rubPhase,
+      swipeProgress: input.swipeProgress,
+      swipeIndex: input.swipeIndex,
+      swipeSpeed: input.swipeSpeed,
+      blend: input.blend,
+    });
+    this.applySolvedHandPose(solved.hand);
+    this.chalkCubeGroup.position.copy(solved.chalkCube.position);
+    this.chalkCubeGroup.quaternion.copy(solved.chalkCube.quaternion);
+
+    this.lastPoseKey = '';
+    const shadowKey =
+      `${Math.round(input.rubPhase * 60)}|${Math.round(input.swipeProgress * 60)}|`
+      + `${input.swipeIndex}|${Math.round(input.blend * 60)}`;
+    if (shadowKey !== this.lastChalkShadowKey) {
+      this.lastChalkShadowKey = shadowKey;
+      this.chalkShadowRevision++;
+    }
+  }
+
   update(dt: number): void {
     const step = THREE.MathUtils.clamp(Number.isFinite(dt) ? dt : 0, 0, 0.1);
     if (step <= 0) return;
     this.clock += step;
 
     const placement = this.lastPlacement;
-    const handActive = this.handRoot.visible && placement !== null && !placement.usingRest;
+    const handActive = !this.chalkingMode && this.handRoot.visible && placement !== null && !placement.usingRest;
     this.lastTapSample = this.tapMotion.step(step, {
       active: handActive,
       posture: placement?.posture ?? 'open',
@@ -1870,10 +2373,27 @@ export class BridgeHandView {
     });
 
     if (handActive && placement) {
-      this.solveAndApply(placement, this.lastTension, this.lastTapSample);
+      if (this.cachedBasePose && this.cachedSolveInput) {
+        const overlaid = applyTapOverlayToPose(
+          this.restRig,
+          this.cachedBasePose,
+          this.cachedSolveInput,
+          this.lastTapSample,
+        );
+        this.inertializer.updateTarget(overlaid, this.cachedSolveInput, false);
+        const smoothed = this.inertializer.step(step) ?? overlaid;
+        this.applySolvedHandPose(smoothed);
+      } else {
+        this.solveAndApply(placement, this.lastTension, this.lastTapSample, false);
+      }
+
       const nextBucket = this.lastTapSample.activeAmount > 0.015 ? Math.floor(this.clock * 18) : 0;
       if (nextBucket !== this.tapShadowBucket) {
         this.tapShadowBucket = nextBucket;
+      }
+      const nextInertialBucket = !this.inertializer.isSettled() ? Math.floor(this.clock * 24) : 0;
+      if (nextInertialBucket !== this.inertialShadowBucket) {
+        this.inertialShadowBucket = nextInertialBucket;
       }
     }
 
@@ -1933,9 +2453,16 @@ export class BridgeHandView {
   }
 
   hide(): void {
+    this.chalkingMode = false;
+    this.chalkCubeGroup.visible = false;
+    this.lastChalkShadowKey = '';
+    this.lastPoseKey = '';
     this.handRoot.visible = false;
     this.restRoot.visible = false;
     this.smokeSpawnAccum = 0;
+    this.inertializer.reset();
+    this.cachedBasePose = null;
+    this.cachedSolveInput = null;
   }
 
   isVisible(): boolean {
@@ -1953,6 +2480,7 @@ export class BridgeHandView {
     for (const geo of this.geometries) geo.dispose();
     this.geometries.length = 0;
     disposeHandMaterials(this.materials);
+    this.dqsDepthMaterial.dispose();
     for (const puff of this.smokePool) {
       puff.material.dispose();
     }
@@ -1966,6 +2494,7 @@ export class BridgeHandView {
     this.nailTextures.roughnessMap?.dispose();
     this.cuffTextures.bumpMap?.dispose();
     this.cuffTextures.roughnessMap?.dispose();
+    this.chalkLabelTexture?.dispose();
   }
 
   private applySkinTexturesToHandMaterial(): void {
@@ -1979,7 +2508,7 @@ export class BridgeHandView {
       mat.color.setHex(hasMap ? 0xffffff : 0xd5a082);
       mat.map = this.skinTextures.map;
       mat.normalMap = this.skinTextures.normalMap;
-      mat.normalScale.set(0.48, 0.48);
+      mat.normalScale.set(HAND_SKIN_NORMAL_SCALE, HAND_SKIN_NORMAL_SCALE);
       mat.bumpMap = null;
       mat.roughnessMap = this.skinTextures.roughnessMap;
       mat.roughness = this.skinTextures.roughnessMap
@@ -2002,6 +2531,7 @@ export class BridgeHandView {
         this.riggedAsset = asset;
         this.restRig = asset.restRig;
         this.skinTextures = asset.textures;
+        asset.skinnedMesh.customDepthMaterial = this.dqsDepthMaterial;
 
         this.applySkinTexturesToHandMaterial();
         this.handVisualGroup.add(asset.armature);
@@ -2009,8 +2539,11 @@ export class BridgeHandView {
         this.applyAccessoryVisuals();
 
         this.lastPoseKey = '';
-        if (this.lastPlacement && !this.lastPlacement.usingRest) {
-          this.solveAndApply(this.lastPlacement, this.lastTension, this.lastTapSample);
+        this.cachedBasePose = null;
+        if (this.chalkingMode && this.lastChalkInput) {
+          this.addressChalking(this.lastChalkInput);
+        } else if (this.lastPlacement && !this.lastPlacement.usingRest) {
+          this.solveAndApply(this.lastPlacement, this.lastTension, this.lastTapSample, true);
         }
         this.glbLoadRevision++;
       })
@@ -2023,25 +2556,35 @@ export class BridgeHandView {
     placement: BridgePlacement,
     tension: number,
     tap: FingerTapSample,
+    snap = false,
   ): void {
     const armFloorY = placement.armFloorY ?? 0;
-    const solved: SolvedHandPose = solveHandSkeleton(
-      this.restRig,
-      {
-        posture: placement.posture,
-        archHeight: placement.archHeight,
-        shaftRadius: placement.shaftRadius,
-        railSide: placement.railSide,
-        sideRailDist: placement.sideRailDist,
-        tension,
-        reachDist: placement.reachDist,
-        armFloorY,
-        gesture: this.gesture,
-        accessory: this.accessory,
-      },
-      tap,
-    );
+    const localSurfaceY = createBridgeLocalSurfaceFn(placement, this.tableSpec);
+    const solveInput: HandSolveInput = {
+      posture: placement.posture,
+      archHeight: placement.archHeight,
+      shaftRadius: placement.shaftRadius,
+      railSide: placement.railSide,
+      sideRailDist: placement.sideRailDist,
+      tension,
+      reachDist: placement.reachDist,
+      armFloorY,
+      gesture: this.gesture,
+      accessory: this.accessory,
+      localSurfaceY,
+    };
+    const basePose = solveHandSkeleton(this.restRig, solveInput, EMPTY_FINGER_TAP_SAMPLE);
+    this.cachedBasePose = basePose;
+    this.cachedSolveInput = solveInput;
+    const targetPose =
+      tap.activeAmount > 1e-4 || tap.wristBreathY !== 0 || tap.wristBreathPitch !== 0
+        ? applyTapOverlayToPose(this.restRig, basePose, solveInput, tap)
+        : basePose;
+    const output = this.inertializer.setTarget(targetPose, solveInput, snap);
+    this.applySolvedHandPose(output);
+  }
 
+  private applySolvedHandPose(solved: SolvedHandPose): void {
     if (this.riggedAsset) {
       const bones = this.riggedAsset.bonesByName;
       for (const name of HAND_JOINT_NAMES) {
@@ -2049,6 +2592,12 @@ export class BridgeHandView {
         if (!bone) continue;
         bone.position.copy(solved.positions[name]);
         bone.quaternion.copy(solved.quaternions[name]);
+      }
+      const influences = this.riggedAsset.skinnedMesh.morphTargetInfluences;
+      if (influences && influences.length >= 3) {
+        influences[0] = solved.psdWeights[0];
+        influences[1] = solved.psdWeights[1];
+        influences[2] = solved.psdWeights[2];
       }
       this.riggedAsset.armature.updateMatrixWorld(true);
     }
@@ -2072,6 +2621,11 @@ export class BridgeHandView {
 
     this.cigaretteGroup.position.copy(solved.cigaretteFrame.position);
     this.cigaretteGroup.quaternion.copy(solved.cigaretteFrame.quaternion);
+  }
+
+  private applyChalkColor(hex: number): void {
+    this.materials.chalkBody.color.setHex(hex);
+    this.materials.chalkWell.color.setHex(hex).multiplyScalar(0.70);
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(geo: T): T {
@@ -2114,7 +2668,23 @@ export class BridgeHandView {
     this.signetRingGroup.visible = this.accessory === 'watch';
     this.beadsGroup.visible = this.accessory === 'beads';
     this.jadeRingGroup.visible = this.accessory === 'beads';
-    this.cigaretteGroup.visible = this.accessory === 'cigarette';
+    this.cigaretteGroup.visible = !this.chalkingMode && this.accessory === 'cigarette';
+  }
+
+  private buildChalkCube(): void {
+    const wellRadius = CHALK_CUBE_SIZE * 0.365;
+    const wellDepth = 0.0028;
+
+    const bodyGeo = this.trackGeo(createChalkOuterBodyGeometry(CHALK_CUBE_SIZE, wellRadius));
+    const bodyMesh = this.makeMesh(bodyGeo, 'chalkBody');
+
+    const wellGeo = this.trackGeo(createChalkConcaveWellGeometry(CHALK_CUBE_SIZE, wellRadius, wellDepth));
+    const wellMesh = this.makeMesh(wellGeo, 'chalkWell');
+
+    const wrapGeo = this.trackGeo(createChalkPaperWrapGeometry(CHALK_CUBE_SIZE));
+    const wrapMesh = this.makeMesh(wrapGeo, 'chalkPaper');
+
+    this.chalkCubeGroup.add(bodyMesh, wellMesh, wrapMesh);
   }
 
   private applyRestStyleVisuals(): void {

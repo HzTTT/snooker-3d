@@ -3,8 +3,6 @@
 
 import * as THREE from 'three';
 
-import { getCueStyle } from '../../shared/progression.ts';
-import type { CueStyleId, CueVisualPattern, CueVisualSpec } from '../../shared/progression.ts';
 import { makeRng } from '../../shared/rules.ts';
 import { TABLE_SPECS } from '../../shared/variants.ts';
 import type { BallVisual, TableSpec } from '../../shared/variants.ts';
@@ -73,10 +71,10 @@ function canvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContex
   return [c, ctx];
 }
 
-function finish<T extends THREE.Texture>(tex: T, colour: boolean, repeat: boolean): T {
+function finish<T extends THREE.Texture>(tex: T, colour: boolean, repeat: boolean, anisotropy = 4): T {
   tex.colorSpace = colour ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   if (repeat) tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 8;
+  tex.anisotropy = anisotropy;
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.needsUpdate = true;
@@ -84,7 +82,7 @@ function finish<T extends THREE.Texture>(tex: T, colour: boolean, repeat: boolea
 }
 
 /** Greyscale image from a field: value = lo + (hi - lo) * field. */
-function greyTexture(field: Float32Array, w: number, h: number, lo: number, hi: number): THREE.Texture {
+function greyTexture(field: Float32Array, w: number, h: number, lo: number, hi: number, anisotropy = 4): THREE.Texture {
   const [c, ctx] = canvas(w, h);
   const img = ctx.createImageData(w, h);
   for (let i = 0; i < field.length; i++) {
@@ -93,11 +91,11 @@ function greyTexture(field: Float32Array, w: number, h: number, lo: number, hi: 
     img.data[i * 4 + 3] = 255;
   }
   ctx.putImageData(img, 0, 0);
-  return finish(new THREE.CanvasTexture(c), true, true);
+  return finish(new THREE.CanvasTexture(c), true, true, anisotropy);
 }
 
 /** Tangent-space normal map of a tileable height field. */
-function normalTexture(height: Float32Array, w: number, h: number, strength: number): THREE.Texture {
+function normalTexture(height: Float32Array, w: number, h: number, strength: number, anisotropy = 4): THREE.Texture {
   const [c, ctx] = canvas(w, h);
   const img = ctx.createImageData(w, h);
   for (let y = 0; y < h; y++) {
@@ -117,7 +115,7 @@ function normalTexture(height: Float32Array, w: number, h: number, strength: num
     }
   }
   ctx.putImageData(img, 0, 0);
-  return finish(new THREE.CanvasTexture(c), false, true);
+  return finish(new THREE.CanvasTexture(c), false, true, anisotropy);
 }
 
 export interface SurfaceTextures {
@@ -128,6 +126,9 @@ export interface SurfaceTextures {
 /** Napped wool cloth: fine fibres lying along the nap, in near-white so the material colour tints it. */
 export function clothTextures(scale: 0.5 | 1 = 1, withNormal = true): SurfaceTextures {
   const n = dim(512, scale);
+  const aniso = scale === 1 ? 8 : 4;
+  const normalAniso = scale === 1 ? 8 : 1;
+  const blotchWeight = scale === 1 ? 0.5 : 0.16;
   const fibres = fbm(n, n, 11, 14, 220, 2, 0.6);
   const fuzz = fbm(n, n, 12, 96, 96, 3, 0.55);
   const blotch = fbm(n, n, 13, 5, 5, 3, 0.5);
@@ -135,11 +136,11 @@ export function clothTextures(scale: 0.5 | 1 = 1, withNormal = true): SurfaceTex
   const tone = new Float32Array(n * n);
   for (let i = 0; i < height.length; i++) {
     height[i] = 0.55 * fibres[i] + 0.45 * fuzz[i];
-    tone[i] = 0.5 * height[i] + 0.5 * blotch[i];
+    tone[i] = (1 - blotchWeight) * height[i] + blotchWeight * blotch[i];
   }
   return {
-    map: greyTexture(tone, n, n, 0.74, 1),
-    normalMap: withNormal ? normalTexture(height, n, n, 2.2) : null,
+    map: greyTexture(tone, n, n, 0.74, 1, aniso),
+    normalMap: withNormal ? normalTexture(height, n, n, 2.2, normalAniso) : null,
   };
 }
 
@@ -194,9 +195,10 @@ export function lacquerTextures(scale: 0.5 | 1 = 1, withNormal = true): SurfaceT
     if (height) height[i] = 0.65 * brush[i] + 0.35 * sheen[i];
   }
   ctx.putImageData(img, 0, 0);
+  const normalAniso = scale === 1 ? 4 : 1;
   return {
-    map: finish(new THREE.CanvasTexture(c), true, true),
-    normalMap: height ? normalTexture(height, w, h, 0.4) : null,
+    map: finish(new THREE.CanvasTexture(c), true, true, scale === 1 ? 4 : 2),
+    normalMap: height ? normalTexture(height, w, h, 0.4, normalAniso) : null,
   };
 }
 
@@ -212,8 +214,8 @@ export function brushedGoldTextures(scale: 0.5 | 1 = 1, withNormal = true): Surf
     tone[i] = 0.55 * grain[i] + 0.45 * wave[i];
   }
   return {
-    map: greyTexture(tone, n, n, 0.84, 1.0),
-    normalMap: withNormal ? normalTexture(height, n, n, 0.65) : null,
+    map: greyTexture(tone, n, n, 0.84, 1.0, scale === 1 ? 4 : 2),
+    normalMap: withNormal ? normalTexture(height, n, n, 0.65, scale === 1 ? 4 : 1) : null,
   };
 }
 
@@ -281,7 +283,7 @@ export function leatherNormal(scale: 0.5 | 1 = 1): THREE.Texture {
     const v = Math.abs(cells[i] - 0.5) * 2;
     height[i] = 1 - v * v;
   }
-  return normalTexture(height, n, n, 3);
+  return normalTexture(height, n, n, 3, scale === 1 ? 4 : 1);
 }
 
 /** Woven carpet: a dark ground with a small repeating heraldic motif. The tile covers 0.9 m. */
@@ -337,8 +339,8 @@ export function carpetTextures(scale: 0.5 | 1 = 1, withNormal = true): SurfaceTe
   }
   ctx.putImageData(img, 0, 0);
   return {
-    map: finish(new THREE.CanvasTexture(c), true, true),
-    normalMap: withNormal ? normalTexture(pile, n, n, 2.5) : null,
+    map: finish(new THREE.CanvasTexture(c), true, true, scale === 1 ? 4 : 1),
+    normalMap: withNormal ? normalTexture(pile, n, n, 2.5, 4) : null,
   };
 }
 
@@ -381,7 +383,7 @@ export function wallpaperTexture(scale: 0.5 | 1 = 1): THREE.Texture {
     img.data[i * 4 + 2] *= f;
   }
   ctx.putImageData(img, 0, 0);
-  return finish(new THREE.CanvasTexture(c), true, true);
+  return finish(new THREE.CanvasTexture(c), true, true, scale === 1 ? 4 : 1);
 }
 
 /**
@@ -523,331 +525,6 @@ export function poolBallTexture(ball: BallVisual, scale: 0.5 | 1 = 1): THREE.Can
   return tex;
 }
 
-type CuePatternFiller = (
-  data: Uint8ClampedArray,
-  w: number,
-  h: number,
-  visual: CueVisualSpec,
-) => void;
-
-function writeRgb(
-  data: Uint8ClampedArray,
-  offset: number,
-  r: number,
-  g: number,
-  b: number,
-): void {
-  data[offset] = Math.round(r);
-  data[offset + 1] = Math.round(g);
-  data[offset + 2] = Math.round(b);
-  data[offset + 3] = 255;
-}
-
-function writeBlend(
-  data: Uint8ClampedArray,
-  offset: number,
-  a: readonly [number, number, number],
-  b: readonly [number, number, number],
-  t: number,
-): void {
-  writeRgb(
-    data,
-    offset,
-    a[0] + (b[0] - a[0]) * t,
-    a[1] + (b[1] - a[1]) * t,
-    a[2] + (b[2] - a[2]) * t,
-  );
-}
-
-const CUE_PATTERN_FILLERS: Readonly<Record<CueVisualPattern, CuePatternFiller>> = {
-  ash4(data, w, h, visual) {
-    const grain = fbm(w, h, 61, 24, 5, 3, 0.5);
-    const splice = 0.5;
-    const points = 0.19;
-    for (let y = 0; y < h; y++) {
-      const v = y / h;
-      for (let x = 0; x < w; x++) {
-        const i = y * w + x;
-        const tri = Math.abs(((x / w) * 4) % 1 - 0.5) * 2;
-        const edge = splice + points * tri;
-        const g = grain[i];
-        if (v > edge + 0.004) {
-          writeBlend(data, i * 4, visual.buttBase, visual.buttGrain, g);
-        } else if (v > edge - 0.004) {
-          writeRgb(data, i * 4, visual.veneer[0], visual.veneer[1], visual.veneer[2]);
-        } else {
-          writeBlend(data, i * 4, visual.shaftBase, visual.shaftGrain, g);
-        }
-      }
-    }
-  },
-
-  maple4(data, w, h, visual) {
-    const grain = fbm(w, h, 62, 18, 4, 3, 0.5);
-    const eyes = fbm(w, h, 63, 28, 72, 2, 0.55);
-    const splice = 0.5;
-    const points = 0.2;
-    for (let y = 0; y < h; y++) {
-      const v = y / h;
-      const inBandOuter = (v >= 0.848 && v <= 0.854) || (v >= 0.882 && v <= 0.888) || (v >= 0.956 && v <= 0.968);
-      const inBandCore = v > 0.854 && v < 0.882;
-      for (let x = 0; x < w; x++) {
-        const i = y * w + x;
-        const u = x / w;
-        const tri = Math.abs((u * 4) % 1 - 0.5) * 2;
-        const edge = splice + points * tri;
-        const g = grain[i];
-        const offset = i * 4;
-        if (inBandOuter) {
-          const sheen = 0.92 + 0.08 * Math.sin(u * Math.PI * 8);
-          writeRgb(data, offset, 212 * sheen, 222 * sheen, 236 * sheen);
-        } else if (inBandCore) {
-          const sheen = 0.9 + 0.14 * g;
-          writeRgb(data, offset, 62 * sheen, 114 * sheen, 174 * sheen);
-        } else if (v > edge + 0.005) {
-          writeBlend(data, offset, visual.buttBase, visual.buttGrain, g);
-        } else if (v > edge - 0.003) {
-          writeRgb(data, offset, visual.veneer[0], visual.veneer[1], visual.veneer[2]);
-        } else if (v > edge - 0.008) {
-          writeRgb(data, offset, 52, 96, 168);
-        } else {
-          const t = g * 0.85;
-          let r = visual.shaftBase[0] + (visual.shaftGrain[0] - visual.shaftBase[0]) * t;
-          let gg = visual.shaftBase[1] + (visual.shaftGrain[1] - visual.shaftBase[1]) * t;
-          let b = visual.shaftBase[2] + (visual.shaftGrain[2] - visual.shaftBase[2]) * t;
-          const eye = eyes[i];
-          if (eye > 0.67) {
-            const spot = clamp01((eye - 0.67) / 0.16);
-            const core = eye > 0.78 ? clamp01((eye - 0.78) / 0.1) : 0;
-            r = r - 24 * spot + 14 * core;
-            gg = gg - 30 * spot + 14 * core;
-            b = b - 34 * spot + 12 * core;
-          }
-          writeRgb(data, offset, r, gg, b);
-        }
-      }
-    }
-  },
-
-  rosewood4(data, w, h, visual) {
-    const grain = fbm(w, h, 64, 24, 5, 3, 0.5);
-    const splice = 0.48;
-    const points = 0.21;
-    for (let y = 0; y < h; y++) {
-      const v = y / h;
-      const inGoldRing =
-        (v >= 0.842 && v <= 0.852)
-        || (v >= 0.864 && v <= 0.874)
-        || (v >= 0.944 && v <= 0.953)
-        || (v >= 0.962 && v <= 0.971);
-      for (let x = 0; x < w; x++) {
-        const i = y * w + x;
-        const u = x / w;
-        const tri = Math.abs((u * 4) % 1 - 0.5) * 2;
-        const edge = splice + points * tri;
-        const g = grain[i];
-        const offset = i * 4;
-        if (inGoldRing) {
-          const glint = 0.9 + 0.12 * g;
-          writeRgb(data, offset, 230 * glint, 184 * glint, 86 * glint);
-        } else if (v > edge + 0.006) {
-          const stripe = 0.5 + 0.5 * Math.sin((u * 10 + g * 2.4 + v * 4.5) * Math.PI * 2);
-          if (stripe < 0.18) {
-            const dark = stripe / 0.18;
-            writeRgb(
-              data,
-              offset,
-              38 + (visual.buttBase[0] - 38) * dark,
-              10 + (visual.buttBase[1] - 10) * dark,
-              12 + (visual.buttBase[2] - 12) * dark,
-            );
-          } else {
-            const t = clamp01(0.35 * g + 0.65 * stripe);
-            writeBlend(data, offset, visual.buttBase, visual.buttGrain, t);
-          }
-        } else if (v > edge + 0.002) {
-          writeRgb(data, offset, 24, 10, 12);
-        } else if (v > edge - 0.006) {
-          writeRgb(data, offset, visual.veneer[0], visual.veneer[1], visual.veneer[2]);
-        } else {
-          writeBlend(data, offset, visual.shaftBase, visual.shaftGrain, g);
-        }
-      }
-    }
-  },
-
-  carbon(data, w, h, visual) {
-    const grain = fbm(w, h, 65, 20, 8, 2, 0.5);
-    const darkCrevice: readonly [number, number, number] = [
-      Math.max(10, visual.shaftBase[0] - 12),
-      Math.max(12, visual.shaftBase[1] - 13),
-      Math.max(14, visual.shaftBase[2] - 14),
-    ];
-    const brightCrest: readonly [number, number, number] = [
-      Math.min(255, visual.shaftGrain[0] + 18),
-      Math.min(255, visual.shaftGrain[1] + 20),
-      Math.min(255, visual.shaftGrain[2] + 22),
-    ];
-    for (let y = 0; y < h; y++) {
-      const v = y / h;
-      const inJointGold = (v >= 0.492 && v <= 0.508) || (v >= 0.52 && v <= 0.525);
-      const inJointGroove =
-        (v >= 0.488 && v < 0.492)
-        || (v > 0.508 && v <= 0.512)
-        || (v >= 0.879 && v < 0.882)
-        || (v > 0.896 && v <= 0.899);
-      const inButtGold = (v >= 0.882 && v <= 0.896) || (v >= 0.952 && v <= 0.966);
-      const inGrip = v >= 0.58 && v <= 0.85;
-      const tv = v * 256;
-      const iy = Math.floor(tv);
-      const fy = tv - iy;
-      for (let x = 0; x < w; x++) {
-        const i = y * w + x;
-        const u = x / w;
-        const g = grain[i];
-        const offset = i * 4;
-        if (inJointGold || inButtGold) {
-          const brush = 0.86 + 0.18 * Math.sin(u * Math.PI * 16 + g * 4);
-          writeRgb(
-            data,
-            offset,
-            visual.veneer[0] * brush,
-            visual.veneer[1] * brush,
-            visual.veneer[2] * brush,
-          );
-        } else if (inJointGroove) {
-          writeRgb(data, offset, 10, 12, 16);
-        } else if (v < 0.488) {
-          const tu = u * 32;
-          const ix = Math.floor(tu);
-          const fx = tu - ix;
-          const twill = (ix + iy) & 3;
-          const tow = twill < 2
-            ? 0.25 + 0.75 * Math.sin(fx * Math.PI)
-            : 0.08 + 0.52 * Math.sin(fy * Math.PI);
-          const sheen = 0.5 + 0.5 * Math.sin((tu + tv) * Math.PI * 0.5);
-          const tone = clamp01(0.82 * tow + 0.18 * sheen);
-          writeBlend(data, offset, darkCrevice, brightCrest, tone);
-        } else {
-          const micro = inGrip ? (((x + y) & 3) < 2 ? 0.22 : -0.1) : 0;
-          writeBlend(data, offset, visual.buttBase, visual.buttGrain, clamp01(g * 0.7 + micro));
-        }
-      }
-    }
-  },
-
-  ivory6(data, w, h, visual) {
-    const grain = fbm(w, h, 66, 22, 5, 3, 0.5);
-    const splice = 0.47;
-    const points = 0.21;
-    const gold: readonly [number, number, number] = [224, 184, 92];
-    for (let y = 0; y < h; y++) {
-      const v = y / h;
-      const inGoldRing =
-        (v >= 0.848 && v <= 0.854)
-        || (v >= 0.878 && v <= 0.884)
-        || (v >= 0.946 && v <= 0.952);
-      const inIvoryBand = (v > 0.854 && v < 0.878) || (v > 0.952 && v <= 0.974);
-      for (let x = 0; x < w; x++) {
-        const i = y * w + x;
-        const u6 = ((x / w) * 6) % 1;
-        const tri = Math.abs(u6 - 0.5) * 2;
-        const edge = splice + points * tri;
-        const g = grain[i];
-        const offset = i * 4;
-        if (inGoldRing) {
-          const glint = 0.92 + 0.1 * g;
-          writeRgb(data, offset, gold[0] * glint, gold[1] * glint, gold[2] * glint);
-        } else if (inIvoryBand) {
-          writeBlend(data, offset, visual.veneer, visual.shaftGrain, g * 0.25);
-        } else if (v > edge + 0.005) {
-          const diamond = Math.abs(u6 - 0.5) / 0.14 + Math.abs(v - 0.58) / 0.052;
-          if (diamond < 0.72) {
-            writeRgb(data, offset, visual.veneer[0], visual.veneer[1], visual.veneer[2]);
-          } else if (diamond < 1) {
-            writeRgb(data, offset, gold[0], gold[1], gold[2]);
-          } else {
-            writeBlend(data, offset, visual.buttBase, visual.buttGrain, g);
-          }
-        } else if (v > edge - 0.001) {
-          writeRgb(data, offset, visual.veneer[0], visual.veneer[1], visual.veneer[2]);
-        } else if (v > edge - 0.004) {
-          writeRgb(data, offset, 24, 22, 26);
-        } else if (v > edge - 0.009) {
-          writeRgb(data, offset, gold[0], gold[1], gold[2]);
-        } else {
-          writeBlend(data, offset, visual.shaftBase, visual.shaftGrain, g * 0.82);
-        }
-      }
-    }
-  },
-
-  imperial6(data, w, h, visual) {
-    const grain = fbm(w, h, 67, 24, 5, 3, 0.5);
-    const splice = 0.46;
-    const points = 0.22;
-    const crimson: readonly [number, number, number] = [178, 28, 44];
-    for (let y = 0; y < h; y++) {
-      const v = y / h;
-      const inGoldCollar =
-        (v >= 0.834 && v <= 0.844)
-        || (v >= 0.856 && v <= 0.866)
-        || (v >= 0.94 && v <= 0.95)
-        || (v >= 0.958 && v <= 0.968);
-      const inCrimsonBand = v > 0.844 && v < 0.856;
-      for (let x = 0; x < w; x++) {
-        const i = y * w + x;
-        const u6 = ((x / w) * 6) % 1;
-        const tri = Math.abs(u6 - 0.5) * 2;
-        const edge = splice + points * tri;
-        const g = grain[i];
-        const offset = i * 4;
-        if (inGoldCollar) {
-          const glint = 0.92 + 0.1 * g;
-          writeRgb(
-            data,
-            offset,
-            visual.veneer[0] * glint,
-            visual.veneer[1] * glint,
-            visual.veneer[2] * glint,
-          );
-        } else if (inCrimsonBand) {
-          const tone = 0.88 + 0.14 * g;
-          writeRgb(data, offset, crimson[0] * tone, crimson[1] * tone, crimson[2] * tone);
-        } else if (v > edge + 0.011) {
-          if (v >= edge + 0.044 && v <= edge + 0.05) {
-            writeRgb(data, offset, visual.veneer[0], visual.veneer[1], visual.veneer[2]);
-          } else {
-            writeBlend(data, offset, visual.buttBase, visual.buttGrain, g);
-          }
-        } else if (v > edge + 0.006) {
-          writeRgb(data, offset, visual.veneer[0], visual.veneer[1], visual.veneer[2]);
-        } else if (v > edge - 0.003) {
-          writeRgb(data, offset, crimson[0], crimson[1], crimson[2]);
-        } else if (v > edge - 0.009) {
-          writeRgb(data, offset, visual.veneer[0], visual.veneer[1], visual.veneer[2]);
-        } else {
-          writeBlend(data, offset, visual.shaftBase, visual.shaftGrain, g);
-        }
-      }
-    }
-  },
-};
-
-/** Procedural cue surface map with v running from ferrule (0) to butt (1). */
-export function cueTexture(scale: 0.5 | 1 = 1, styleId: CueStyleId = 'classic'): THREE.Texture {
-  const w = dim(128, scale);
-  const h = dim(1024, scale);
-  const [c, ctx] = canvas(w, h);
-  const img = ctx.createImageData(w, h);
-  const visual = getCueStyle(styleId).visual;
-  CUE_PATTERN_FILLERS[visual.pattern](img.data, w, h, visual);
-  ctx.putImageData(img, 0, 0);
-  const tex = finish(new THREE.CanvasTexture(c), true, false);
-  tex.wrapS = THREE.RepeatWrapping;
-  return tex;
-}
-
 /** A dim landscape in oils for the picture frames. */
 export function paintingTexture(seed: number): THREE.Texture {
   const w = 384;
@@ -886,7 +563,7 @@ export function paintingTexture(seed: number): THREE.Texture {
     img.data[i * 4 + 2] *= f;
   }
   ctx.putImageData(img, 0, 0);
-  return finish(new THREE.CanvasTexture(c), true, false);
+  return finish(new THREE.CanvasTexture(c), true, false, 1);
 }
 
 /** Framed museum plaque for the club trophy room (768x512 walnut/emerald velvet with brass border). */
@@ -1155,28 +832,37 @@ export function tableShadowTexture(spec: TableSpec = TABLE_SPECS.snooker12): THR
     }
   }
   ctx.putImageData(img, 0, 0);
-  return finish(new THREE.CanvasTexture(c), true, false);
+  return finish(new THREE.CanvasTexture(c), true, false, 1);
 }
 
+/** Analytical Quilez sphere-on-plane occlusion baked as a neutral linear multiplier for Multiply blending. */
 export function ballContactShadowTexture(): THREE.Texture {
   const n = 64;
   const [c, ctx] = canvas(n, n);
   const img = ctx.createImageData(n, n);
+  const extent = 1.8;
   for (let y = 0; y < n; y++) {
     const ny = ((y + 0.5) / n) * 2 - 1;
     for (let x = 0; x < n; x++) {
       const nx = ((x + 0.5) / n) * 2 - 1;
-      const t = clamp01(Math.hypot(nx, ny));
-      const s = 1 - t * t * (3 - 2 * t);
+      const r = Math.hypot(nx, ny);
+      const d = r * extent;
+      const occ = 1 / Math.pow(1 + d * d, 1.5);
+      const edgeT = clamp01((r - 0.72) / 0.28);
+      const window = 1 - edgeT * edgeT * (3 - 2 * edgeT);
+      const dark = clamp01(0.76 * occ * window);
+      const mult = Math.round(255 * (1 - dark));
       const i = (y * n + x) * 4;
-      img.data[i] = 4;
-      img.data[i + 1] = 10;
-      img.data[i + 2] = 6;
-      img.data[i + 3] = Math.round(255 * 0.58 * s * s);
+      img.data[i] = mult;
+      img.data[i + 1] = mult;
+      img.data[i + 2] = mult;
+      img.data[i + 3] = 255;
     }
   }
   ctx.putImageData(img, 0, 0);
-  return finish(new THREE.CanvasTexture(c), true, false);
+  const tex = finish(new THREE.CanvasTexture(c), false, false, 1);
+  tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+  return tex;
 }
 
 export function contactShadowTexture(): THREE.Texture {
@@ -1198,7 +884,7 @@ export function contactShadowTexture(): THREE.Texture {
     }
   }
   ctx.putImageData(img, 0, 0);
-  return finish(new THREE.CanvasTexture(c), true, false);
+  return finish(new THREE.CanvasTexture(c), true, false, 1);
 }
 
 export function labelTexture(text: string): THREE.Texture {
@@ -1213,5 +899,5 @@ export function labelTexture(text: string): THREE.Texture {
   ctx.fill();
   ctx.fillStyle = '#f1e6c8';
   ctx.fillText(text, 256, 66, 440);
-  return finish(new THREE.CanvasTexture(c), true, false);
+  return finish(new THREE.CanvasTexture(c), true, false, 1);
 }

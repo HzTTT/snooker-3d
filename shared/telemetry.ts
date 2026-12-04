@@ -1,9 +1,10 @@
+import { chalkWearForShot } from './chalk.ts';
 import { CUE, TOUCH_EPS, isColour } from './constants.ts';
 import type { ShotCmd } from './match.ts';
 import {
   EV_BALL, EV_CUSHION, EV_JUMP, EV_MISCUE, EV_POCKET, EV_POT, ST_OFF, ST_REST,
 } from './physics.ts';
-import type { World } from './physics.ts';
+import type { Shot, World } from './physics.ts';
 import { ballsOn, isSnookered } from './rules.ts';
 import type { Call, GameState, ShotOutcome } from './rules.ts';
 import type { TableGeo } from './table.ts';
@@ -179,7 +180,7 @@ export function isTargetSnookered(s: GameState): boolean {
   return !onSet.some((b) => hasClearCenterLine(s.xz, b, blockers, ballR));
 }
 
-export function observeShot(world: World, pre: GameState, nominated: number): ObservedShot {
+export function observeShot(world: World, pre: GameState, nominated: number, shot?: Shot): ObservedShot {
   const variantSpec = getVariant(pre.variant);
   const numBalls = variantSpec.numBalls;
   const ballR = world.ballR;
@@ -281,6 +282,10 @@ export function observeShot(world: World, pre: GameState, nominated: number): Ob
     } else if (world.state[i] === ST_OFF && i !== CUE) off.push(i);
   }
 
+  const chalkWear = shot
+    ? chalkWearForShot(shot.oa, shot.ob, shot.speed, variantSpec.table.maxCueSpeed, miscued)
+    : undefined;
+
   const outcome: ShotOutcome = {
     firstHit,
     potted,
@@ -294,6 +299,7 @@ export function observeShot(world: World, pre: GameState, nominated: number): Ob
     on,
     cushionAfterFirstHit: touchingOn >= 0 ? cushionAny : cushionAfterHit,
     breakRailCount: breakRailBalls.size,
+    ...(chalkWear !== undefined ? { chalkWear } : {}),
   };
 
   const targetHit = touchingOn >= 0 ? touchingOn : firstHit;

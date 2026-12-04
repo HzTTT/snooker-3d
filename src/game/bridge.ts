@@ -80,6 +80,28 @@ const FOREARM_LEFT_WEIGHT = 0.57 / FOREARM_DIR_LEN;
 const LEFT_SIDE_RAIL_THRESHOLD = 0.105;
 const RIGHT_SIDE_RAIL_THRESHOLD = 0.068;
 const SIDE_RAIL_CLAMP_EPS = 1e-6;
+
+export const POSTURE_HYSTERESIS = {
+  frozenRailEnter: FROZEN_RAIL_THRESHOLD,
+  frozenRailExit: 0.068,
+  railOutEnter: RAIL_OUT_THRESHOLD,
+  railOutExit: -0.006,
+  raisedArchEnter: RAISED_ARCH_THRESHOLD,
+  raisedArchExit: 0.039,
+  elevatedCueEnter: ELEVATED_CUE_THRESHOLD,
+  elevatedCueExit: 0.118,
+  restSpiderArchEnter: REST_SPIDER_ARCH_THRESHOLD,
+  restSpiderArchExit: 0.038,
+  restReachEnter: MAX_HAND_REACH,
+  restReachExit: 0.51,
+  restBlockedReachEnter: FOREARM_BLOCKED_REACH,
+  restBlockedReachExit: 0.33,
+  leftSideRailEnter: LEFT_SIDE_RAIL_THRESHOLD,
+  leftSideRailExit: 0.122,
+  rightSideRailEnter: RIGHT_SIDE_RAIL_THRESHOLD,
+  rightSideRailExit: 0.082,
+  sideRailSwitchMargin: 0.012,
+} as const;
 const ARM_CORRIDOR_SAMPLES: readonly (readonly [number, number])[] = [
   [-0.12, -0.10],
   [-0.19, -0.16],
@@ -115,6 +137,12 @@ export function getBridgeAccessoryMeta(id: BridgeAccessoryId): BridgeAccessoryMe
   return ACCESSORY_BY_ID.get(id) ?? BRIDGE_ACCESSORIES[0];
 }
 
+export interface BridgePostureMemory {
+  readonly posture: BridgePosture;
+  readonly railSide: -1 | 0 | 1;
+  readonly usingRest?: boolean;
+}
+
 export interface BridgeQuery {
   cueX: number;
   cueZ: number;
@@ -127,6 +155,7 @@ export interface BridgeQuery {
   on?: ArrayLike<boolean | number>;
   spec?: TableSpec;
   restPreference?: RestPreference;
+  previousPosture?: BridgePostureMemory;
 }
 
 export interface BridgePlacement {
@@ -153,6 +182,33 @@ export function tableSurfaceY(x: number, z: number, spec: TableSpec = TABLE_SPEC
   const out = Math.max(Math.abs(x) - spec.hl, Math.abs(z) - spec.hw);
   if (out <= 0) return 0;
   return spec.noseH + (spec.railTopH - spec.noseH) * Math.min(1, out / spec.cushionW);
+}
+
+export function smoothTableSurfaceY(x: number, z: number, spec: TableSpec = TABLE_SPECS.snooker12): number {
+  const out = Math.max(Math.abs(x) - spec.hl, Math.abs(z) - spec.hw);
+  if (out <= -0.014) return 0;
+  const t = clamp((out + 0.014) / 0.026, 0, 1);
+  const bevel = t * t * (3 - 2 * t);
+  const railH = spec.noseH + (spec.railTopH - spec.noseH) * clamp(out / spec.cushionW, 0, 1);
+  return bevel * railH;
+}
+
+export function createBridgeLocalSurfaceFn(
+  placement: Pick<BridgePlacement, 'x' | 'z' | 'yaw' | 'surfaceY' | 'onRail'>,
+  spec: TableSpec = TABLE_SPECS.snooker12,
+): (localX: number, localZ: number) => number {
+  const cosY = Math.cos(placement.yaw);
+  const sinY = Math.sin(placement.yaw);
+  const baseX = placement.x;
+  const baseZ = placement.z;
+  const baseY = placement.surfaceY;
+  const minDrop = placement.onRail ? -0.020 : -0.008;
+  return (localX: number, localZ: number): number => {
+    const wx = baseX + localX * cosY - localZ * sinY;
+    const wz = baseZ + localX * sinY + localZ * cosY;
+    const worldY = smoothTableSurfaceY(wx, wz, spec);
+    return clamp(worldY - baseY, minDrop, 0.068);
+  };
 }
 
 export function computeArmFloorY(
@@ -284,10 +340,15 @@ function shouldUseRest(
   onRail: boolean,
   reachDist: number,
   forearmBlocked: boolean,
+  wasUsingRest = false,
 ): boolean {
   if (onRail || pref === 'hand') return false;
   if (pref === 'rest') return true;
-  return reachDist > MAX_HAND_REACH || (reachDist > FOREARM_BLOCKED_REACH && forearmBlocked);
+  const reachThresh = wasUsingRest ? POSTURE_HYSTERESIS.restReachExit : POSTURE_HYSTERESIS.restReachEnter;
+  const blockedThresh = wasUsingRest
+    ? POSTURE_HYSTERESIS.restBlockedReachExit
+    : POSTURE_HYSTERESIS.restBlockedReachEnter;
+  return reachDist > reachThresh || (reachDist > blockedThresh && forearmBlocked);
 }
 
 function pullInwardFromRailEdge(
@@ -369,20 +430,32 @@ export function computeBridgePlacement(q: BridgeQuery): BridgePlacement {
   const py = ballR + ballR * (q.ob * ce - oc * ddy);
   const pz = q.cueZ + ballR * (q.oa * ax + q.ob * se * az - oc * ddz);
 
+  const prev = q.previousPosture;
+  const wasOnRail = prev !== undefined && (prev.posture === 'rail-over' || prev.posture === 'rail-frozen');
+  const wasFrozen = prev !== undefined && prev.posture === 'rail-frozen';
+  const wasElevated = prev !== undefined && prev.posture === 'elevated';
+  const wasUsingRest = prev !== undefined && (prev.usingRest ?? (prev.posture === 'rest' || prev.posture === 'rest-spider'));
+  const wasSpider = prev !== undefined && prev.posture === 'rest-spider';
+  const wasSideLeft = prev !== undefined && prev.posture === 'rail-side' && prev.railSide === -1;
+  const wasSideRight = prev !== undefined && prev.posture === 'rail-side' && prev.railSide === 1;
+
+  const railOutThresh = wasOnRail ? POSTURE_HYSTERESIS.railOutExit : POSTURE_HYSTERESIS.railOutEnter;
+  const frozenThresh = wasFrozen ? POSTURE_HYSTERESIS.frozenRailExit : POSTURE_HYSTERESIS.frozenRailEnter;
+
   const behindRailDist = rayDistToCushionRect(px, pz, -ax, -az, spec.hl, spec.hw);
   const maxOut = spec.tableOut - RAIL_EDGE_MARGIN;
   const pointOut = (s: number): number => tableOut(px - ddx * s, pz - ddz * s, spec);
   const clearanceAt = (s: number): number => minBallClearance(px - ddx * s, pz - ddz * s, q.xz, q.on);
 
-  const preferredDist = behindRailDist < FROZEN_RAIL_THRESHOLD ? FROZEN_RAIL_DIST : PREFERRED_DIST;
+  const preferredDist = behindRailDist < frozenThresh ? FROZEN_RAIL_DIST : PREFERRED_DIST;
   const baseDist = pullInwardFromRailEdge(preferredDist, maxOut, pointOut);
   const baseX = px - ddx * baseDist;
   const baseZ = pz - ddz * baseDist;
-  const baseOnRail = tableOut(baseX, baseZ, spec) > RAIL_OUT_THRESHOLD;
+  const baseOnRail = tableOut(baseX, baseZ, spec) > railOutThresh;
   const baseReachDist = computeReachDist(baseX, baseZ, ax, az, spec);
   const baseForearmBlocked = isForearmBlocked(baseX, baseZ, ax, az, q.xz, q.on, ballR);
   const restPref: RestPreference = q.restPreference ?? 'auto';
-  const initialUsingRest = shouldUseRest(restPref, baseOnRail, baseReachDist, baseForearmBlocked);
+  const initialUsingRest = shouldUseRest(restPref, baseOnRail, baseReachDist, baseForearmBlocked, wasUsingRest);
 
   let resolved = resolveObstruction(
     baseDist,
@@ -396,10 +469,10 @@ export function computeBridgePlacement(q: BridgeQuery): BridgePlacement {
   let x = px - ddx * resolved.dist;
   let z = pz - ddz * resolved.dist;
   let out = tableOut(x, z, spec);
-  let onRail = out > RAIL_OUT_THRESHOLD;
+  let onRail = out > railOutThresh;
   let reachDist = computeReachDist(x, z, ax, az, spec);
   let forearmBlocked = isForearmBlocked(x, z, ax, az, q.xz, q.on, ballR);
-  let usingRest = shouldUseRest(restPref, onRail, reachDist, forearmBlocked);
+  let usingRest = shouldUseRest(restPref, onRail, reachDist, forearmBlocked, wasUsingRest);
 
   if (!initialUsingRest && usingRest && !baseOnRail) {
     resolved = resolveObstruction(
@@ -413,10 +486,10 @@ export function computeBridgePlacement(q: BridgeQuery): BridgePlacement {
     x = px - ddx * resolved.dist;
     z = pz - ddz * resolved.dist;
     out = tableOut(x, z, spec);
-    onRail = out > RAIL_OUT_THRESHOLD;
+    onRail = out > railOutThresh;
     reachDist = computeReachDist(x, z, ax, az, spec);
     forearmBlocked = isForearmBlocked(x, z, ax, az, q.xz, q.on, ballR);
-    usingRest = shouldUseRest(restPref, onRail, reachDist, forearmBlocked);
+    usingRest = shouldUseRest(restPref, onRail, reachDist, forearmBlocked, wasUsingRest);
   }
 
   const chosenDist = resolved.dist;
@@ -425,7 +498,10 @@ export function computeBridgePlacement(q: BridgeQuery): BridgePlacement {
   const shaftY = py - ddy * chosenDist;
   const shaftRadius = CUE_TIP_R + (CUE_BUTT_R - CUE_TIP_R) * (chosenDist / CUE_LENGTH);
   const archHeight = clamp(shaftY - shaftRadius - surfaceY, MIN_ARCH_HEIGHT, MAX_ARCH_HEIGHT);
-  const raised = archHeight > RAISED_ARCH_THRESHOLD || obstructed;
+  const raisedThresh = wasElevated ? POSTURE_HYSTERESIS.raisedArchExit : POSTURE_HYSTERESIS.raisedArchEnter;
+  const elThresh = wasElevated ? POSTURE_HYSTERESIS.elevatedCueExit : POSTURE_HYSTERESIS.elevatedCueEnter;
+  const spiderArchThresh = wasSpider ? POSTURE_HYSTERESIS.restSpiderArchExit : POSTURE_HYSTERESIS.restSpiderArchEnter;
+  const raised = archHeight > raisedThresh || obstructed;
   const yaw = Math.atan2(az, ax);
 
   let posture: BridgePosture;
@@ -433,33 +509,42 @@ export function computeBridgePlacement(q: BridgeQuery): BridgePlacement {
   let sideRailDist = Infinity;
 
   if (usingRest) {
+    const spiderElThresh = wasSpider ? POSTURE_HYSTERESIS.elevatedCueExit : POSTURE_HYSTERESIS.elevatedCueEnter;
     posture =
-      raised || obstructed || archHeight > REST_SPIDER_ARCH_THRESHOLD || q.el > ELEVATED_CUE_THRESHOLD
+      raised || obstructed || archHeight > spiderArchThresh || q.el > spiderElThresh
         ? 'rest-spider'
         : 'rest';
-  } else if (onRail && behindRailDist < FROZEN_RAIL_THRESHOLD) {
+  } else if (onRail && behindRailDist < frozenThresh) {
     posture = 'rail-frozen';
   } else if (onRail) {
     posture = 'rail-over';
-  } else if (raised || q.el > ELEVATED_CUE_THRESHOLD) {
+  } else if (raised || q.el > elThresh) {
     posture = 'elevated';
   } else {
     const sx = clamp(x, -spec.hl + SIDE_RAIL_CLAMP_EPS, spec.hl - SIDE_RAIL_CLAMP_EPS);
     const sz = clamp(z, -spec.hw + SIDE_RAIL_CLAMP_EPS, spec.hw - SIDE_RAIL_CLAMP_EPS);
     const leftRailClear = rayDistToCushionRect(sx, sz, az, -ax, spec.hl, spec.hw);
     const rightRailClear = rayDistToCushionRect(sx, sz, -az, ax, spec.hl, spec.hw);
-    const leftClose = leftRailClear < LEFT_SIDE_RAIL_THRESHOLD;
-    const rightClose = rightRailClear < RIGHT_SIDE_RAIL_THRESHOLD;
+    const leftThresh = wasSideLeft ? POSTURE_HYSTERESIS.leftSideRailExit : POSTURE_HYSTERESIS.leftSideRailEnter;
+    const rightThresh = wasSideRight ? POSTURE_HYSTERESIS.rightSideRailExit : POSTURE_HYSTERESIS.rightSideRailEnter;
+    const leftClose = leftRailClear < leftThresh;
+    const rightClose = rightRailClear < rightThresh;
 
     if (leftClose || rightClose) {
-      const chosenSide: -1 | 1 =
-        leftClose && rightClose
-          ? leftRailClear / LEFT_SIDE_RAIL_THRESHOLD <= rightRailClear / RIGHT_SIDE_RAIL_THRESHOLD
-            ? -1
-            : 1
-          : leftClose
-            ? -1
-            : 1;
+      let chosenSide: -1 | 1;
+      if (leftClose && rightClose) {
+        const leftNorm = leftRailClear / leftThresh;
+        const rightNorm = rightRailClear / rightThresh;
+        if (wasSideLeft && leftNorm <= rightNorm + POSTURE_HYSTERESIS.sideRailSwitchMargin) {
+          chosenSide = -1;
+        } else if (wasSideRight && rightNorm <= leftNorm + POSTURE_HYSTERESIS.sideRailSwitchMargin) {
+          chosenSide = 1;
+        } else {
+          chosenSide = leftNorm <= rightNorm ? -1 : 1;
+        }
+      } else {
+        chosenSide = leftClose ? -1 : 1;
+      }
       posture = 'rail-side';
       railSide = chosenSide;
       sideRailDist = chosenSide === -1 ? leftRailClear : rightRailClear;

@@ -99,8 +99,14 @@ test('LocalSession supports chinese8 practice mode with undo, endgame rerack, an
   );
 
   assert.ok(roomSnap !== null);
+  assert.equal((roomSnap as RoomSnapshot).role, 'player');
+  assert.equal((roomSnap as RoomSnapshot).seat, 0);
+  assert.deepEqual((roomSnap as RoomSnapshot).spectators, []);
   assert.equal((roomSnap as RoomSnapshot).variant, 'chinese8');
   assert.equal((roomSnap as RoomSnapshot).playerCount, 2);
+  assert.equal(session.role, 'player');
+  assert.equal(session.seat, 0);
+  assert.deepEqual(session.spectators, []);
   assert.equal(session.variant, 'chinese8');
   assert.equal(session.playerCount, 2);
   assert.ok(latest !== null);
@@ -509,6 +515,7 @@ test('OnlineSession sends extended create/join options and hydrates authoritativ
     const roomMsg: ServerMsg = {
       t: 'room',
       code: 'ABCDE',
+      role: 'player',
       seat: 0,
       token: 'tok-host',
       bestOf: 3,
@@ -523,6 +530,7 @@ test('OnlineSession sends extended create/join options and hydrates authoritativ
         { name: 'Host', online: true, ready: false },
         { name: 'Guest', online: true, ready: false },
       ],
+      spectators: [],
       state: null,
     };
     (activeMockWs as MockWebSocket).emit('message', { data: JSON.stringify(roomMsg) });
