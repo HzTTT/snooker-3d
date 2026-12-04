@@ -32,6 +32,8 @@ interface Diag {
   hashMismatches: number;
   canopyVisible: boolean;
   worldHash: number;
+  authStatus?: string;
+  user?: string | null;
   viewport?: string;
   touchCapable?: boolean;
 }
@@ -89,6 +91,7 @@ async function openClient(
     height: 720,
     deviceScaleFactor: 1,
   },
+  waitAuthenticated = true,
 ): Promise<Page> {
   const page = await browser.newPage();
   await page.setViewport(viewport);
@@ -96,8 +99,11 @@ async function openClient(
     if (m.type() === 'error') errors.push(`console.error: ${m.text()}`);
   });
   page.on('pageerror', (e) => errors.push(`pageerror: ${e instanceof Error ? e.message : String(e)}`));
-  await page.goto(url, { waitUntil: 'networkidle0' });
-  await page.waitForFunction(() => Boolean(window.__snooker && window.__snooker.frames() >= 4), { timeout: 30000 });
+  await page.goto(url, { waitUntil: 'networkidle0', timeout: 60000 });
+  await page.waitForFunction(() => Boolean(window.__snooker && window.__snooker.frames() >= 4), { timeout: 60000 });
+  if (waitAuthenticated) {
+    await page.waitForFunction(() => window.__snooker?.diag().authStatus === 'authenticated', { timeout: 15000 });
+  }
   return page;
 }
 
@@ -136,7 +142,108 @@ async function run(): Promise<void> {
 
   const errors: string[] = [];
   try {
-    const p1 = await openClient(browser, `${BASE_URL}/?q=${VERIFY_ONLY === 'spectator' ? 'low' : 'high'}`, errors);
+    const p1 = await openClient(
+      browser,
+      `${BASE_URL}/?q=${VERIFY_ONLY === 'spectator' ? 'low' : 'high'}`,
+      errors,
+      undefined,
+      false,
+    );
+    const dGate = await getDiag(p1);
+    assert.equal(dGate.authStatus, 'unauthenticated', 'fresh client starts unauthenticated');
+    assert.equal(dGate.user, null, 'fresh client has no active user');
+    assert.equal(
+      await p1.$eval('[data-role="auth-gate"]', (el) => !el.classList.contains('hidden')),
+      true,
+      'auth gate must be visible before login',
+    );
+    assert.equal(
+      await p1.$eval('[data-role="menu"]', (el) => el.classList.contains('hidden')),
+      true,
+      'menu must stay hidden behind auth gate',
+    );
+
+    await p1.keyboard.press('Escape');
+    assert.equal(
+      await p1.$eval('[data-role="auth-gate"]', (el) => !el.classList.contains('hidden')),
+      true,
+      'Escape must not dismiss mandatory auth gate',
+    );
+
+    const initialName = await p1.$eval(
+      'input[data-input="login-username"]',
+      (el) => (el as HTMLInputElement).value,
+    );
+    assert.match(initialName, /^球手\d{6}$/, 'auth gate prefills valid random username');
+
+    await p1.click('button[data-act="reroll-username"]');
+    const chosenName = await p1.$eval(
+      'input[data-input="login-username"]',
+      (el) => (el as HTMLInputElement).value,
+    );
+    assert.match(chosenName, /^球手\d{6}$/, 'rerolled username matches random format');
+    assert.notEqual(chosenName, initialName, 'reroll must generate a different username');
+    await p1.screenshot({ path: join(OUT_DIR, 'verify-auth-gate.png') });
+
+    await p1.click('button[data-act="login"]');
+    await p1.waitForFunction(() => window.__snooker?.diag().authStatus === 'authenticated', { timeout: 15000 });
+    assert.equal((await getDiag(p1)).user, chosenName, 'authenticated user matches chosen username');
+    assert.equal(
+      await p1.$eval('[data-role="auth-gate"]', (el) => el.classList.contains('hidden')),
+      true,
+      'auth gate hides after login',
+    );
+    assert.equal(
+      await p1.$eval('[data-role="menu"]', (el) => !el.classList.contains('hidden')),
+      true,
+      'menu becomes visible after login',
+    );
+
+    const reloadPage = await openClient(browser, `${BASE_URL}/?q=low`, errors);
+    assert.equal((await getDiag(reloadPage)).user, chosenName, 'new tab restores authenticated session');
+    await reloadPage.reload({ waitUntil: 'networkidle0', timeout: 60000 });
+    await reloadPage.waitForFunction(
+      () => Boolean(window.__snooker && window.__snooker.frames() >= 4 && window.__snooker.diag().authStatus === 'authenticated'),
+      { timeout: 30000 },
+    );
+    assert.equal((await getDiag(reloadPage)).user, chosenName, 'reload restores authenticated session');
+    await reloadPage.close();
+    await p1.bringToFront();
+
+    await p1.click('button[data-act="open-drawer"][data-drawer="account"]');
+    await p1.waitForSelector('[data-role="hub"]:not(.hidden)', { timeout: 5000 });
+    assert.equal(await p1.$('#guest-name-input'), null, 'guest name input must not exist');
+    await p1.click('button[data-act="logout"]');
+    await p1.waitForFunction(() => window.__snooker?.diag().authStatus === 'unauthenticated', { timeout: 10000 });
+    assert.equal(
+      await p1.$eval('[data-role="auth-gate"]', (el) => !el.classList.contains('hidden')),
+      true,
+      'auth gate reappears after logout',
+    );
+    const postLogoutName = await p1.$eval(
+      'input[data-input="login-username"]',
+      (el) => (el as HTMLInputElement).value,
+    );
+    assert.match(postLogoutName, /^球手\d{6}$/, 'logout prefills fresh random username');
+    assert.notEqual(postLogoutName, chosenName, 'logout prefills a different random username');
+
+    await p1.$eval(
+      'input[data-input="login-username"]',
+      (el, name) => {
+        const input = el as HTMLInputElement;
+        input.value = name;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      },
+      chosenName,
+    );
+    await p1.click('button[data-act="login"]');
+    await p1.waitForFunction(() => window.__snooker?.diag().authStatus === 'authenticated', { timeout: 15000 });
+    assert.equal((await getDiag(p1)).user, chosenName, 're-entering username logs back into same account');
+    console.log(
+      '0. mandatory login gate, default random username, reroll, reload restore, logout, and username re-login verified:',
+      JSON.stringify({ initialName, chosenName, postLogoutName }),
+    );
+
     if (VERIFY_ONLY !== 'spectator') {
     const dMenu = await getDiag(p1);
     assert.equal(dMenu.screen, 'menu', 'boots into menu screen');
@@ -532,6 +639,46 @@ async function run(): Promise<void> {
     assert.equal(await spec.$('button[data-act="copy-invite"]'), null, 'spectator lobby hides player invite button');
     assert.ok(await spec.$('button[data-act="copy-watch"]'), 'spectator lobby shows copy-watch button');
     await spec.screenshot({ path: join(OUT_DIR, 'verify-spectator-lobby.png') });
+
+    const freshCtx = await browser.createBrowserContext();
+    try {
+      const invitePage = await freshCtx.newPage();
+      await invitePage.setViewport({ width: 1280, height: 720, deviceScaleFactor: 1 });
+      invitePage.on('console', (m) => {
+        if (m.type() === 'error') errors.push(`console.error(freshCtx): ${m.text()}`);
+      });
+      invitePage.on('pageerror', (e) =>
+        errors.push(`pageerror(freshCtx): ${e instanceof Error ? e.message : String(e)}`),
+      );
+      await invitePage.goto(`${BASE_URL}/?q=low&room=${roomCodeSpec}`, { waitUntil: 'networkidle0', timeout: 60000 });
+      await invitePage.waitForFunction(() => Boolean(window.__snooker && window.__snooker.frames() >= 4), {
+        timeout: 60000,
+      });
+      const dInviteGate = await getDiag(invitePage);
+      assert.equal(dInviteGate.authStatus, 'unauthenticated', 'unauthenticated invite link hits mandatory login gate');
+      assert.equal(dInviteGate.user, null);
+      const invitePillText = await invitePage.$eval('.auth-invite-pill', (el) => el.textContent?.trim() ?? '');
+      assert.ok(
+        invitePillText.includes(roomCodeSpec),
+        `auth invite pill must mention room code ${roomCodeSpec}, got: ${invitePillText}`,
+      );
+      const invitePrefill = await invitePage.$eval(
+        'input[data-input="login-username"]',
+        (el) => (el as HTMLInputElement).value,
+      );
+      assert.match(invitePrefill, /^球手\d{6}$/, 'invite auth gate prefills random username');
+      await invitePage.click('button[data-act="login"]');
+      await invitePage.waitForFunction(() => window.__snooker?.diag().authStatus === 'authenticated', {
+        timeout: 15000,
+      });
+      assert.equal((await getDiag(invitePage)).user, invitePrefill);
+      const inviteJoinPrimary = await invitePage.$eval('button[data-act="join-online"]', (el) =>
+        el.classList.contains('ui-btn--primary'),
+      );
+      assert.equal(inviteJoinPrimary, true, 'after invite login, join-online button is highlighted as primary');
+    } finally {
+      await freshCtx.close();
+    }
 
     const guest = await openClient(browser, `${BASE_URL}/?q=low&room=${roomCodeSpec}`, errors);
     const joinPrimary = await guest.$eval('button[data-act="join-online"]', (el) =>
