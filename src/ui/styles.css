@@ -47,6 +47,7 @@
   --z-banner: 25;
   --z-modal: 30;
   --z-drawer: 35;
+  --z-auth-gate: 40;
   --z-toast: 45;
 
   --sat: env(safe-area-inset-top, 0px);
@@ -1606,6 +1607,69 @@ input {
   margin-top: var(--sp-4);
 }
 
+.auth-gate-backdrop {
+  z-index: var(--z-auth-gate);
+  background: rgba(4, 7, 6, 0.72);
+}
+
+.auth-gate-card {
+  width: min(440px, 100%);
+}
+
+.auth-gate-card h2 {
+  margin: var(--sp-1) 0 var(--sp-3);
+}
+
+.auth-gate-card .modal-desc {
+  margin: 0 0 var(--sp-4);
+}
+
+.auth-gate-card--restoring {
+  text-align: center;
+}
+
+.auth-gate-card--restoring .modal-desc {
+  margin-bottom: 0;
+}
+
+.auth-invite-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-3);
+  margin-bottom: var(--sp-3);
+  border-radius: var(--r-pill);
+  background: rgba(201, 166, 91, 0.16);
+  border: 1px solid var(--border-default);
+  font-size: var(--fs-xs);
+  color: var(--ivory);
+  max-width: 100%;
+}
+
+.auth-invite-pill strong {
+  color: var(--brass-bright);
+  letter-spacing: 0.12em;
+}
+
+.auth-input-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--sp-2);
+  align-items: stretch;
+}
+
+.auth-input-row .text-input {
+  min-width: 0;
+}
+
+.auth-reroll-btn {
+  min-height: 38px;
+  padding: var(--sp-1) var(--sp-3);
+  font-size: var(--fs-xs);
+  border-color: var(--border-default);
+  color: var(--brass-bright);
+}
+
 .room-code {
   font-family: var(--serif);
   font-size: var(--fs-lg);
@@ -1933,12 +1997,6 @@ input {
   font-variant-numeric: tabular-nums;
 }
 
-.drawer-user-badge.guest {
-  background: rgba(255, 255, 255, 0.05);
-  border-color: var(--border-subtle);
-  color: var(--muted);
-}
-
 .drawer-user-rating {
   color: var(--brass-bright);
   font-weight: 700;
@@ -1994,20 +2052,6 @@ input {
   margin-bottom: var(--sp-4);
 }
 
-.account-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-2);
-  margin-bottom: var(--sp-3);
-}
-
-.account-title {
-  font-size: var(--fs-sm);
-  font-weight: 700;
-  color: var(--brass-bright);
-}
-
 .account-tag {
   padding: 2px var(--sp-2);
   border-radius: var(--r-pill);
@@ -2016,13 +2060,6 @@ input {
   color: var(--muted);
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid var(--border-subtle);
-}
-
-.login-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--sp-2);
-  align-items: stretch;
 }
 
 .login-error {
@@ -2049,12 +2086,18 @@ input {
   min-height: 30px;
 }
 
-.field-label {
-  display: block;
+.account-remember-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  margin-bottom: var(--sp-3);
+  border-radius: var(--r-sm);
+  background: rgba(201, 166, 91, 0.08);
+  border: 1px solid var(--border-subtle);
   font-size: var(--fs-xs);
-  font-weight: 600;
   color: var(--muted);
-  margin-bottom: var(--sp-2);
 }
 
 .account-profile {
@@ -2665,6 +2708,10 @@ input {
   min-height: 44px;
 }
 
+#ui[data-input="touch"] .auth-reroll-btn {
+  min-height: 44px;
+}
+
 #ui[data-input="touch"] .ui-btn,
 #ui[data-input="touch"] .ui-seg,
 #ui[data-input="touch"] .action-dock .ui-ghost,
@@ -2924,6 +2971,14 @@ input {
 #ui[data-layout="phone-portrait"] .drawer-panel {
   width: 100vw;
   border-left: none;
+}
+
+#ui[data-layout="phone-portrait"] .auth-gate-card {
+  padding: var(--sp-4);
+}
+
+#ui[data-layout="phone-portrait"] .account-remember-row {
+  flex-wrap: wrap;
 }
 
 #ui[data-layout="phone-portrait"] .drawer-header,

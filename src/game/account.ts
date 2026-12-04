@@ -6,6 +6,7 @@ import {
   createDefaultProfile,
   diffUnlockSnapshots,
   emptyNewlyUnlocked,
+  generateRandomUsername,
   getAchievement,
   getCueStyle,
   getHandAccessory,
@@ -59,13 +60,23 @@ export interface UnlockNotice {
   subtitle: string;
 }
 
+export type AuthState =
+  | { readonly status: 'restoring'; readonly username: string }
+  | { readonly status: 'unauthenticated'; readonly suggestedUsername: string }
+  | {
+      readonly status: 'authenticated';
+      readonly profile: UserProfile;
+      readonly unlocks: UnlockSnapshot;
+      readonly online: boolean;
+    };
+
 export type LoginResult =
   | { ok: true; view: UserProfileView }
   | { ok: false; error: string };
 
 export type UpdateLoadoutResult =
   | { ok: true; view: UserProfileView }
-  | { ok: false; error: 'locked' | 'invalid'; message: string };
+  | { ok: false; error: 'locked' | 'invalid' | 'unauthenticated'; message: string };
 
 export interface RefreshProfileResult {
   view: UserProfileView | null;
@@ -77,13 +88,14 @@ export interface AccountManagerOptions {
   fetchImpl?: FetchLike | null;
   storage?: StorageLike | null;
   now?: () => number;
+  rng?: () => number;
   onChange?: () => void;
   onUnlocks?: (newly: NewlyUnlocked) => void;
 }
 
-const GUEST_USER = normalizeUsername('Guest')!;
-const GUEST_PROFILE: UserProfile = createDefaultProfile(GUEST_USER, 0);
-const GUEST_STARTER_UNLOCKS: UnlockSnapshot = computeUnlockSnapshot(GUEST_PROFILE);
+const STARTER_UNLOCKS: UnlockSnapshot = computeUnlockSnapshot(
+  createDefaultProfile(normalizeUsername('Starter')!, 0),
+);
 
 export function hasNewlyUnlocked(newly: NewlyUnlocked): boolean {
   return (
@@ -268,13 +280,12 @@ export class AccountManager {
   private readonly fetchImpl: FetchLike | null;
   private readonly storage: StorageLike | null;
   private readonly now: () => number;
+  private readonly rng?: () => number;
   private readonly onChangeCb?: () => void;
   private readonly onUnlocksCb?: (newly: NewlyUnlocked) => void;
 
-  private profile: UserProfile | null = null;
-  private unlocks: UnlockSnapshot | null = null;
+  private authState: AuthState;
   private recentUsers: string[] = [];
-  private onlineMode = false;
   private sessionEpoch = 0;
   private progressChain: Promise<unknown> = Promise.resolve();
 
@@ -282,17 +293,51 @@ export class AccountManager {
     this.fetchImpl = options.fetchImpl !== undefined ? options.fetchImpl : resolveDefaultFetch();
     this.storage = options.storage !== undefined ? options.storage : resolveDefaultStorage();
     this.now = options.now ?? Date.now;
+    this.rng = options.rng;
     this.onChangeCb = options.onChange;
     this.onUnlocksCb = options.onUnlocks;
     this.recentUsers = this.readRecentUsers();
+
+    const saved = this.safeGetItem(ACTIVE_USER_STORAGE_KEY);
+    const savedNorm = saved ? normalizeUsername(saved) : null;
+    if (savedNorm) {
+      this.authState = { status: 'restoring', username: savedNorm.username };
+    } else {
+      if (saved !== null) {
+        this.safeRemoveItem(ACTIVE_USER_STORAGE_KEY);
+      }
+      this.authState = {
+        status: 'unauthenticated',
+        suggestedUsername: generateRandomUsername({ rng: this.rng }),
+      };
+    }
+  }
+
+  getAuthState(): AuthState {
+    return this.authState;
+  }
+
+  rerollSuggestedUsername(): string {
+    const exclude =
+      this.authState.status === 'unauthenticated'
+        ? this.authState.suggestedUsername
+        : this.authState.status === 'authenticated'
+          ? this.authState.profile.username
+          : this.authState.username;
+    const next = generateRandomUsername({ rng: this.rng, exclude });
+    if (this.authState.status === 'unauthenticated') {
+      this.authState = { status: 'unauthenticated', suggestedUsername: next };
+      this.onChangeCb?.();
+    }
+    return next;
   }
 
   getUser(): UserProfile | null {
-    return this.profile;
+    return this.authState.status === 'authenticated' ? this.authState.profile : null;
   }
 
   getUnlocks(): UnlockSnapshot {
-    return this.unlocks ?? GUEST_STARTER_UNLOCKS;
+    return this.authState.status === 'authenticated' ? this.authState.unlocks : STARTER_UNLOCKS;
   }
 
   getRecentUsers(): readonly string[] {
@@ -300,18 +345,47 @@ export class AccountManager {
   }
 
   isLoggedIn(): boolean {
-    return this.profile !== null;
+    return this.authState.status === 'authenticated';
   }
 
   isOnlineMode(): boolean {
-    return this.onlineMode;
+    return this.authState.status === 'authenticated' && this.authState.online;
   }
 
   async restoreSession(): Promise<UserProfileView | null> {
     const saved = this.safeGetItem(ACTIVE_USER_STORAGE_KEY);
-    if (!saved || !normalizeUsername(saved)) return null;
-    const res = await this.login(saved);
-    return res.ok ? res.view : null;
+    const savedNorm = saved ? normalizeUsername(saved) : null;
+    if (!savedNorm) {
+      if (saved !== null) {
+        this.safeRemoveItem(ACTIVE_USER_STORAGE_KEY);
+      }
+      const changed = this.authState.status !== 'unauthenticated';
+      const suggestedUsername =
+        this.authState.status === 'unauthenticated'
+          ? this.authState.suggestedUsername
+          : generateRandomUsername({ rng: this.rng });
+      this.authState = { status: 'unauthenticated', suggestedUsername };
+      if (changed) {
+        this.onChangeCb?.();
+      }
+      return null;
+    }
+
+    const expectedEpoch = this.sessionEpoch + 1;
+    const res = await this.login(savedNorm.username);
+    if (res.ok) {
+      return res.view;
+    }
+
+    if (this.sessionEpoch === expectedEpoch) {
+      this.safeRemoveItem(ACTIVE_USER_STORAGE_KEY);
+      this.authState = {
+        status: 'unauthenticated',
+        suggestedUsername: generateRandomUsername({ rng: this.rng }),
+      };
+      this.onChangeCb?.();
+    }
+    return null;
   }
 
   async login(rawUsername: string): Promise<LoginResult> {
@@ -331,8 +405,7 @@ export class AccountManager {
       const view = parseProfileViewResponse(apiResult.data);
       if (view) {
         if (epoch === this.sessionEpoch) {
-          this.onlineMode = true;
-          this.commitProfile(view.profile, view.unlocks);
+          this.commitProfile(view.profile, view.unlocks, true);
         }
         return { ok: true, view };
       }
@@ -358,28 +431,35 @@ export class AccountManager {
     const view: UserProfileView = { profile, unlocks };
 
     if (epoch === this.sessionEpoch) {
-      this.onlineMode = false;
-      this.commitProfile(profile, unlocks);
+      this.commitProfile(profile, unlocks, false);
     }
     return { ok: true, view };
   }
 
   logout(): void {
+    const prevUsername =
+      this.authState.status === 'authenticated'
+        ? this.authState.profile.username
+        : this.authState.status === 'unauthenticated'
+          ? this.authState.suggestedUsername
+          : this.authState.username;
     this.sessionEpoch += 1;
-    this.profile = null;
-    this.unlocks = null;
     this.safeRemoveItem(ACTIVE_USER_STORAGE_KEY);
+    this.authState = {
+      status: 'unauthenticated',
+      suggestedUsername: generateRandomUsername({ rng: this.rng, exclude: prevUsername }),
+    };
     this.onChangeCb?.();
   }
 
   async refreshProfile(): Promise<RefreshProfileResult> {
-    if (!this.profile) {
+    if (this.authState.status !== 'authenticated') {
       return { view: null, newlyUnlocked: emptyNewlyUnlocked(), ratingDelta: 0 };
     }
 
     const epoch = this.sessionEpoch;
-    const prevProfile = this.profile;
-    const prevUnlocks = this.getUnlocks();
+    const prevProfile = this.authState.profile;
+    const prevUnlocks = this.authState.unlocks;
     const prevRating = prevProfile.stats.rating;
     const encoded = encodeURIComponent(prevProfile.username);
 
@@ -392,15 +472,17 @@ export class AccountManager {
         }
         const newlyUnlocked = diffUnlockSnapshots(prevUnlocks, view.unlocks);
         const ratingDelta = view.profile.stats.rating - prevRating;
-        this.onlineMode = true;
-        this.commitProfile(view.profile, view.unlocks);
+        this.commitProfile(view.profile, view.unlocks, true);
         if (hasNewlyUnlocked(newlyUnlocked)) {
           this.onUnlocksCb?.(newlyUnlocked);
         }
         return { view, newlyUnlocked, ratingDelta };
       }
     } else if (apiResult.kind === 'network' || (apiResult.kind === 'http' && apiResult.status >= 500)) {
-      this.onlineMode = false;
+      if (epoch === this.sessionEpoch && this.authState.status === 'authenticated' && this.authState.online) {
+        this.authState = { ...this.authState, online: false };
+        this.onChangeCb?.();
+      }
     }
 
     return {
@@ -411,6 +493,10 @@ export class AccountManager {
   }
 
   async updateLoadout(patch: Partial<UserLoadout>): Promise<UpdateLoadoutResult> {
+    if (this.authState.status !== 'authenticated') {
+      return { ok: false, error: 'unauthenticated', message: '请先登录账号' };
+    }
+
     if (
       patch.cueStyle === undefined &&
       patch.handGesture === undefined &&
@@ -419,8 +505,8 @@ export class AccountManager {
       return { ok: false, error: 'invalid', message: '未提供有效的装备变更' };
     }
 
-    const unlocks = this.getUnlocks();
-    const applied = applyLoadoutPatch(this.profile ?? GUEST_PROFILE, patch, this.now());
+    const { profile, unlocks } = this.authState;
+    const applied = applyLoadoutPatch(profile, patch, this.now());
     if (!applied.ok) {
       if (applied.error === 'locked') {
         const item =
@@ -436,18 +522,8 @@ export class AccountManager {
       return { ok: false, error: 'invalid', message: '装备配置无效' };
     }
 
-    if (!this.profile) {
-      return {
-        ok: true,
-        view: {
-          profile: applied.profile,
-          unlocks: GUEST_STARTER_UNLOCKS,
-        },
-      };
-    }
-
     const epoch = this.sessionEpoch;
-    const username = this.profile.username;
+    const username = profile.username;
     const url = `/api/users/${encodeURIComponent(username)}/loadout`;
     const init: RequestInit = {
       method: 'PUT',
@@ -471,8 +547,7 @@ export class AccountManager {
       const view = parseProfileViewResponse(apiResult.data);
       if (view) {
         if (epoch === this.sessionEpoch) {
-          this.onlineMode = true;
-          this.commitProfile(view.profile, view.unlocks);
+          this.commitProfile(view.profile, view.unlocks, true);
         }
         return { ok: true, view };
       }
@@ -487,17 +562,16 @@ export class AccountManager {
       unlocks: applied.unlocks,
     };
     if (epoch === this.sessionEpoch) {
-      this.onlineMode = false;
-      this.commitProfile(applied.profile, applied.unlocks);
+      this.commitProfile(applied.profile, applied.unlocks, false);
     }
     return { ok: true, view: fallbackView };
   }
 
   recordLocalProgress(event: ProgressEvent): Promise<ProgressApplyResult | null> {
     const run = async (): Promise<ProgressApplyResult | null> => {
-      if (!this.profile) return null;
+      if (this.authState.status !== 'authenticated') return null;
       const epoch = this.sessionEpoch;
-      const username = this.profile.username;
+      const username = this.authState.profile.username;
       const url = `/api/users/${encodeURIComponent(username)}/progress`;
       const init: RequestInit = {
         method: 'POST',
@@ -521,8 +595,7 @@ export class AccountManager {
         const result = parseProgressApplyResponse(apiResult.data);
         if (result) {
           if (epoch === this.sessionEpoch) {
-            this.onlineMode = true;
-            this.commitProfile(result.profile, result.unlocks);
+            this.commitProfile(result.profile, result.unlocks, true);
             if (!result.duplicate && hasNewlyUnlocked(result.newlyUnlocked)) {
               this.onUnlocksCb?.(result.newlyUnlocked);
             }
@@ -533,10 +606,9 @@ export class AccountManager {
         return null;
       }
 
-      if (epoch !== this.sessionEpoch || !this.profile) return null;
-      const localResult = applyProgressEvent(this.profile, event, this.now());
-      this.onlineMode = false;
-      this.commitProfile(localResult.profile, localResult.unlocks);
+      if (epoch !== this.sessionEpoch || this.authState.status !== 'authenticated') return null;
+      const localResult = applyProgressEvent(this.authState.profile, event, this.now());
+      this.commitProfile(localResult.profile, localResult.unlocks, false);
       if (!localResult.duplicate && hasNewlyUnlocked(localResult.newlyUnlocked)) {
         this.onUnlocksCb?.(localResult.newlyUnlocked);
       }
@@ -549,31 +621,44 @@ export class AccountManager {
   }
 
   async fetchLeaderboard(scope: LeaderboardScope): Promise<LeaderboardResponse> {
+    const epoch = this.sessionEpoch;
+    const viewerProfile = this.authState.status === 'authenticated' ? this.authState.profile : null;
     const params = new URLSearchParams({ scope });
-    if (this.profile) {
-      params.set('viewer', this.profile.username);
+    if (viewerProfile) {
+      params.set('viewer', viewerProfile.username);
     }
 
     const apiResult = await this.requestJson(`/api/leaderboard?${params.toString()}`, { method: 'GET' });
     if (apiResult.kind === 'ok') {
       const parsed = parseLeaderboardResponse(apiResult.data, scope);
       if (parsed) {
-        this.onlineMode = true;
+        if (epoch === this.sessionEpoch && this.authState.status === 'authenticated' && !this.authState.online) {
+          this.authState = { ...this.authState, online: true };
+          this.onChangeCb?.();
+        }
         return parsed;
       }
     }
 
-    this.onlineMode = false;
-    const localProfiles = this.readLocalProfiles();
-    if (this.profile) {
-      localProfiles.set(this.profile.key, this.profile);
+    if (epoch === this.sessionEpoch && this.authState.status === 'authenticated' && this.authState.online) {
+      this.authState = { ...this.authState, online: false };
+      this.onChangeCb?.();
     }
-    return buildLeaderboard(localProfiles.values(), scope, this.profile?.key ?? null, 50);
+    const localProfiles = this.readLocalProfiles();
+    const currentProfile = this.authState.status === 'authenticated' ? this.authState.profile : null;
+    if (currentProfile) {
+      localProfiles.set(currentProfile.key, currentProfile);
+    }
+    return buildLeaderboard(localProfiles.values(), scope, currentProfile?.key ?? null, 50);
   }
 
-  private commitProfile(profile: UserProfile, unlocks: UnlockSnapshot): void {
-    this.profile = profile;
-    this.unlocks = unlocks;
+  private commitProfile(profile: UserProfile, unlocks: UnlockSnapshot, online: boolean): void {
+    this.authState = {
+      status: 'authenticated',
+      profile,
+      unlocks,
+      online,
+    };
     this.safeSetItem(ACTIVE_USER_STORAGE_KEY, profile.username);
     this.recordRecentUser(profile.username);
     this.saveLocalProfile(profile);

@@ -25,7 +25,7 @@ import { getVariant } from '../../shared/variants.ts';
 import type { GameVariant, VariantSpec } from '../../shared/variants.ts';
 import type { QualityName } from '../render/engine.ts';
 import { formatUnlockNotices } from '../game/account.ts';
-import type { UnlockNotice } from '../game/account.ts';
+import type { AuthState, UnlockNotice } from '../game/account.ts';
 import { getBridgePostureMeta } from '../game/bridge.ts';
 import type { BridgeAccessoryId, BridgePosture, RestPreference } from '../game/bridge.ts';
 import type { CameraMode } from '../game/camera.ts';
@@ -73,7 +73,6 @@ const UNLOCK_KIND_META: Record<UnlockNotice['kind'], { eyebrow: string; tag: str
 };
 
 const ICONS = {
-  user: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>',
   trophy: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9H4a2 2 0 0 1-2-2V5h4"/><path d="M18 9h2a2 2 0 0 0 2-2V5h-4"/><path d="M6 4h12v6a6 6 0 0 1-12 0V4Z"/><path d="M12 16v4"/><path d="M8 20h8"/></svg>',
   sliders: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16"/><circle cx="9" cy="6" r="2"/><path d="M4 12h16"/><circle cx="15" cy="12" r="2"/><path d="M4 18h16"/><circle cx="11" cy="18" r="2"/></svg>',
   help: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 .7c0 1.8-2.5 2.1-2.5 3.8"/><circle cx="12" cy="17.2" r="0.6" fill="currentColor"/></svg>',
@@ -319,6 +318,7 @@ function updateMiniBall(
 export interface HudActions {
   onSelectVariant(variant: GameVariant, playerCount: number): void;
   onLogin(username: string): Promise<{ ok: true } | { ok: false; error: string }>;
+  onRerollUsername(): string;
   onLogout(): void;
   onSelectCueStyle(id: CueStyleId): void;
   onSelectHandGesture(id: HandGestureId): void;
@@ -326,11 +326,11 @@ export interface HudActions {
   onCycleCueStyle(): void;
   onOpenArmory?: () => void;
   onFetchLeaderboard(scope: LeaderboardScope): Promise<LeaderboardResponse>;
-  onStartAi(name: string, bestOf: number, difficulty: AiDifficulty, variant: GameVariant, playerCount: number): void;
-  onStartPractice(name: string, drill: PracticeDrill, variant: GameVariant, playerCount: number): void;
-  onCreateOnline(name: string, bestOf: number, variant: GameVariant, playerCount: number): void;
-  onJoinOnline(name: string, code: string): void;
-  onSpectateOnline(name: string, code: string): void;
+  onStartAi(bestOf: number, difficulty: AiDifficulty, variant: GameVariant, playerCount: number): void;
+  onStartPractice(drill: PracticeDrill, variant: GameVariant, playerCount: number): void;
+  onCreateOnline(bestOf: number, variant: GameVariant, playerCount: number): void;
+  onJoinOnline(code: string): void;
+  onSpectateOnline(code: string): void;
   onRejoinOnline(): void;
   onLeaveToMenu(): void;
   onSetStance(stance: TableStance): void;
@@ -394,6 +394,7 @@ export interface HudState {
   rttMs: number;
   savedRoomCode: string | null;
   initialJoinCode: string;
+  authState: AuthState;
   user: UserProfile | null;
   unlocks: UnlockSnapshot;
   recentUsers: readonly string[];
@@ -414,7 +415,6 @@ export class Hud {
   private selectedBestOf = 3;
   private selectedDiff: AiDifficulty = 'county';
   private selectedDrill: PracticeDrill = 'standard';
-  private playerName = 'Player 1';
   private joinCode = '';
   private preferWatch = false;
 
@@ -426,6 +426,7 @@ export class Hud {
   private readonly decideEl: HTMLElement;
   private readonly overEl: HTMLElement;
   private readonly hubEl: HTMLElement;
+  private readonly authGateEl: HTMLElement;
   private readonly unlockStackEl: HTMLElement;
   private readonly toastEl: HTMLElement;
   private readonly nodes: HudNodes;
@@ -439,6 +440,8 @@ export class Hud {
   private leaderboardData: LeaderboardResponse | null = null;
   private leaderboardLoading = false;
   private leaderboardReqSeq = 0;
+  private lastSuggestedUsername = '';
+  private lastAuthGateKey = '';
   private loginDraft = '';
   private loginError = '';
   private loginPending = false;
@@ -471,13 +474,6 @@ export class Hud {
     this.joinCode = initialJoinCode;
     this.preferWatch = initialPreferWatch;
     if (initialJoinCode) this.menuTab = 'online';
-
-    try {
-      const saved = localStorage.getItem('snooker_player_name');
-      if (saved) this.playerName = saved;
-    } catch {
-      this.playerName = 'Player 1';
-    }
 
     const c8SlotsHtml = Array.from({ length: 7 }, (_, i) =>
       `<span class="mini-ball hidden" data-c8-slot="${i}"><span></span></span>`,
@@ -663,6 +659,7 @@ export class Hud {
       <div class="modal-backdrop interactive hidden" data-role="over"></div>
       <div class="modal-backdrop interactive hidden" data-role="pause"></div>
       <div class="drawer-backdrop interactive hidden" data-role="hub"></div>
+      <div class="modal-backdrop auth-gate-backdrop interactive hidden" data-role="auth-gate"></div>
       <div class="unlock-stack" data-role="unlock-stack"></div>
       <div class="toast" data-role="toast"></div>
     `;
@@ -675,6 +672,7 @@ export class Hud {
     this.decideEl = this.q('[data-role="decide"]');
     this.overEl = this.q('[data-role="over"]');
     this.hubEl = this.q('[data-role="hub"]');
+    this.authGateEl = this.q('[data-role="auth-gate"]');
     this.unlockStackEl = this.q('[data-role="unlock-stack"]');
     this.toastEl = this.q('[data-role="toast"]');
 
@@ -969,10 +967,10 @@ export class Hud {
     if (this.loginPending) return;
     this.loginPending = true;
     this.loginError = '';
-    const submitBtn = this.hubEl.querySelector<HTMLButtonElement>('button[data-act="login"]');
+    const submitBtn = this.authGateEl.querySelector<HTMLButtonElement>('button[data-act="login"]');
     if (submitBtn) {
       submitBtn.disabled = true;
-      submitBtn.textContent = '登录中';
+      submitBtn.textContent = '登录中...';
     }
     try {
       const res = await this.actions.onLogin(rawUsername);
@@ -980,13 +978,10 @@ export class Hud {
         this.loginDraft = '';
         this.loginError = '';
         const name = this.lastState?.user?.username ?? rawUsername.trim();
-        this.showToast(`欢迎回到球厅 · ${name}`, 2000);
-        if (this.hubTab === 'leaderboard') {
-          void this.loadLeaderboard(this.leaderboardScope);
-        }
+        this.showToast(`欢迎进入球厅 · ${name}`, 2000);
       } else {
         this.loginError = res.error;
-        const errEl = this.hubEl.querySelector<HTMLElement>('[data-role="login-error"]');
+        const errEl = this.authGateEl.querySelector<HTMLElement>('[data-role="login-error"]');
         if (errEl) {
           errEl.textContent = res.error;
           errEl.classList.remove('hidden');
@@ -994,10 +989,10 @@ export class Hud {
       }
     } finally {
       this.loginPending = false;
-      const btn = this.hubEl.querySelector<HTMLButtonElement>('button[data-act="login"]');
+      const btn = this.authGateEl.querySelector<HTMLButtonElement>('button[data-act="login"]');
       if (btn) {
         btn.disabled = false;
-        btn.textContent = '登录';
+        btn.textContent = '登录进入球厅';
       }
     }
   }
@@ -1005,6 +1000,40 @@ export class Hud {
   render(st: HudState): void {
     this.lastState = st;
     this.syncSettingsMirror(st.settings);
+
+    if (st.authState.status !== 'authenticated') {
+      this.spinExpanded = false;
+      this.stopHoldRepeat();
+      this.closeHub();
+      this.menuEl.classList.add('hidden');
+      if (this.menuEl.childElementCount > 0) {
+        this.menuEl.innerHTML = '';
+        this.lastRoomKey = '';
+      }
+      this.lobbyEl.classList.add('hidden');
+      this.setHtml(this.lobbyEl, '');
+      this.hudEl.classList.add('hidden');
+      this.hudEl.dataset.declutter = 'none';
+      this.pauseEl.classList.add('hidden');
+      if (this.pauseEl.childElementCount > 0) {
+        this.pauseEl.innerHTML = '';
+        this.lastPauseKey = '';
+      }
+      this.decideEl.classList.add('hidden');
+      this.setHtml(this.decideEl, '');
+      this.overEl.classList.add('hidden');
+      this.setHtml(this.overEl, '');
+      this.authGateEl.classList.remove('hidden');
+      this.renderAuthGate(st);
+      return;
+    }
+
+    this.authGateEl.classList.add('hidden');
+    this.setHtml(this.authGateEl, '');
+    this.lastAuthGateKey = '';
+    this.lastSuggestedUsername = '';
+    this.loginDraft = '';
+    this.loginError = '';
 
     if (st.screen !== 'table' || st.paused || st.phase.kind !== 'aim' || st.drawing) {
       this.spinExpanded = false;
@@ -1044,7 +1073,6 @@ export class Hud {
       return;
     }
 
-    this.loginError = '';
     if (this.menuEl.childElementCount > 0) {
       this.menuEl.innerHTML = '';
       this.lastRoomKey = '';
@@ -1071,6 +1099,100 @@ export class Hud {
     this.renderFrameOverModal(st);
     this.renderPauseModal(st);
     this.renderHubModal(st);
+  }
+
+  private renderAuthGate(st: HudState): void {
+    const auth = st.authState;
+    if (auth.status === 'restoring') {
+      const key = `restoring|${auth.username}`;
+      if (key === this.lastAuthGateKey && this.authGateEl.childElementCount > 0) return;
+      this.lastAuthGateKey = key;
+      this.setHtml(
+        this.authGateEl,
+        `
+          <div class="modal-card auth-gate-card auth-gate-card--restoring" role="dialog" aria-modal="true" aria-label="球手登录">
+            <div class="brand-eyebrow">CLUB ENTRY · 球厅入场</div>
+            <h2>正在恢复登录</h2>
+            <p class="modal-desc">正在连接球手 ${escapeHtml(auth.username)}...</p>
+          </div>
+        `,
+      );
+      return;
+    }
+
+    if (auth.status !== 'unauthenticated') return;
+
+    const suggestedChanged = auth.suggestedUsername !== this.lastSuggestedUsername;
+    if (suggestedChanged) {
+      this.lastSuggestedUsername = auth.suggestedUsername;
+      this.loginDraft = auth.suggestedUsername;
+    }
+
+    const key = [
+      'unauthenticated',
+      this.joinCode,
+      this.preferWatch ? '1' : '0',
+      this.loginPending ? '1' : '0',
+      st.recentUsers.join(','),
+    ].join('|');
+
+    if (key === this.lastAuthGateKey && this.authGateEl.childElementCount > 0) {
+      if (suggestedChanged) {
+        const input = this.authGateEl.querySelector<HTMLInputElement>('input[data-input="login-username"]');
+        if (input) input.value = this.loginDraft;
+      }
+      return;
+    }
+    this.lastAuthGateKey = key;
+
+    const inviteHtml = this.joinCode
+      ? `<div class="auth-invite-pill">登录后将${this.preferWatch ? '观战' : '加入'}房间 <strong>${escapeHtml(this.joinCode)}</strong></div>`
+      : '';
+
+    const recentHtml =
+      st.recentUsers.length > 0
+        ? `<div class="recent-row">
+             <span class="recent-label">最近登录</span>
+             ${st.recentUsers
+               .map(
+                 (name) =>
+                   `<button type="button" class="ui-ghost" data-act="quick-login" data-username="${escapeAttr(name)}">${escapeHtml(name)}</button>`,
+               )
+               .join('')}
+           </div>`
+        : '';
+
+    this.setHtml(
+      this.authGateEl,
+      `
+        <div class="modal-card auth-gate-card" role="dialog" aria-modal="true" aria-label="球手登录">
+          <div class="brand-eyebrow">CLUB ENTRY · 球厅入场</div>
+          <h2>登录球手账号</h2>
+          ${inviteHtml}
+          <p class="modal-desc">已为你生成默认随机用户名，可直接登录或自行修改；下次输入相同用户名即可登录并同步战绩。</p>
+          <div class="auth-input-row">
+            <input
+              class="text-input"
+              data-input="login-username"
+              maxlength="16"
+              autocomplete="username"
+              value="${escapeAttr(this.loginDraft)}"
+              placeholder="输入 1-16 位用户名"
+            />
+            <button type="button" class="ui-ghost auth-reroll-btn" data-act="reroll-username" title="换一个随机用户名">
+              ${ICONS.replay}<span>换一个</span>
+            </button>
+          </div>
+          <div class="login-error ${this.loginError ? '' : 'hidden'}" data-role="login-error">${escapeHtml(this.loginError)}</div>
+          <div class="modal-actions">
+            <button type="button" class="ui-btn ui-btn--primary ui-btn--block" data-act="login" ${this.loginPending ? 'disabled' : ''}>
+              ${this.loginPending ? '登录中...' : '登录进入球厅'}
+            </button>
+          </div>
+          ${recentHtml}
+        </div>
+      `,
+    );
   }
 
   private ensureValidDrill(): void {
@@ -1118,10 +1240,7 @@ export class Hud {
            <span class="corner-label">${escapeHtml(user.username)}</span>
            <span class="corner-meta">${user.stats.rating}</span>
          </button>`
-      : `<button class="ui-ghost menu-corner-btn" data-act="open-drawer" data-drawer="account">
-           ${ICONS.user}
-           <span class="corner-label">登录</span>
-         </button>`;
+      : '';
 
     const rejoinHtml = savedRoomCode
       ? `<div class="rejoin-strip">
@@ -1955,7 +2074,7 @@ export class Hud {
            <span>${escapeHtml(user.username)}</span>
            <span class="drawer-user-rating">${user.stats.rating}</span>
          </div>`
-      : '<div class="drawer-user-badge guest"><span>游客</span></div>';
+      : '';
 
     const tabsHtml = `
       <button class="ui-seg ${this.hubTab === 'account' ? 'is-active' : ''}" data-hub-tab="account">账号</button>
@@ -1994,7 +2113,6 @@ export class Hud {
         user?.stats.totalPots ?? 0,
         user?.stats.bestSnookerBreak ?? 0,
         unlocks.unlockedAchievementCount,
-        st.recentUsers.join(','),
         st.accountOnline ? '1' : '0',
       ].join('|');
       if (tabChanged || bodyKey !== this.lastHubBodyKey) {
@@ -2024,76 +2142,33 @@ export class Hud {
 
   private renderAccountTab(st: HudState): string {
     const user = st.user;
+    if (!user) return '';
     const unlocks = st.unlocks;
-
-    if (user) {
-      return `
-        <div class="account-card">
-          <div class="account-profile">
-            <div class="account-avatar">${escapeHtml(Array.from(user.username)[0]?.toUpperCase() ?? 'P')}</div>
-            <div>
-              <div class="account-name-line">
-                <span class="account-name">${escapeHtml(user.username)}</span>
-                <span class="account-tag">${st.accountOnline ? '云端同步' : '本地缓存'}</span>
-              </div>
-            </div>
-          </div>
-          <div class="account-stats-grid">
-            <div class="stat-tile"><span>对战积分</span><strong>${user.stats.rating}</strong></div>
-            <div class="stat-tile"><span>胜 / 负</span><strong>${user.stats.wins} / ${user.stats.losses}</strong></div>
-            <div class="stat-tile"><span>成就解锁</span><strong>${unlocks.unlockedAchievementCount}/${unlocks.totalAchievementCount}</strong></div>
-            <div class="stat-tile"><span>累计进球</span><strong>${user.stats.totalPots}</strong></div>
-            <div class="stat-tile"><span>最高单杆</span><strong>${user.stats.bestSnookerBreak}</strong></div>
-            <div class="stat-tile"><span>最长连进</span><strong>${user.stats.bestPotStreak}</strong></div>
-          </div>
-          <button class="ui-btn ui-btn--danger ui-btn--block" data-act="logout">切换账号</button>
-        </div>
-      `;
-    }
 
     return `
       <div class="account-card">
-        <div class="account-head">
-          <span class="account-title">球手登录</span>
-          <span class="account-tag">游客模式</span>
+        <div class="account-profile">
+          <div class="account-avatar">${escapeHtml(Array.from(user.username)[0]?.toUpperCase() ?? 'P')}</div>
+          <div>
+            <div class="account-name-line">
+              <span class="account-name">${escapeHtml(user.username)}</span>
+              <span class="account-tag">${st.accountOnline ? '云端同步' : '本地缓存'}</span>
+            </div>
+          </div>
         </div>
-        <div class="login-row">
-          <input
-            class="text-input"
-            data-input="login-username"
-            maxlength="16"
-            placeholder="输入用户名直接登录"
-            value="${escapeAttr(this.loginDraft)}"
-          />
-          <button class="ui-btn ui-btn--primary" data-act="login" ${this.loginPending ? 'disabled' : ''}>
-            ${this.loginPending ? '登录中' : '登录'}
-          </button>
+        <div class="account-stats-grid">
+          <div class="stat-tile"><span>对战积分</span><strong>${user.stats.rating}</strong></div>
+          <div class="stat-tile"><span>胜 / 负</span><strong>${user.stats.wins} / ${user.stats.losses}</strong></div>
+          <div class="stat-tile"><span>成就解锁</span><strong>${unlocks.unlockedAchievementCount}/${unlocks.totalAchievementCount}</strong></div>
+          <div class="stat-tile"><span>累计进球</span><strong>${user.stats.totalPots}</strong></div>
+          <div class="stat-tile"><span>最高单杆</span><strong>${user.stats.bestSnookerBreak}</strong></div>
+          <div class="stat-tile"><span>最长连进</span><strong>${user.stats.bestPotStreak}</strong></div>
         </div>
-        <div class="login-error ${this.loginError ? '' : 'hidden'}" data-role="login-error">${escapeHtml(this.loginError)}</div>
-        ${
-          st.recentUsers.length > 0
-            ? `<div class="recent-row">
-                 <span class="recent-label">最近登录</span>
-                 ${st.recentUsers
-                   .map(
-                     (name) =>
-                       `<button class="ui-ghost" data-act="quick-login" data-username="${escapeAttr(name)}">${escapeHtml(name)}</button>`,
-                   )
-                   .join('')}
-               </div>`
-            : ''
-        }
-      </div>
-      <div class="account-card">
-        <label class="field-label" for="guest-name-input">游客出战昵称</label>
-        <input
-          id="guest-name-input"
-          class="text-input"
-          data-input="name"
-          maxlength="16"
-          value="${escapeAttr(this.playerName)}"
-          placeholder="输入你的昵称"
-        />
+        <div class="account-remember-row">
+          <span>下次输入此用户名即可登录</span>
+          <button type="button" class="ui-ghost" data-act="copy-username">复制用户名</button>
+        </div>
+        <button type="button" class="ui-btn ui-btn--danger ui-btn--block" data-act="logout">切换账号</button>
       </div>
     `;
   }
@@ -2263,7 +2338,7 @@ export class Hud {
            <span>最长连胜 <strong>${stats.bestWinStreak}</strong></span>
            <span>总对战 <strong>${stats.matchesPlayed}</strong></span>
          </div>`
-      : '<div class="career-strip">登录账号后，所有练习与对战成绩将永久累计并解锁成就。</div>';
+      : '';
 
     const cardsHtml = unlocks.achievements
       .map((ach) => {
@@ -2598,13 +2673,13 @@ export class Hud {
         () => this.showToast(`${label}已复制 (${code})`),
         () => {
           const ok = fallbackCopy();
-          this.showToast(ok ? `${label}已复制 (${code})` : `复制失败，请手动分享房间码 ${code}`, 2800);
+          this.showToast(ok ? `${label}已复制 (${code})` : `复制失败，请手动复制 ${code}`, 2800);
         },
       );
       return;
     }
     const ok = fallbackCopy();
-    this.showToast(ok ? `${label}已复制 (${code})` : `复制失败，请手动分享房间码 ${code}`, 2800);
+    this.showToast(ok ? `${label}已复制 (${code})` : `复制失败，请手动复制 ${code}`, 2800);
   }
 
   private bindGlobalClicks(): void {
@@ -2657,14 +2732,20 @@ export class Hud {
 
     this.root.addEventListener('keydown', (ev) => {
       const target = ev.target as HTMLInputElement | null;
-      if (ev.key === 'Escape' && this.isHubOpen()) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        this.closeHub();
+      if (ev.key === 'Escape') {
+        if (this.lastState && this.lastState.authState.status !== 'authenticated') {
+          return;
+        }
+        if (this.isHubOpen()) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.closeHub();
+        }
         return;
       }
       if (target?.dataset.input === 'login-username' && ev.key === 'Enter') {
         ev.preventDefault();
+        this.loginDraft = target.value;
         void this.submitLogin(this.loginDraft);
       }
     });
@@ -2676,18 +2757,11 @@ export class Hud {
         this.loginDraft = target.value;
         if (this.loginError) {
           this.loginError = '';
-          const errEl = this.hubEl.querySelector<HTMLElement>('[data-role="login-error"]');
+          const errEl = this.authGateEl.querySelector<HTMLElement>('[data-role="login-error"]');
           if (errEl) {
             errEl.textContent = '';
             errEl.classList.add('hidden');
           }
-        }
-      } else if (target.dataset.input === 'name') {
-        this.playerName = target.value;
-        try {
-          localStorage.setItem('snooker_player_name', this.playerName);
-        } catch {
-          return;
         }
       } else if (target.dataset.input === 'code') {
         this.joinCode = target.value.toUpperCase();
@@ -2840,15 +2914,40 @@ export class Hud {
       }
 
       switch (btn.dataset.act) {
-        case 'login':
-          void this.submitLogin(this.loginDraft);
+        case 'login': {
+          const input = this.authGateEl.querySelector<HTMLInputElement>('input[data-input="login-username"]');
+          const raw = input ? input.value : this.loginDraft;
+          this.loginDraft = raw;
+          void this.submitLogin(raw);
           break;
+        }
+        case 'reroll-username': {
+          const next = this.actions.onRerollUsername();
+          this.lastSuggestedUsername = next;
+          this.loginDraft = next;
+          this.loginError = '';
+          const input = this.authGateEl.querySelector<HTMLInputElement>('input[data-input="login-username"]');
+          if (input) input.value = next;
+          const errEl = this.authGateEl.querySelector<HTMLElement>('[data-role="login-error"]');
+          if (errEl) {
+            errEl.textContent = '';
+            errEl.classList.add('hidden');
+          }
+          break;
+        }
         case 'quick-login':
           if (btn.dataset.username) {
             void this.submitLogin(btn.dataset.username);
           }
           break;
+        case 'copy-username': {
+          const username = this.lastState?.user?.username;
+          if (!username) break;
+          this.copyTextWithFallback(username, username, '用户名');
+          break;
+        }
         case 'logout':
+          this.lastSuggestedUsername = '';
           this.loginDraft = '';
           this.loginError = '';
           this.actions.onLogout();
@@ -2874,7 +2973,6 @@ export class Hud {
           break;
         case 'start-ai':
           this.actions.onStartAi(
-            this.playerName.trim() || 'Player 1',
             this.selectedBestOf,
             this.selectedDiff,
             this.selectedVariant,
@@ -2883,7 +2981,6 @@ export class Hud {
           break;
         case 'start-practice':
           this.actions.onStartPractice(
-            this.playerName.trim() || 'Player 1',
             this.selectedDrill,
             this.selectedVariant,
             this.selectedPlayers,
@@ -2891,7 +2988,6 @@ export class Hud {
           break;
         case 'create-online':
           this.actions.onCreateOnline(
-            this.playerName.trim() || 'Player 1',
             this.selectedBestOf,
             this.selectedVariant,
             this.selectedPlayers,
@@ -2903,7 +2999,7 @@ export class Hud {
             this.showToast('请输入 5 位房间码');
             return;
           }
-          this.actions.onJoinOnline(this.playerName.trim() || 'Player 1', code);
+          this.actions.onJoinOnline(code);
           break;
         }
         case 'spectate-online': {
@@ -2912,8 +3008,7 @@ export class Hud {
             this.showToast('请输入 5 位房间码');
             return;
           }
-          const trimmed = this.playerName.trim();
-          this.actions.onSpectateOnline(trimmed === 'Player 1' ? '' : trimmed, code);
+          this.actions.onSpectateOnline(code);
           break;
         }
         case 'rejoin':

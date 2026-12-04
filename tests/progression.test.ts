@@ -17,6 +17,7 @@ import {
   computeEloDelta,
   computeUnlockSnapshot,
   createDefaultProfile,
+  generateRandomUsername,
   getAchievement,
   getCueStyle,
   getHandAccessory,
@@ -67,6 +68,40 @@ test('normalizeUsername handles Chinese, whitespace, control characters, length 
   for (const invalid of ['', '   ', '\u0000\u0007\u001f\u007f', null, undefined, 42, {}, []]) {
     assert.equal(normalizeUsername(invalid), null);
   }
+});
+
+test('generateRandomUsername produces valid 6-digit player names and respects exclude and deterministic rng', () => {
+  for (let i = 0; i < 40; i++) {
+    const name = generateRandomUsername();
+    assert.match(name, /^球手\d{6}$/);
+    assert.ok(Array.from(name).length <= NAME_MAX);
+    assert.equal(normalizeUsername(name)?.username, name);
+    assert.doesNotMatch(name, /^Player [1-3]$/i);
+  }
+
+  assert.equal(generateRandomUsername({ rng: () => 0 }), '球手100000');
+  assert.equal(generateRandomUsername({ rng: () => 0.5 }), '球手550000');
+  assert.equal(generateRandomUsername({ rng: () => 1 - Number.EPSILON }), '球手999999');
+  assert.equal(generateRandomUsername({ rng: () => Number.NaN }), '球手100000');
+  assert.equal(generateRandomUsername({ rng: () => -0.25 }), '球手100000');
+  assert.equal(generateRandomUsername({ rng: () => 2.5 }), '球手999999');
+
+  const values = [0.25, 0.25, 0.75];
+  let idx = 0;
+  const seqRng = () => values[Math.min(idx++, values.length - 1)];
+  const excluded = generateRandomUsername({ rng: () => 0.25 });
+  assert.equal(excluded, '球手325000');
+  const rerolled = generateRandomUsername({ rng: seqRng, exclude: `  ${excluded}  ` });
+  assert.equal(rerolled, '球手775000');
+  assert.notEqual(rerolled, excluded);
+
+  const fallback = generateRandomUsername({ rng: () => 0, exclude: '球手100000' });
+  assert.equal(fallback, '球手100001');
+  assert.match(fallback, /^球手\d{6}$/);
+  assert.notEqual(fallback, '球手100000');
+
+  const wrapFallback = generateRandomUsername({ rng: () => 1, exclude: '球手999999' });
+  assert.equal(wrapFallback, '球手100000');
 });
 
 test('userKeyToFileSlug is deterministic lowercase UTF-8 hex and distinct for different keys', () => {

@@ -824,6 +824,26 @@ export function getAchievement(id: AchievementId): AchievementDef {
   return ACHIEVEMENT_BY_ID.get(id) ?? ACHIEVEMENTS[0];
 }
 
+export interface RandomUsernameOptions {
+  readonly rng?: () => number;
+  readonly exclude?: string;
+}
+
+const RANDOM_USERNAME_PREFIX = '球手';
+const RANDOM_USERNAME_MIN = 100_000;
+const RANDOM_USERNAME_SPAN = 900_000;
+const RANDOM_USERNAME_MAX_ATTEMPTS = 16;
+
+function defaultRandomUnit(): number {
+  const cryptoObj = globalThis.crypto;
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    const buf = new Uint32Array(1);
+    cryptoObj.getRandomValues(buf);
+    return buf[0] / 0x100000000;
+  }
+  return Math.random();
+}
+
 export function normalizeUsername(raw: unknown): NormalizedUser | null {
   if (typeof raw !== 'string') return null;
   const cleaned = raw.replace(CONTROL_CHARS_GLOBAL, '').trim().replace(/\s+/g, ' ');
@@ -833,6 +853,23 @@ export function normalizeUsername(raw: unknown): NormalizedUser | null {
     username: cleaned,
     key: cleaned.toLowerCase() as UserKey,
   };
+}
+
+export function generateRandomUsername(options?: RandomUsernameOptions): string {
+  const rng = options?.rng ?? defaultRandomUnit;
+  const excludeKey = options?.exclude !== undefined ? (normalizeUsername(options.exclude)?.key ?? null) : null;
+  let digits = RANDOM_USERNAME_MIN;
+  for (let attempt = 0; attempt < RANDOM_USERNAME_MAX_ATTEMPTS; attempt++) {
+    const raw = rng();
+    const unit = Number.isFinite(raw) ? Math.min(Math.max(raw, 0), 1 - Number.EPSILON) : 0;
+    digits = RANDOM_USERNAME_MIN + Math.min(RANDOM_USERNAME_SPAN - 1, Math.floor(unit * RANDOM_USERNAME_SPAN));
+    const candidate = `${RANDOM_USERNAME_PREFIX}${digits}`;
+    if (!excludeKey || candidate.toLowerCase() !== excludeKey) {
+      return candidate;
+    }
+  }
+  const fallbackDigits = RANDOM_USERNAME_MIN + ((digits - RANDOM_USERNAME_MIN + 1) % RANDOM_USERNAME_SPAN);
+  return `${RANDOM_USERNAME_PREFIX}${fallbackDigits}`;
 }
 
 export function userKeyToFileSlug(key: UserKey): string {

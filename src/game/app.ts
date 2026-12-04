@@ -15,6 +15,7 @@ import {
   isCueStyleId,
   isCueUnlocked,
   isHandGestureId,
+  normalizeUsername,
   sanitizeLoadout,
   summarizeShotTelemetry,
 } from '../../shared/progression.ts';
@@ -24,6 +25,7 @@ import type {
   LeaderboardScope,
   NewlyUnlocked,
   ProgressEvent,
+  UserProfile,
 } from '../../shared/progression.ts';
 import type { PlayerInfo, Pose, RoomError, RoomRole, SpectatorInfo } from '../../shared/protocol.ts';
 import { EV_MISCUE, EV_POT, ST_MOVE, World } from '../../shared/physics.ts';
@@ -81,6 +83,12 @@ import type {
 } from './types.ts';
 
 const SETTINGS_KEY = 'snooker_settings_v1';
+
+type OnlineStartRequest =
+  | { kind: 'create'; bestOf: number; variant?: GameVariant; playerCount?: number }
+  | { kind: 'join'; code: string }
+  | { kind: 'spectate'; code: string }
+  | { kind: 'rejoin'; code: string; token: string };
 
 const BRIDGE_POSTURE_CODE = new Map<BridgePosture, number>(
   BRIDGE_POSTURES.map((meta, index) => [meta.id, index]),
@@ -311,6 +319,7 @@ export class SnookerApp {
       uiRoot,
       {
         onSelectVariant: (variant, playerCount) => {
+          if (!this.account.isLoggedIn()) return;
           this.setActiveVariant(variant, playerCount);
           if (this.screen === 'menu') {
             this.setupShowcaseRack();
@@ -325,10 +334,16 @@ export class SnookerApp {
           }
           return { ok: false, error: res.error };
         },
+        onRerollUsername: () => this.account.rerollSuggestedUsername(),
         onLogout: () => {
           this.sound.playUiTick();
+          clearSavedOnlineSeat();
+          this.hud.closeHub();
+          if (this.screen !== 'menu') {
+            this.returnToMenu(false);
+          }
           this.account.logout();
-          this.hud.showToast('已切换为游客模式', 1800);
+          this.hud.showToast('已退出账号，请重新登录', 1800);
         },
         onSelectCueStyle: (id) => this.selectCueStyle(id),
         onSelectHandGesture: (id) => this.selectHandGesture(id),
@@ -336,17 +351,18 @@ export class SnookerApp {
         onCycleCueStyle: () => this.cycleCueStyle(),
         onOpenArmory: () => this.syncHud(),
         onFetchLeaderboard: (scope: LeaderboardScope) => this.account.fetchLeaderboard(scope),
-        onStartAi: (name, bestOf, diff, variant, playerCount) =>
-          this.startLocal('ai', name, bestOf, diff, 'standard', variant, playerCount),
-        onStartPractice: (name, drill, variant, playerCount) =>
-          this.startLocal('practice', name, 1, 'club', drill, variant, playerCount),
-        onCreateOnline: (name, bestOf, variant, playerCount) =>
-          this.startOnline({ kind: 'create', name, bestOf, variant, playerCount }),
-        onJoinOnline: (name, code) => this.startOnline({ kind: 'join', name, code }),
-        onSpectateOnline: (name, code) => this.startOnline({ kind: 'spectate', name, code }),
+        onStartAi: (bestOf, diff, variant, playerCount) =>
+          this.startLocal('ai', bestOf, diff, 'standard', variant, playerCount),
+        onStartPractice: (drill, variant, playerCount) =>
+          this.startLocal('practice', 1, 'club', drill, variant, playerCount),
+        onCreateOnline: (bestOf, variant, playerCount) =>
+          this.startOnline({ kind: 'create', bestOf, variant, playerCount }),
+        onJoinOnline: (code) => this.startOnline({ kind: 'join', code }),
+        onSpectateOnline: (code) => this.startOnline({ kind: 'spectate', code }),
         onRejoinOnline: () => {
-          const saved = loadSavedOnlineSeat();
-          if (saved) this.startOnline({ kind: 'rejoin', code: saved.code, token: saved.token, name: saved.name });
+          const user = this.requireAuthenticatedUser();
+          const saved = this.loadSavedOnlineSeatForUser(user);
+          if (saved) this.startOnline({ kind: 'rejoin', code: saved.code, token: saved.token });
         },
         onLeaveToMenu: () => this.returnToMenu(),
         onSetStance: (stance) => this.setStance(stance),
@@ -389,6 +405,7 @@ export class SnookerApp {
         onToggleFineAim: () => this.toggleFineAim(),
         onFeather: () => this.triggerFeather(),
         onTogglePause: () => {
+          if (!this.account.isLoggedIn()) return;
           if (this.screen === 'table') {
             this.paused = !this.paused;
             this.syncHud();
@@ -419,6 +436,7 @@ export class SnookerApp {
   }
 
   getDiagnostics(): Record<string, unknown> {
+    const authState = this.account.getAuthState();
     const user = this.account.getUser();
     const unlocks = this.account.getUnlocks();
     return {
@@ -446,6 +464,7 @@ export class SnookerApp {
       worldHash: this.world.hash(),
       quality: this.settings.quality,
       materialTier: this.engine.quality.materialTier,
+      authStatus: authState.status,
       user: user?.username ?? null,
       rating: user?.stats.rating ?? null,
       cueStyle: this.settings.cueStyle,
@@ -480,14 +499,21 @@ export class SnookerApp {
 
   /** Programmatic strike trigger used by automated tests or accessibility shortcuts. */
   fireCurrentAim(speedOverride?: number): boolean {
-    if (this.phase.kind !== 'aim' || !this.game) return false;
+    if (!this.account.isLoggedIn() || this.phase.kind !== 'aim' || !this.game) return false;
     const speed = speedOverride ?? Math.max(MIN_CUE_SPEED + 0.1, this.aim.power);
     this.executeShot(speed);
     return true;
   }
 
   triggerChalk(): boolean {
-    if (this.paused || this.screen !== 'table' || this.hud.isHubOpen() || !this.game || this.game.phase === 'over') {
+    if (
+      !this.account.isLoggedIn() ||
+      this.paused ||
+      this.screen !== 'table' ||
+      this.hud.isHubOpen() ||
+      !this.game ||
+      this.game.phase === 'over'
+    ) {
       return false;
     }
     if (this.chalkMotion.active && this.chalkMotion.stage !== 'cancel') {
@@ -532,7 +558,14 @@ export class SnookerApp {
   }
 
   private scrubChalk(impulse: number): void {
-    if (this.paused || this.screen !== 'table' || this.hud.isHubOpen() || !this.game || this.game.phase === 'over') {
+    if (
+      !this.account.isLoggedIn() ||
+      this.paused ||
+      this.screen !== 'table' ||
+      this.hud.isHubOpen() ||
+      !this.game ||
+      this.game.phase === 'over'
+    ) {
       return;
     }
     if (!this.chalkMotion.active || this.chalkMotion.stage === 'cancel') {
@@ -717,15 +750,27 @@ export class SnookerApp {
     this.engine.markShadowsDirty();
   }
 
+  private requireAuthenticatedUser(): UserProfile | null {
+    return this.account.getUser();
+  }
+
+  private loadSavedOnlineSeatForUser(user: UserProfile | null) {
+    if (!user) return null;
+    const saved = loadSavedOnlineSeat();
+    if (!saved) return null;
+    return normalizeUsername(saved.name)?.key === user.key ? saved : null;
+  }
+
   private startLocal(
     mode: 'practice' | 'ai',
-    playerName: string,
     bestOf: number,
     difficulty: AiDifficulty,
     drill: PracticeDrill,
     variant: GameVariant = this.variant,
     playerCount: number = this.playerCount,
   ): void {
+    const user = this.requireAuthenticatedUser();
+    if (!user) return;
     this.sound.unlock();
     this.sound.playUiTick();
     this.disposeSession();
@@ -747,10 +792,9 @@ export class SnookerApp {
     this.lastMatchSummary = null;
     this.lastShot = null;
     this.paused = false;
-    const activeName = this.account.getUser()?.username ?? playerName;
     this.session = new LocalSession(
       mode,
-      activeName,
+      user.username,
       bestOf,
       difficulty,
       drill,
@@ -759,34 +803,33 @@ export class SnookerApp {
     );
   }
 
-  private startOnline(action: OnlineConnectAction): void {
+  private startOnline(request: OnlineStartRequest): void {
+    const user = this.requireAuthenticatedUser();
+    if (!user) return;
     this.sound.unlock();
     this.sound.playUiTick();
     this.disposeSession();
     this.resetTransientState();
-    if (action.kind === 'create' && action.variant) {
-      this.setActiveVariant(action.variant, action.playerCount);
+    if (request.kind === 'create' && request.variant) {
+      this.setActiveVariant(request.variant, request.playerCount);
     }
     this.mode = 'online';
-    this.role = action.kind === 'spectate' ? 'spectator' : 'player';
-    this.seat = action.kind === 'spectate' ? null : 0;
+    this.role = request.kind === 'spectate' ? 'spectator' : 'player';
+    this.seat = request.kind === 'spectate' ? null : 0;
     this.spectators = [];
     this.spectatorStance = 'broadcast';
-    this.pendingOnlineKind = action.kind;
+    this.pendingOnlineKind = request.kind;
     this.lastMatchSummary = null;
     this.lastShot = null;
     this.paused = false;
-    const activeUser = this.account.getUser();
-    const resolvedAction: OnlineConnectAction =
-      activeUser && action.kind !== 'rejoin'
-        ? { ...action, name: activeUser.username }
-        : action;
+    const resolvedAction: OnlineConnectAction = { ...request, name: user.username };
     this.session = new OnlineSession(resolvedAction, this.sessionCallbacks());
   }
 
-  private returnToMenu(): void {
-    this.sound.playUiTick();
+  private returnToMenu(playSound = true): void {
+    if (playSound) this.sound.playUiTick();
     if (this.mode === 'online' && this.role === 'player') clearSavedOnlineSeat();
+    this.keys.clear();
     this.disposeSession();
     this.resetTransientState();
     this.screen = 'menu';
@@ -1252,6 +1295,7 @@ export class SnookerApp {
   }
 
   private selectCueStyle(id: CueStyleId): void {
+    if (!this.account.isLoggedIn()) return;
     const unlocks = this.account.getUnlocks();
     const status = unlocks.cues.find((item) => item.id === id);
     if (!status?.unlocked) {
@@ -1264,12 +1308,11 @@ export class SnookerApp {
     this.stage.setCueStyle(id);
     this.engine.markShadowsDirty();
     this.syncHud();
-    if (this.account.isLoggedIn()) {
-      void this.account.updateLoadout({ cueStyle: id });
-    }
+    void this.account.updateLoadout({ cueStyle: id });
   }
 
   private selectHandGesture(id: HandGestureId): void {
+    if (!this.account.isLoggedIn()) return;
     const unlocks = this.account.getUnlocks();
     const status = unlocks.gestures.find((item) => item.id === id);
     if (!status?.unlocked) {
@@ -1284,12 +1327,11 @@ export class SnookerApp {
       this.engine.markShadowsDirty();
     }
     this.syncHud();
-    if (this.account.isLoggedIn()) {
-      void this.account.updateLoadout({ handGesture: id });
-    }
+    void this.account.updateLoadout({ handGesture: id });
   }
 
   private selectBridgeAccessory(id: BridgeAccessoryId): void {
+    if (!this.account.isLoggedIn()) return;
     const unlocks = this.account.getUnlocks();
     const status = unlocks.accessories.find((item) => item.id === id);
     if (!status?.unlocked) {
@@ -1304,12 +1346,11 @@ export class SnookerApp {
       this.engine.markShadowsDirty();
     }
     this.syncHud();
-    if (this.account.isLoggedIn()) {
-      void this.account.updateLoadout({ bridgeAccessory: id });
-    }
+    void this.account.updateLoadout({ bridgeAccessory: id });
   }
 
   private cycleCueStyle(): void {
+    if (!this.account.isLoggedIn()) return;
     const unlocks = this.account.getUnlocks();
     const unlocked = CUE_STYLES.filter((item) => isCueUnlocked(unlocks, item.id));
     if (unlocked.length <= 1) {
@@ -1323,6 +1364,7 @@ export class SnookerApp {
   }
 
   private cycleBridgeAccessory(): void {
+    if (!this.account.isLoggedIn()) return;
     const unlocks = this.account.getUnlocks();
     const unlocked = HAND_ACCESSORIES.filter((item) => isAccessoryUnlocked(unlocks, item.id));
     if (unlocked.length <= 1) {
@@ -1952,7 +1994,9 @@ export class SnookerApp {
   }
 
   private syncHud(): void {
-    const saved = loadSavedOnlineSeat();
+    const authState = this.account.getAuthState();
+    const user = this.account.getUser();
+    const saved = this.loadSavedOnlineSeatForUser(user);
     const myChalk = this.myChalkLevel();
     const ballM = this.currentSpec().table.ballM;
     this.hud.render({
@@ -1990,7 +2034,8 @@ export class SnookerApp {
       initialJoinCode: '',
       viewport: this.viewport,
       fineAim: this.fineAim,
-      user: this.account.getUser(),
+      authState,
+      user,
       unlocks: this.account.getUnlocks(),
       recentUsers: this.account.getRecentUsers(),
       accountOnline: this.account.isOnlineMode(),
@@ -2010,7 +2055,7 @@ export class SnookerApp {
     this.lastChalkHudSyncKey = `${chalkActive ? 1 : 0}|${sweetSpot ? 1 : 0}|${rhythmHit ? 1 : 0}`;
     this.chalkHud.sync({
       screen: this.screen,
-      canChalk: this.canChalkInCurrentPhase(),
+      canChalk: this.account.isLoggedIn() && this.canChalkInCurrentPhase(),
       chalk: myChalk,
       safeOffset,
       chalkActive,
@@ -2178,6 +2223,7 @@ export class SnookerApp {
 
     window.addEventListener('keydown', (ev) => {
       if ((ev.target as HTMLElement | null)?.tagName === 'INPUT') return;
+      if (!this.account.isLoggedIn()) return;
       this.sound.unlock();
       const code = ev.code;
       this.keys.add(code);
@@ -2286,6 +2332,7 @@ export class SnookerApp {
 
     window.addEventListener('keyup', (ev) => {
       this.keys.delete(ev.code);
+      if (!this.account.isLoggedIn()) return;
       if (ev.code === 'Space' && this.spaceCharging && this.phase.kind === 'aim') {
         this.spaceCharging = false;
         this.executeShot(this.aim.power);
@@ -2296,7 +2343,7 @@ export class SnookerApp {
 
     this.canvas.addEventListener('pointerdown', (ev) => {
       this.sound.unlock();
-      if (this.paused || this.screen !== 'table' || this.hud.isHubOpen()) return;
+      if (!this.account.isLoggedIn() || this.paused || this.screen !== 'table' || this.hud.isHubOpen()) return;
       const isTouch = ev.pointerType !== 'mouse';
       if (isTouch) this.hoveredBall = -1;
       const actions = this.gestures.onDown(toPointerSample(ev), this.pointerContext());
@@ -2310,7 +2357,7 @@ export class SnookerApp {
     });
 
     this.canvas.addEventListener('pointermove', (ev) => {
-      if (this.paused || this.screen !== 'table' || this.hud.isHubOpen()) return;
+      if (!this.account.isLoggedIn() || this.paused || this.screen !== 'table' || this.hud.isHubOpen()) return;
       const isTouch = ev.pointerType !== 'mouse';
       if (isTouch) this.hoveredBall = -1;
       this.applyGestureActions(this.gestures.onMove(toPointerSample(ev), this.pointerContext()), isTouch);
@@ -2322,6 +2369,10 @@ export class SnookerApp {
           this.canvas.releasePointerCapture(ev.pointerId);
         } catch {
         }
+      }
+      if (!this.account.isLoggedIn()) {
+        this.gestures.reset();
+        return;
       }
       const isTouch = ev.pointerType !== 'mouse';
       if (isTouch) this.hoveredBall = -1;
@@ -2343,7 +2394,7 @@ export class SnookerApp {
     this.canvas.addEventListener(
       'wheel',
       (ev) => {
-        if (this.screen !== 'table' || this.paused || this.hud.isHubOpen()) return;
+        if (!this.account.isLoggedIn() || this.screen !== 'table' || this.paused || this.hud.isHubOpen()) return;
         if (this.phase.kind === 'aim' && this.phase.stance === 'down') {
           this.cameraRig.adjustDownZoom(ev.deltaY * 0.0008);
         }
@@ -2533,7 +2584,7 @@ export class SnookerApp {
   }
 
   private stepControls(dt: number): void {
-    if (this.screen !== 'table' || this.paused || this.hud.isHubOpen()) return;
+    if (!this.account.isLoggedIn() || this.screen !== 'table' || this.paused || this.hud.isHubOpen()) return;
 
     if (
       this.chalkMotion.cancelable &&
