@@ -101,17 +101,19 @@ class ViewmodelPass extends Pass {
       renderer.setClearColor(0x000000, 0);
       renderer.clear(true, true, false);
       renderer.render(scene, this.getViewmodelCamera());
+
+      scene.background = prevBg;
+      renderer.setClearColor(this.oldClearColor, prevClearAlpha);
+      this.compositeMat.uniforms.tWorld.value = readBuffer.texture;
+      this.compositeMat.uniforms.tViewmodel.value = this.vmTarget.texture;
+      renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
+      renderer.clear(true, false, false);
+      this.fsQuad.render(renderer);
     } finally {
       scene.background = prevBg;
       renderer.setClearColor(this.oldClearColor, prevClearAlpha);
+      renderer.autoClear = prevAutoClear;
     }
-
-    this.compositeMat.uniforms.tWorld.value = readBuffer.texture;
-    this.compositeMat.uniforms.tViewmodel.value = this.vmTarget.texture;
-    renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
-    renderer.clear(true, false, false);
-    this.fsQuad.render(renderer);
-    renderer.autoClear = prevAutoClear;
   }
 
   override dispose(): void {
@@ -346,10 +348,16 @@ export class Engine {
         if (this.viewmodelActive) {
           this.syncViewmodelCamera();
           const prevAutoClear = this.renderer.autoClear;
-          this.renderer.autoClear = false;
-          this.renderer.clearDepth();
-          this.renderer.render(this.scene, this.viewmodelCamera);
-          this.renderer.autoClear = prevAutoClear;
+          const prevBg = this.scene.background;
+          try {
+            this.scene.background = null;
+            this.renderer.autoClear = false;
+            this.renderer.clearDepth();
+            this.renderer.render(this.scene, this.viewmodelCamera);
+          } finally {
+            this.scene.background = prevBg;
+            this.renderer.autoClear = prevAutoClear;
+          }
         }
       }
       this.lastDrawCalls = this.renderer.info.render.calls;
