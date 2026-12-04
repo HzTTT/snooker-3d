@@ -569,3 +569,76 @@ test('FingerTapMotion locks index on closed-loop and triggers brisker cadence on
     `rhythm-tap peak flex must exceed classic-open while staying bounded (rhythm=${rhythm.peakFlex.toFixed(4)}, classic=${classic.peakFlex.toFixed(4)})`,
   );
 });
+
+test('solveBentArmIK and solveHandSkeleton lift bent elbow strictly above armFloorY + 0.038 while preserving segment lengths and bend angle', () => {
+  const postures: readonly { posture: BridgePosture; railSide: -1 | 0 | 1; sideRailDist: number }[] = [
+    { posture: 'open', railSide: 0, sideRailDist: Infinity },
+    { posture: 'rail-over', railSide: 0, sideRailDist: Infinity },
+    { posture: 'rail-frozen', railSide: 0, sideRailDist: Infinity },
+    { posture: 'rail-side', railSide: -1, sideRailDist: 0.045 },
+    { posture: 'rail-side', railSide: 1, sideRailDist: 0.038 },
+    { posture: 'elevated', railSide: 0, sideRailDist: Infinity },
+  ];
+  const armFloorHeights = [0.0425, 0.044, 0.0525, 0.0572, 0.075];
+  const archHeights = [0.015, 0.028, 0.068];
+  const reachDists = [0.16, 0.32, 0.52];
+
+  for (const cfg of postures) {
+    for (const armFloorY of armFloorHeights) {
+      for (const archHeight of archHeights) {
+        for (const reachDist of reachDists) {
+          const wrist = new THREE.Vector3(-0.082, Math.max(0.028, archHeight + 0.008), -0.072);
+          const arm = solveBentArmIK({
+            wrist,
+            posture: cfg.posture,
+            railSide: cfg.railSide,
+            sideRailDist: cfg.sideRailDist,
+            archHeight,
+            reachDist,
+            armFloorY,
+          });
+
+          assert.ok(
+            arm.elbow.y > armFloorY + 0.038,
+            `${cfg.posture} floor=${armFloorY} h=${archHeight} reach=${reachDist}: expected elbow.y > ${armFloorY + 0.038}, got ${arm.elbow.y.toFixed(4)}`,
+          );
+
+          const elbowDeg = THREE.MathUtils.radToDeg(arm.elbowAngleRad);
+          assert.ok(
+            elbowDeg >= 95 && elbowDeg <= 155,
+            `${cfg.posture} floor=${armFloorY}: expected bent elbow in [95°, 155°], got ${elbowDeg.toFixed(2)}°`,
+          );
+
+          const actualForearm = arm.wrist.distanceTo(arm.elbow);
+          const actualUpper = arm.elbow.distanceTo(arm.shoulder);
+          assert.ok(
+            Math.abs(actualForearm - FOREARM_LEN) < 1e-3,
+            `forearm length mismatch under armFloorY=${armFloorY}: got ${actualForearm}`,
+          );
+          assert.ok(
+            Math.abs(actualUpper - UPPER_ARM_LEN) < 1e-3,
+            `upper arm length mismatch under armFloorY=${armFloorY}: got ${actualUpper}`,
+          );
+        }
+      }
+    }
+  }
+
+  const solvedWithBallFloor = solveHandSkeleton(
+    DEFAULT_LEFT_HAND_REST_RIG,
+    {
+      posture: 'open',
+      archHeight: 0.024,
+      shaftRadius: 0.0053,
+      railSide: 0,
+      sideRailDist: Infinity,
+      tension: 0,
+      armFloorY: 0.0572,
+    },
+    EMPTY_FINGER_TAP_SAMPLE,
+  );
+  assert.ok(
+    solvedWithBallFloor.arm.elbow.y > 0.0572 + 0.038,
+    `solveHandSkeleton must lift elbow over Chinese 8-ball height, got y=${solvedWithBallFloor.arm.elbow.y.toFixed(4)}`,
+  );
+});

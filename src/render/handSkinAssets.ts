@@ -11,6 +11,7 @@ export const LEFT_HAND_MODEL_URL = '/models/left-hand.glb';
 
 export interface HandSkinTextures {
   readonly map: THREE.Texture | null;
+  readonly normalMap: THREE.Texture | null;
   readonly bumpMap: THREE.Texture | null;
   readonly roughnessMap: THREE.Texture | null;
 }
@@ -26,7 +27,7 @@ export interface RiggedLeftHandAsset {
 
 interface BakedCanvases {
   readonly albedo: HTMLCanvasElement;
-  readonly bump: HTMLCanvasElement;
+  readonly normal: HTMLCanvasElement;
   readonly roughness: HTMLCanvasElement;
 }
 
@@ -59,21 +60,29 @@ const GLOVED_JOINT_SET: ReadonlySet<string> = new Set([
   'middle-finger-tip',
 ]);
 
-const KNUCKLE_JOINTS: readonly { readonly name: HandJointName; readonly radius: number; readonly crease: number }[] = [
-  { name: 'index-finger-phalanx-proximal', radius: 0.014, crease: 0.55 },
-  { name: 'index-finger-phalanx-intermediate', radius: 0.011, crease: 0.95 },
-  { name: 'index-finger-phalanx-distal', radius: 0.0095, crease: 0.72 },
-  { name: 'middle-finger-phalanx-proximal', radius: 0.014, crease: 0.58 },
-  { name: 'middle-finger-phalanx-intermediate', radius: 0.0115, crease: 0.95 },
-  { name: 'middle-finger-phalanx-distal', radius: 0.0095, crease: 0.72 },
-  { name: 'ring-finger-phalanx-proximal', radius: 0.013, crease: 0.52 },
-  { name: 'ring-finger-phalanx-intermediate', radius: 0.0108, crease: 0.90 },
-  { name: 'ring-finger-phalanx-distal', radius: 0.009, crease: 0.68 },
-  { name: 'pinky-finger-phalanx-proximal', radius: 0.0115, crease: 0.45 },
-  { name: 'pinky-finger-phalanx-intermediate', radius: 0.0095, crease: 0.85 },
-  { name: 'pinky-finger-phalanx-distal', radius: 0.008, crease: 0.62 },
-  { name: 'thumb-phalanx-proximal', radius: 0.0135, crease: 0.50 },
-  { name: 'thumb-phalanx-distal', radius: 0.011, crease: 0.88 },
+interface KnuckleSpec {
+  readonly name: HandJointName;
+  readonly radius: number;
+  readonly dorsalCrease: number;
+  readonly palmarCrease: number;
+  readonly rings: 2 | 4;
+}
+
+const KNUCKLE_JOINTS: readonly KnuckleSpec[] = [
+  { name: 'index-finger-phalanx-proximal', radius: 0.014, dorsalCrease: 0.56, palmarCrease: 0.72, rings: 2 },
+  { name: 'index-finger-phalanx-intermediate', radius: 0.0112, dorsalCrease: 1.0, palmarCrease: 0.92, rings: 4 },
+  { name: 'index-finger-phalanx-distal', radius: 0.0096, dorsalCrease: 0.78, palmarCrease: 0.78, rings: 4 },
+  { name: 'middle-finger-phalanx-proximal', radius: 0.0142, dorsalCrease: 0.58, palmarCrease: 0.72, rings: 2 },
+  { name: 'middle-finger-phalanx-intermediate', radius: 0.0116, dorsalCrease: 1.0, palmarCrease: 0.92, rings: 4 },
+  { name: 'middle-finger-phalanx-distal', radius: 0.0098, dorsalCrease: 0.78, palmarCrease: 0.78, rings: 4 },
+  { name: 'ring-finger-phalanx-proximal', radius: 0.0132, dorsalCrease: 0.54, palmarCrease: 0.68, rings: 2 },
+  { name: 'ring-finger-phalanx-intermediate', radius: 0.0108, dorsalCrease: 0.94, palmarCrease: 0.88, rings: 4 },
+  { name: 'ring-finger-phalanx-distal', radius: 0.0092, dorsalCrease: 0.74, palmarCrease: 0.74, rings: 4 },
+  { name: 'pinky-finger-phalanx-proximal', radius: 0.0116, dorsalCrease: 0.48, palmarCrease: 0.62, rings: 2 },
+  { name: 'pinky-finger-phalanx-intermediate', radius: 0.0096, dorsalCrease: 0.88, palmarCrease: 0.82, rings: 4 },
+  { name: 'pinky-finger-phalanx-distal', radius: 0.0082, dorsalCrease: 0.68, palmarCrease: 0.68, rings: 4 },
+  { name: 'thumb-phalanx-proximal', radius: 0.0136, dorsalCrease: 0.54, palmarCrease: 0.70, rings: 2 },
+  { name: 'thumb-phalanx-distal', radius: 0.0112, dorsalCrease: 0.92, palmarCrease: 0.86, rings: 4 },
 ];
 
 const TIP_JOINTS: readonly HandJointName[] = [
@@ -82,6 +91,12 @@ const TIP_JOINTS: readonly HandJointName[] = [
   'middle-finger-tip',
   'ring-finger-tip',
   'pinky-finger-tip',
+];
+
+const CLEFT_PAIR_JOINTS: readonly (readonly [HandJointName, HandJointName, number])[] = [
+  ['index-finger-phalanx-proximal', 'middle-finger-phalanx-proximal', 0.014],
+  ['middle-finger-phalanx-proximal', 'ring-finger-phalanx-proximal', 0.014],
+  ['ring-finger-phalanx-proximal', 'pinky-finger-phalanx-proximal', 0.012],
 ];
 
 const WRIST_TO_HAND_QUAT = new THREE.Quaternion().setFromRotationMatrix(
@@ -220,23 +235,25 @@ function bakeAnatomicalSkinCanvases(
 ): BakedCanvases | null {
   if (typeof document === 'undefined') return null;
 
-  const size = 512;
+  const size = 1024;
+  const totalPixels = size * size;
+
   const albedoCanvas = document.createElement('canvas');
   albedoCanvas.width = size;
   albedoCanvas.height = size;
   const albedoCtx = albedoCanvas.getContext('2d');
 
-  const bumpCanvas = document.createElement('canvas');
-  bumpCanvas.width = size;
-  bumpCanvas.height = size;
-  const bumpCtx = bumpCanvas.getContext('2d');
+  const normalCanvas = document.createElement('canvas');
+  normalCanvas.width = size;
+  normalCanvas.height = size;
+  const normalCtx = normalCanvas.getContext('2d');
 
   const roughCanvas = document.createElement('canvas');
   roughCanvas.width = size;
   roughCanvas.height = size;
   const roughCtx = roughCanvas.getContext('2d');
 
-  if (!albedoCtx || !bumpCtx || !roughCtx) return null;
+  if (!albedoCtx || !normalCtx || !roughCtx) return null;
 
   const posAttr = geo.getAttribute('position');
   const normAttr = geo.getAttribute('normal');
@@ -275,21 +292,96 @@ function bakeAnatomicalSkinCanvases(
 
   const jointPosMap = new Map<string, THREE.Vector3>();
   const jointFwdMap = new Map<string, THREE.Vector3>();
+  const jointLatMap = new Map<string, THREE.Vector3>();
+  const jointDorsalMap = new Map<string, THREE.Vector3>();
   for (let ji = 0; ji < jointOrder.length; ji++) {
     const jp = boneRestPositions[ji].clone().sub(wristPos).applyQuaternion(toHandQ);
     const jf = new THREE.Vector3(0, 0, -1).applyQuaternion(boneRestQuaternions[ji]).applyQuaternion(toHandQ).normalize();
+    const jl = new THREE.Vector3(1, 0, 0).applyQuaternion(boneRestQuaternions[ji]).applyQuaternion(toHandQ).normalize();
+    const jd = new THREE.Vector3(0, 1, 0).applyQuaternion(boneRestQuaternions[ji]).applyQuaternion(toHandQ).normalize();
     jointPosMap.set(jointOrder[ji], jp);
     jointFwdMap.set(jointOrder[ji], jf);
+    jointLatMap.set(jointOrder[ji], jl);
+    jointDorsalMap.set(jointOrder[ji], jd);
   }
 
-  const knuckles = KNUCKLE_JOINTS.map((k) => ({
-    pos: jointPosMap.get(k.name) ?? new THREE.Vector3(),
-    fwd: jointFwdMap.get(k.name) ?? new THREE.Vector3(1, 0, 0),
-    radius: k.radius,
-    crease: k.crease,
-  }));
+  const knCount = KNUCKLE_JOINTS.length;
+  const knX = new Float32Array(knCount);
+  const knY = new Float32Array(knCount);
+  const knZ = new Float32Array(knCount);
+  const knFx = new Float32Array(knCount);
+  const knFy = new Float32Array(knCount);
+  const knFz = new Float32Array(knCount);
+  const knLx = new Float32Array(knCount);
+  const knLy = new Float32Array(knCount);
+  const knLz = new Float32Array(knCount);
+  const knDx = new Float32Array(knCount);
+  const knDy = new Float32Array(knCount);
+  const knDz = new Float32Array(knCount);
+  const knR = new Float32Array(knCount);
+  const knMaxDist = new Float32Array(knCount);
+  const knDorsalCrease = new Float32Array(knCount);
+  const knPalmarCrease = new Float32Array(knCount);
+  const knRings = new Uint8Array(knCount);
 
-  const tips = TIP_JOINTS.map((name) => jointPosMap.get(name) ?? new THREE.Vector3());
+  for (let k = 0; k < knCount; k++) {
+    const spec = KNUCKLE_JOINTS[k];
+    const p = jointPosMap.get(spec.name) ?? new THREE.Vector3();
+    const f = jointFwdMap.get(spec.name) ?? new THREE.Vector3(1, 0, 0);
+    const l = jointLatMap.get(spec.name) ?? new THREE.Vector3(0, 0, 1);
+    const d = jointDorsalMap.get(spec.name) ?? new THREE.Vector3(0, 1, 0);
+    knX[k] = p.x;
+    knY[k] = p.y;
+    knZ[k] = p.z;
+    knFx[k] = f.x;
+    knFy[k] = f.y;
+    knFz[k] = f.z;
+    knLx[k] = l.x;
+    knLy[k] = l.y;
+    knLz[k] = l.z;
+    knDx[k] = d.x;
+    knDy[k] = d.y;
+    knDz[k] = d.z;
+    knR[k] = spec.radius;
+    knMaxDist[k] = spec.radius * 1.65;
+    knDorsalCrease[k] = spec.dorsalCrease;
+    knPalmarCrease[k] = spec.palmarCrease;
+    knRings[k] = spec.rings;
+  }
+
+  const tipCount = TIP_JOINTS.length;
+  const tipX = new Float32Array(tipCount);
+  const tipY = new Float32Array(tipCount);
+  const tipZ = new Float32Array(tipCount);
+  for (let k = 0; k < tipCount; k++) {
+    const tp = jointPosMap.get(TIP_JOINTS[k]) ?? new THREE.Vector3();
+    tipX[k] = tp.x;
+    tipY[k] = tp.y;
+    tipZ[k] = tp.z;
+  }
+
+  const cleftX = new Float32Array(CLEFT_PAIR_JOINTS.length + 1);
+  const cleftY = new Float32Array(CLEFT_PAIR_JOINTS.length + 1);
+  const cleftZ = new Float32Array(CLEFT_PAIR_JOINTS.length + 1);
+  const cleftRad = new Float32Array(CLEFT_PAIR_JOINTS.length + 1);
+  for (let k = 0; k < CLEFT_PAIR_JOINTS.length; k++) {
+    const [aName, bName, xOff] = CLEFT_PAIR_JOINTS[k];
+    const pa = jointPosMap.get(aName) ?? new THREE.Vector3();
+    const pb = jointPosMap.get(bName) ?? new THREE.Vector3();
+    cleftX[k] = (pa.x + pb.x) * 0.5 + xOff;
+    cleftY[k] = (pa.y + pb.y) * 0.5;
+    cleftZ[k] = (pa.z + pb.z) * 0.5;
+    cleftRad[k] = 0.0145;
+  }
+  {
+    const tProx = jointPosMap.get('thumb-phalanx-proximal') ?? new THREE.Vector3(0.059, -0.034, 0.045);
+    const iProx = jointPosMap.get('index-finger-phalanx-proximal') ?? new THREE.Vector3(0.092, -0.007, 0.024);
+    const last = CLEFT_PAIR_JOINTS.length;
+    cleftX[last] = tProx.x * 0.55 + iProx.x * 0.45 - 0.004;
+    cleftY[last] = tProx.y * 0.5 + iProx.y * 0.5;
+    cleftZ[last] = tProx.z * 0.52 + iProx.z * 0.48;
+    cleftRad[last] = 0.022;
+  }
 
   const tendonZ = [
     jointPosMap.get('pinky-finger-phalanx-proximal')?.z ?? -0.035,
@@ -297,28 +389,30 @@ function bakeAnatomicalSkinCanvases(
     jointPosMap.get('middle-finger-phalanx-proximal')?.z ?? 0.002,
     jointPosMap.get('index-finger-phalanx-proximal')?.z ?? 0.023,
   ];
+  const cleftZLines = [
+    (tendonZ[0] + tendonZ[1]) * 0.5,
+    (tendonZ[1] + tendonZ[2]) * 0.5,
+    (tendonZ[2] + tendonZ[3]) * 0.5,
+  ];
 
   const aImg = albedoCtx.createImageData(size, size);
-  const bImg = bumpCtx.createImageData(size, size);
+  const nImg = normalCtx.createImageData(size, size);
   const rImg = roughCtx.createImageData(size, size);
   const aBuf = aImg.data;
-  const bBuf = bImg.data;
+  const nBuf = nImg.data;
   const rBuf = rImg.data;
-  const filled = new Uint8Array(size * size);
+  const heightBuf = new Float32Array(totalPixels);
+  const filled = new Uint8Array(totalPixels);
 
-  for (let p = 0; p < size * size; p++) {
+  for (let p = 0; p < totalPixels; p++) {
     const o = p * 4;
-    aBuf[o] = 214;
+    aBuf[o] = 216;
     aBuf[o + 1] = 165;
-    aBuf[o + 2] = 136;
+    aBuf[o + 2] = 135;
     aBuf[o + 3] = 255;
-    bBuf[o] = 128;
-    bBuf[o + 1] = 128;
-    bBuf[o + 2] = 128;
-    bBuf[o + 3] = 255;
-    rBuf[o] = 176;
-    rBuf[o + 1] = 176;
-    rBuf[o + 2] = 176;
+    rBuf[o] = 160;
+    rBuf[o + 1] = 160;
+    rBuf[o + 2] = 160;
     rBuf[o + 3] = 255;
   }
 
@@ -368,6 +462,7 @@ function bakeAnatomicalSkinCanvases(
 
     for (let py = minY; py <= maxY; py++) {
       const sy = py + 0.5;
+      const rowOffset = py * size;
       for (let px = minX; px <= maxX; px++) {
         const sx = px + 0.5;
         const w0 = ((u1 - sx) * (v2 - sy) - (u2 - sx) * (v1 - sy)) * invArea;
@@ -389,124 +484,227 @@ function bakeAnatomicalSkinCanvases(
 
         const dorsal = Math.max(0, ny);
         const palmar = Math.max(0, -ny);
+        const lateralFacing = Math.max(0, 1 - Math.abs(ny) * 1.15);
 
-        const lowNoise = valueNoise3D(wx * 38 + 3.1, wy * 38 + 1.7, wz * 38 + 2.4) - 0.5;
-        const midNoise = valueNoise3D(wx * 130 + 7.4, wy * 130 + 5.2, wz * 130 + 9.1) - 0.5;
-        const poreNoise = valueNoise3D(wx * 520 + 13.7, wy * 520 + 8.3, wz * 520 + 4.9) - 0.5;
-        const microGrain = valueNoise3D(wx * 940 + 21.3, wy * 940 + 14.8, wz * 940 + 6.2) - 0.5;
+        const lowNoise = valueNoise3D(wx * 36 + 3.1, wy * 36 + 1.7, wz * 36 + 2.4) - 0.5;
+        const midNoise = valueNoise3D(wx * 125 + 7.4, wy * 125 + 5.2, wz * 125 + 9.1) - 0.5;
+        const poreNoise = valueNoise3D(wx * 560 + 13.7, wy * 560 + 8.3, wz * 560 + 4.9) - 0.5;
+        const fineGrain = valueNoise3D(wx * 1120 + 21.3, wy * 1120 + 14.8, wz * 1120 + 6.2) - 0.5;
+
+        const warp = midNoise * 1.35;
+        const latA = Math.abs(Math.sin(wx * 860 + wz * 620 + wy * 310 + warp));
+        const latB = Math.abs(Math.sin(wx * 640 - wz * 840 + wy * 270 - warp));
+        const skinLattice = (1 - Math.pow(Math.min(latA, latB), 0.55)) * 0.55;
 
         let knuckleBlush = 0;
-        let creaseDepth = 0;
-        for (let k = 0; k < knuckles.length; k++) {
-          const kn = knuckles[k];
-          const dx = wx - kn.pos.x;
-          const dy = wy - kn.pos.y;
-          const dz = wz - kn.pos.z;
+        let dorsalCrease = 0;
+        let palmarCrease = 0;
+        let knucklePeak = 0;
+
+        for (let k = 0; k < knCount; k++) {
+          const dx = wx - knX[k];
+          const maxD = knMaxDist[k];
+          if (dx > maxD || dx < -maxD) continue;
+          const dy = wy - knY[k];
+          if (dy > maxD || dy < -maxD) continue;
+          const dz = wz - knZ[k];
+          if (dz > maxD || dz < -maxD) continue;
+
           const d2 = dx * dx + dy * dy + dz * dz;
-          const r2 = kn.radius * kn.radius;
-          if (d2 > r2 * 2.4) continue;
+          const r = knR[k];
+          const r2 = r * r;
+          if (d2 > r2 * 2.55) continue;
 
-          const falloff = Math.exp(-d2 / (r2 * 0.70));
-          knuckleBlush = Math.max(knuckleBlush, falloff);
+          const falloff = Math.exp(-d2 / (r2 * 0.72));
+          if (falloff > knuckleBlush) knuckleBlush = falloff;
 
-          if (dorsal > 0.20) {
-            const axial = dx * kn.fwd.x + dy * kn.fwd.y + dz * kn.fwd.z;
-            const c0 = Math.exp(-Math.pow(axial / 0.00125, 2));
-            const c1 = 0.72 * Math.exp(-Math.pow((axial - 0.0023) / 0.0010, 2));
-            const c2 = 0.62 * Math.exp(-Math.pow((axial + 0.0022) / 0.0010, 2));
-            creaseDepth = Math.max(creaseDepth, (c0 + c1 + c2) * falloff * kn.crease * smoothstep(0.20, 0.68, dorsal));
+          const localDorsal = nx * knDx[k] + ny * knDy[k] + nz * knDz[k];
+          const axial = dx * knFx[k] + dy * knFy[k] + dz * knFz[k];
+          const lat = dx * knLx[k] + dy * knLy[k] + dz * knLz[k];
+
+          if (localDorsal > 0.18) {
+            const dMask = smoothstep(0.18, 0.68, localDorsal);
+            if (falloff * dMask > knucklePeak) knucklePeak = falloff * dMask;
+            const curvedAxial = axial - 0.15 * (lat * lat) / 0.0085;
+            let bands: number;
+            if (knRings[k] === 4) {
+              const wCenter = Math.exp(-Math.pow(curvedAxial / 0.00082, 2));
+              const wP1 = 0.84 * Math.exp(-Math.pow((curvedAxial - 0.00175) / 0.00074, 2));
+              const wM1 = 0.78 * Math.exp(-Math.pow((curvedAxial + 0.00170) / 0.00074, 2));
+              const wP2 = 0.44 * Math.exp(-Math.pow((curvedAxial - 0.00335) / 0.00070, 2));
+              const wM2 = 0.38 * Math.exp(-Math.pow((curvedAxial + 0.00325) / 0.00070, 2));
+              bands = wCenter + wP1 + wM1 + wP2 + wM2;
+            } else {
+              const wCenter = 0.85 * Math.exp(-Math.pow(curvedAxial / 0.00115, 2));
+              const wP1 = 0.58 * Math.exp(-Math.pow((curvedAxial - 0.00245) / 0.00105, 2));
+              const wM1 = 0.52 * Math.exp(-Math.pow((curvedAxial + 0.00235) / 0.00105, 2));
+              bands = wCenter + wP1 + wM1;
+            }
+            const cVal = bands * falloff * knDorsalCrease[k] * dMask;
+            if (cVal > dorsalCrease) dorsalCrease = cVal;
+          }
+
+          if (localDorsal < -0.20) {
+            const pMask = smoothstep(0.20, 0.72, -localDorsal);
+            const pLine0 = Math.exp(-Math.pow((axial + 0.0004) / 0.00072, 2));
+            const pLine1 = 0.58 * Math.exp(-Math.pow((axial - 0.00135) / 0.00068, 2));
+            const pVal = (pLine0 + pLine1) * falloff * knPalmarCrease[k] * pMask;
+            if (pVal > palmarCrease) palmarCrease = pVal;
           }
         }
+
+        if (palmar > 0.30 && wx > 0.014 && wx < 0.095) {
+          const palmMask = smoothstep(0.30, 0.75, palmar) * smoothstep(0.014, 0.028, wx) * (1 - smoothstep(0.082, 0.095, wx));
+          const heartDist = Math.abs(wx - (0.068 - 0.006 * smoothstep(-0.025, 0.025, wz)));
+          const headDist = Math.abs(wx - (0.052 + 0.16 * (wz + 0.012)));
+          const thenarDist = Math.abs(Math.hypot((wx - 0.036) * 1.08, wz - 0.034) - 0.028);
+          const heart = Math.exp(-Math.pow(heartDist / 0.00125, 2)) * (1 - smoothstep(0.022, 0.034, wz));
+          const head = Math.exp(-Math.pow(headDist / 0.00125, 2)) * (1 - smoothstep(-0.024, -0.036, -wz));
+          const life = Math.exp(-Math.pow(thenarDist / 0.00135, 2)) * smoothstep(-0.004, 0.014, wz);
+          const palmLine = Math.max(heart * 0.78, head * 0.68, life * 0.76) * palmMask;
+          if (palmLine > palmarCrease) palmarCrease = palmLine;
+        }
+
+        const totalCrease = Math.max(dorsalCrease, palmarCrease * 0.92);
 
         let tipBlush = 0;
-        for (let k = 0; k < tips.length; k++) {
-          const tp = tips[k];
-          const d2 = (wx - tp.x) ** 2 + (wy - tp.y) ** 2 + (wz - tp.z) ** 2;
-          if (d2 < 0.00048) {
-            tipBlush = Math.max(tipBlush, Math.exp(-d2 / 0.00019));
+        for (let k = 0; k < tipCount; k++) {
+          const dx = wx - tipX[k];
+          if (dx > 0.024 || dx < -0.024) continue;
+          const dy = wy - tipY[k];
+          const dz = wz - tipZ[k];
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 < 0.00052) {
+            const tb = Math.exp(-d2 / 0.00020);
+            if (tb > tipBlush) tipBlush = tb;
           }
         }
 
-        const metacarpalZone = smoothstep(0.012, 0.034, wx) * (1 - smoothstep(0.072, 0.095, wx));
-        let tendonRidge = 0;
-        for (let k = 0; k < tendonZ.length; k++) {
-          const dz = wz - tendonZ[k] * THREE.MathUtils.clamp((wx - 0.006) / 0.082, 0.25, 1.0);
-          tendonRidge = Math.max(tendonRidge, Math.exp(-Math.pow(dz / 0.0048, 2)));
+        let cleftAO = 0;
+        for (let k = 0; k < cleftX.length; k++) {
+          const dx = wx - cleftX[k];
+          const rad = cleftRad[k];
+          if (dx > rad * 1.8 || dx < -rad * 1.8) continue;
+          const dy = wy - cleftY[k];
+          const dz = wz - cleftZ[k];
+          const d2 = dx * dx + dy * dy + dz * dz;
+          const r2 = rad * rad;
+          if (d2 < r2 * 2.8) {
+            const ao = Math.exp(-d2 / (r2 * 0.72));
+            if (ao > cleftAO) cleftAO = ao;
+          }
         }
-        const dorsalHand = metacarpalZone * smoothstep(0.35, 0.82, dorsal);
-        const tendonShadow = dorsalHand * (1 - tendonRidge) * 0.55;
-        const veinValley = dorsalHand * (1 - tendonRidge) * Math.max(0, lowNoise + 0.36);
+        if (wx > 0.088 && wx < 0.145 && lateralFacing > 0.12) {
+          const shaftSpan = smoothstep(0.088, 0.102, wx) * (1 - smoothstep(0.125, 0.145, wx));
+          let sideProx = 0;
+          for (let k = 0; k < cleftZLines.length; k++) {
+            const dz = wz - cleftZLines[k];
+            const g = Math.exp(-Math.pow(dz / 0.0052, 2));
+            if (g > sideProx) sideProx = g;
+          }
+          const sideAO = sideProx * shaftSpan * lateralFacing * 0.65;
+          if (sideAO > cleftAO) cleftAO = sideAO;
+        }
 
-        const palmSoft = palmar * smoothstep(0.012, 0.055, wx) * (1 - smoothstep(0.088, 0.12, wx));
-        const wristShade = (1 - smoothstep(-0.004, 0.022, wx)) * 0.38;
+        const metacarpalZone = smoothstep(0.012, 0.034, wx) * (1 - smoothstep(0.074, 0.096, wx));
+        let tendonRidge = 0;
+        const fanT = THREE.MathUtils.clamp((wx - 0.006) / 0.082, 0.25, 1.0);
+        for (let k = 0; k < tendonZ.length; k++) {
+          const dz = wz - tendonZ[k] * fanT;
+          const g = Math.exp(-Math.pow(dz / 0.0044, 2));
+          if (g > tendonRidge) tendonRidge = g;
+        }
+        const dorsalHand = metacarpalZone * smoothstep(0.32, 0.80, dorsal);
+        const tendonShadow = dorsalHand * (1 - tendonRidge) * 0.52;
 
-        const rosy = knuckleBlush * (0.42 + 0.58 * dorsal) + tipBlush * 0.86;
+        let veinMask = 0;
+        if (dorsalHand > 0.04 && wx < 0.076) {
+          const v1 = Math.exp(-Math.pow((wz - (-0.011 + 0.0055 * Math.sin(wx * 56 + 0.4))) / 0.0020, 2));
+          const v2 = Math.exp(-Math.pow((wz - (0.011 + 0.0048 * Math.cos(wx * 62 - 0.8))) / 0.0019, 2));
+          const v3 = Math.exp(-Math.pow((wz - (-0.027 + 0.0042 * Math.sin(wx * 52 + 1.9))) / 0.0018, 2));
+          veinMask = Math.max(v1, v2, v3) * dorsalHand * (1 - tendonRidge * 0.65) * smoothstep(-0.25, 0.35, lowNoise + 0.22);
+        }
+
+        const freckleRaw = Math.max(0, midNoise - 0.34) * smoothstep(0.35, 0.82, dorsal) * 2.1;
+        const palmSoft = palmar * smoothstep(0.012, 0.055, wx) * (1 - smoothstep(0.095, 0.145, wx));
+        const padSoft = palmar * tipBlush * 0.72;
+        const wristShade = (1 - smoothstep(-0.004, 0.022, wx)) * 0.34;
+
+        const rosy = knuckleBlush * (0.40 + 0.60 * dorsal) + tipBlush * 0.88;
+
+        const sssOcc = cleftAO * 0.85 + totalCrease * 0.48;
         const r =
-          217
-          + lowNoise * 16
+          218
+          + lowNoise * 15
           + midNoise * 8
-          + rosy * 19
-          + palmSoft * 13
+          + rosy * 18
+          + (palmSoft + padSoft * 0.6) * 14
           + dorsalHand * tendonRidge * 9
-          - tendonShadow * 8
-          - veinValley * 14
-          - creaseDepth * 23
+          - tendonShadow * 7
+          - veinMask * 13
+          - sssOcc * 19
+          - dorsalCrease * 12
+          - freckleRaw * 12
           - wristShade * 6;
         const g =
-          164
-          + lowNoise * 12
+          165
+          + lowNoise * 11
           + midNoise * 6
-          - rosy * 7
-          + palmSoft * 13
+          - rosy * 6.5
+          + (palmSoft + padSoft * 0.6) * 13
           + dorsalHand * tendonRidge * 7
           - tendonShadow * 7
-          - veinValley * 7
-          - creaseDepth * 26
+          - veinMask * 5
+          - sssOcc * 31
+          - dorsalCrease * 15
+          - freckleRaw * 16
           - wristShade * 7;
         const b =
-          133
-          + lowNoise * 9
-          + midNoise * 5
-          - rosy * 9
-          + palmSoft * 14
+          134
+          + lowNoise * 8.5
+          + midNoise * 4.5
+          - rosy * 8.5
+          + (palmSoft + padSoft * 0.6) * 14
           + dorsalHand * tendonRidge * 5
           - tendonShadow * 6
-          + veinValley * 4
-          - creaseDepth * 22
+          + veinMask * 5
+          - sssOcc * 32
+          - dorsalCrease * 13
+          - freckleRaw * 15
           - wristShade * 7;
 
-        const bumpVal =
-          128
-          + poreNoise * 38
-          + microGrain * 22
-          + midNoise * 16
-          + dorsalHand * tendonRidge * 24
-          - tendonShadow * 14
-          - creaseDepth * 68;
+        const height =
+          poreNoise * 0.22
+          + fineGrain * 0.14
+          + midNoise * 0.14
+          - skinLattice * 0.24
+          + dorsalHand * tendonRidge * 0.52
+          - tendonShadow * 0.26
+          + veinMask * 0.11
+          - dorsalCrease * 0.92
+          - palmarCrease * 0.82;
 
         const roughVal =
-          182
-          - knuckleBlush * dorsal * 34
-          - tipBlush * 22
-          - dorsalHand * tendonRidge * 18
+          162
+          - knucklePeak * 34
+          - tipBlush * 24
+          - dorsalHand * tendonRidge * 20
           + tendonShadow * 10
-          + creaseDepth * 42
-          - poreNoise * 18;
+          + totalCrease * 34
+          + cleftAO * 24
+          + skinLattice * 14
+          - poreNoise * 14;
 
-        const pIdx = py * size + px;
+        const pIdx = rowOffset + px;
         const o = pIdx * 4;
         aBuf[o] = clampByte(r);
         aBuf[o + 1] = clampByte(g);
         aBuf[o + 2] = clampByte(b);
         aBuf[o + 3] = 255;
 
-        const bv = clampByte(bumpVal);
-        bBuf[o] = bv;
-        bBuf[o + 1] = bv;
-        bBuf[o + 2] = bv;
-        bBuf[o + 3] = 255;
+        heightBuf[pIdx] = height;
 
-        const rv = clampByte(roughVal);
+        const rv = clampByte(THREE.MathUtils.clamp(roughVal, 116, 206));
         rBuf[o] = rv;
         rBuf[o + 1] = rv;
         rBuf[o + 2] = rv;
@@ -517,73 +715,156 @@ function bakeAnatomicalSkinCanvases(
     }
   }
 
-  const nextFilled = new Uint8Array(filled);
-  for (let pass = 0; pass < 6; pass++) {
-    nextFilled.set(filled);
-    for (let y = 0; y < size; y++) {
-      for (let x = 0; x < size; x++) {
-        const idx = y * size + x;
-        if (filled[idx]) continue;
-
-        let sr = 0;
-        let sg = 0;
-        let sb = 0;
-        let sbump = 0;
-        let srough = 0;
-        let count = 0;
-
-        for (let dy = -1; dy <= 1; dy++) {
-          const ny = y + dy;
-          if (ny < 0 || ny >= size) continue;
-          for (let dx = -1; dx <= 1; dx++) {
-            const nx = x + dx;
-            if (nx < 0 || nx >= size) continue;
-            const nIdx = ny * size + nx;
-            if (!filled[nIdx]) continue;
-            const no = nIdx * 4;
-            sr += aBuf[no];
-            sg += aBuf[no + 1];
-            sb += aBuf[no + 2];
-            sbump += bBuf[no];
-            srough += rBuf[no];
-            count++;
-          }
-        }
-
-        if (count > 0) {
-          const o = idx * 4;
-          aBuf[o] = Math.round(sr / count);
-          aBuf[o + 1] = Math.round(sg / count);
-          aBuf[o + 2] = Math.round(sb / count);
-          const bv = Math.round(sbump / count);
-          bBuf[o] = bv;
-          bBuf[o + 1] = bv;
-          bBuf[o + 2] = bv;
-          const rv = Math.round(srough / count);
-          rBuf[o] = rv;
-          rBuf[o + 1] = rv;
-          rBuf[o + 2] = rv;
-          nextFilled[idx] = 1;
-        }
+  let frontier: number[] = [];
+  const inFrontier = new Uint8Array(totalPixels);
+  for (let y = 0; y < size; y++) {
+    const row = y * size;
+    for (let x = 0; x < size; x++) {
+      const idx = row + x;
+      if (filled[idx]) continue;
+      const hasFilledNeighbor =
+        (x > 0 && filled[idx - 1])
+        || (x + 1 < size && filled[idx + 1])
+        || (y > 0 && filled[idx - size])
+        || (y + 1 < size && filled[idx + size]);
+      if (hasFilledNeighbor) {
+        frontier.push(idx);
+        inFrontier[idx] = 1;
       }
     }
-    filled.set(nextFilled);
+  }
+
+  for (let pass = 0; pass < 8 && frontier.length > 0; pass++) {
+    const nextFrontier: number[] = [];
+    const newlyFilled: number[] = [];
+
+    for (let f = 0; f < frontier.length; f++) {
+      const idx = frontier[f];
+      if (filled[idx]) continue;
+      const x = idx % size;
+      const y = (idx - x) / size;
+
+      let sr = 0;
+      let sg = 0;
+      let sb = 0;
+      let sh = 0;
+      let srough = 0;
+      let count = 0;
+
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = y + dy;
+        if (ny < 0 || ny >= size) continue;
+        const nRow = ny * size;
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx;
+          if (nx < 0 || nx >= size) continue;
+          const nIdx = nRow + nx;
+          if (!filled[nIdx]) continue;
+          const no = nIdx * 4;
+          sr += aBuf[no];
+          sg += aBuf[no + 1];
+          sb += aBuf[no + 2];
+          sh += heightBuf[nIdx];
+          srough += rBuf[no];
+          count++;
+        }
+      }
+
+      if (count > 0) {
+        const o = idx * 4;
+        aBuf[o] = Math.round(sr / count);
+        aBuf[o + 1] = Math.round(sg / count);
+        aBuf[o + 2] = Math.round(sb / count);
+        heightBuf[idx] = sh / count;
+        const rv = Math.round(srough / count);
+        rBuf[o] = rv;
+        rBuf[o + 1] = rv;
+        rBuf[o + 2] = rv;
+        newlyFilled.push(idx);
+      }
+    }
+
+    for (let i = 0; i < newlyFilled.length; i++) {
+      const idx = newlyFilled[i];
+      filled[idx] = 1;
+      const x = idx % size;
+      const y = (idx - x) / size;
+      if (x > 0 && !filled[idx - 1] && !inFrontier[idx - 1]) {
+        inFrontier[idx - 1] = 1;
+        nextFrontier.push(idx - 1);
+      }
+      if (x + 1 < size && !filled[idx + 1] && !inFrontier[idx + 1]) {
+        inFrontier[idx + 1] = 1;
+        nextFrontier.push(idx + 1);
+      }
+      if (y > 0 && !filled[idx - size] && !inFrontier[idx - size]) {
+        inFrontier[idx - size] = 1;
+        nextFrontier.push(idx - size);
+      }
+      if (y + 1 < size && !filled[idx + size] && !inFrontier[idx + size]) {
+        inFrontier[idx + size] = 1;
+        nextFrontier.push(idx + size);
+      }
+    }
+
+    frontier = nextFrontier;
+  }
+
+  // 3x3 Sobel derivative on dilated heightfield -> true tangent-space normalMap (flipY = false: +x=+u=+T, +y=+v=+B)
+  const normalStrength = 0.56;
+  for (let y = 0; y < size; y++) {
+    const ym1 = y > 0 ? y - 1 : 0;
+    const yp1 = y + 1 < size ? y + 1 : size - 1;
+    const rM1 = ym1 * size;
+    const r0 = y * size;
+    const rP1 = yp1 * size;
+
+    for (let x = 0; x < size; x++) {
+      const xm1 = x > 0 ? x - 1 : 0;
+      const xp1 = x + 1 < size ? x + 1 : size - 1;
+
+      const tl = heightBuf[rM1 + xm1];
+      const tm = heightBuf[rM1 + x];
+      const tr = heightBuf[rM1 + xp1];
+      const ml = heightBuf[r0 + xm1];
+      const mr = heightBuf[r0 + xp1];
+      const bl = heightBuf[rP1 + xm1];
+      const bm = heightBuf[rP1 + x];
+      const br = heightBuf[rP1 + xp1];
+
+      const gx = (tr + 2 * mr + br) - (tl + 2 * ml + bl);
+      const gy = (bl + 2 * bm + br) - (tl + 2 * tm + tr);
+
+      let nx = -gx * normalStrength;
+      let ny = -gy * normalStrength;
+      let nz = 1.0;
+      const invLen = 1 / Math.hypot(nx, ny, nz);
+      nx *= invLen;
+      ny *= invLen;
+      nz *= invLen;
+
+      const o = (r0 + x) * 4;
+      nBuf[o] = clampByte(128 + nx * 127);
+      nBuf[o + 1] = clampByte(128 + ny * 127);
+      nBuf[o + 2] = clampByte(128 + nz * 127);
+      nBuf[o + 3] = 255;
+    }
   }
 
   albedoCtx.putImageData(aImg, 0, 0);
-  bumpCtx.putImageData(bImg, 0, 0);
+  normalCtx.putImageData(nImg, 0, 0);
   roughCtx.putImageData(rImg, 0, 0);
 
   return {
     albedo: albedoCanvas,
-    bump: bumpCanvas,
+    normal: normalCanvas,
     roughness: roughCanvas,
   };
 }
 
 function createTexturesFromCanvases(canvases: BakedCanvases | null): HandSkinTextures {
   if (!canvases) {
-    return { map: null, bumpMap: null, roughnessMap: null };
+    return { map: null, normalMap: null, bumpMap: null, roughnessMap: null };
   }
 
   const map = new THREE.CanvasTexture(canvases.albedo);
@@ -593,11 +874,11 @@ function createTexturesFromCanvases(canvases: BakedCanvases | null): HandSkinTex
   map.wrapT = THREE.ClampToEdgeWrapping;
   map.needsUpdate = true;
 
-  const bumpMap = new THREE.CanvasTexture(canvases.bump);
-  bumpMap.flipY = false;
-  bumpMap.wrapS = THREE.ClampToEdgeWrapping;
-  bumpMap.wrapT = THREE.ClampToEdgeWrapping;
-  bumpMap.needsUpdate = true;
+  const normalMap = new THREE.CanvasTexture(canvases.normal);
+  normalMap.flipY = false;
+  normalMap.wrapS = THREE.ClampToEdgeWrapping;
+  normalMap.wrapT = THREE.ClampToEdgeWrapping;
+  normalMap.needsUpdate = true;
 
   const roughnessMap = new THREE.CanvasTexture(canvases.roughness);
   roughnessMap.flipY = false;
@@ -605,7 +886,7 @@ function createTexturesFromCanvases(canvases: BakedCanvases | null): HandSkinTex
   roughnessMap.wrapT = THREE.ClampToEdgeWrapping;
   roughnessMap.needsUpdate = true;
 
-  return { map, bumpMap, roughnessMap };
+  return { map, normalMap, bumpMap: null, roughnessMap };
 }
 
 async function loadTemplate(url: string): Promise<ParsedHandTemplate> {
@@ -633,6 +914,7 @@ async function loadTemplate(url: string): Promise<ParsedHandTemplate> {
   const bindMatrix = mesh.bindMatrix.clone();
 
   const baseGeometry = buildGloveSplitGeometry(mesh.geometry, jointOrder);
+  baseGeometry.computeTangents();
   const canvases = bakeAnatomicalSkinCanvases(
     baseGeometry,
     jointOrder,
@@ -712,6 +994,7 @@ function instantiateFromTemplate(template: ParsedHandTemplate): RiggedLeftHandAs
       placeholderMat.dispose();
       skeleton.dispose();
       textures.map?.dispose();
+      textures.normalMap?.dispose();
       textures.bumpMap?.dispose();
       textures.roughnessMap?.dispose();
     },
@@ -720,8 +1003,9 @@ function instantiateFromTemplate(template: ParsedHandTemplate): RiggedLeftHandAs
 
 /**
  * Loads the rigged WebXR left hand GLB (cached across calls), splits its geometry into
- * gloved/bare material groups, bakes UV-aligned anatomical skin textures, and returns
- * an independently disposable SkinnedMesh instance.
+ * gloved/bare material groups, computes vertex tangents, bakes 1024x1024 UV-aligned
+ * tangent-space normal/albedo/roughness skin textures, and returns an independently
+ * disposable SkinnedMesh instance.
  */
 export async function loadRiggedLeftHand(url: string = LEFT_HAND_MODEL_URL): Promise<RiggedLeftHandAsset> {
   let promise = templateCache.get(url);

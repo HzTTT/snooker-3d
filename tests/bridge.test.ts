@@ -618,3 +618,98 @@ test('computeBridgePlacement honors restPreference overrides and forearm corrido
   assert.equal(forearmHandOverride.usingRest, false);
   assert.equal(forearmHandOverride.posture, 'open');
 });
+
+test('computeBridgePlacement computes obstacle-aware armFloorY for rails, balls, and clear bed across snooker12 and chinese8_9', () => {
+  for (const spec of [TABLE_SPECS.snooker12, TABLE_SPECS.chinese8_9]) {
+    const clearBed = computeBridgePlacement({
+      cueX: 0.25,
+      cueZ: 0.20,
+      dx: 1,
+      dz: 0,
+      el: 0.04,
+      oa: 0,
+      ob: 0,
+      spec,
+      restPreference: 'hand',
+    });
+    assert.equal(clearBed.surfaceY, 0);
+    assert.equal(clearBed.armFloorY, 0, `${spec.id} clear bed should have armFloorY === 0`);
+
+    const nearLeftRail = computeBridgePlacement({
+      cueX: 0.15,
+      cueZ: -spec.hw + 0.16,
+      dx: 1,
+      dz: 0,
+      el: 0.04,
+      oa: 0,
+      ob: 0,
+      spec,
+      restPreference: 'hand',
+    });
+    assert.equal(nearLeftRail.surfaceY, 0);
+    assert.ok(
+      (nearLeftRail.armFloorY ?? 0) >= spec.railTopH - 1e-6,
+      `${spec.id} side rail under arm should raise armFloorY to railTopH (${spec.railTopH}), got ${nearLeftRail.armFloorY}`,
+    );
+
+    const nearEndRail = computeBridgePlacement({
+      cueX: -spec.hl + 0.50,
+      cueZ: 0.10,
+      dx: 1,
+      dz: 0,
+      el: 0.04,
+      oa: 0,
+      ob: 0,
+      spec,
+      restPreference: 'hand',
+    });
+    assert.equal(nearEndRail.surfaceY, 0);
+    assert.ok(
+      (nearEndRail.armFloorY ?? 0) >= spec.railTopH - 1e-6,
+      `${spec.id} end rail under arm should raise armFloorY to railTopH (${spec.railTopH}), got ${nearEndRail.armFloorY}`,
+    );
+
+    const ballLayout = makeEmptyLayout();
+    ballLayout.on[0] = true;
+    ballLayout.xz[0] = 0.25;
+    ballLayout.xz[1] = 0.20;
+    ballLayout.on[1] = true;
+    ballLayout.xz[2] = clearBed.x - 0.28;
+    ballLayout.xz[3] = clearBed.z - 0.20;
+
+    const ballUnderArm = computeBridgePlacement({
+      cueX: 0.25,
+      cueZ: 0.20,
+      dx: 1,
+      dz: 0,
+      el: 0.04,
+      oa: 0,
+      ob: 0,
+      xz: ballLayout.xz,
+      on: ballLayout.on,
+      spec,
+      restPreference: 'hand',
+    });
+    assert.equal(ballUnderArm.surfaceY, 0);
+    assert.ok(
+      Math.abs((ballUnderArm.armFloorY ?? 0) - 2 * spec.ballR) < 1e-6,
+      `${spec.id} ball under arm should set armFloorY = 2*ballR (${2 * spec.ballR}), got ${ballUnderArm.armFloorY}`,
+    );
+
+    const onRailShot = computeBridgePlacement({
+      cueX: -spec.hl + spec.ballR + 0.004,
+      cueZ: 0,
+      dx: 1,
+      dz: 0,
+      el: 0.08,
+      oa: 0,
+      ob: 0,
+      spec,
+    });
+    assert.equal(onRailShot.onRail, true);
+    assert.ok(
+      (onRailShot.armFloorY ?? 0) <= spec.railTopH - onRailShot.surfaceY + 1e-6,
+      `${spec.id} on-rail armFloorY must be relative to surfaceY`,
+    );
+  }
+});

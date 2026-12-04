@@ -80,6 +80,15 @@ const FOREARM_LEFT_WEIGHT = 0.57 / FOREARM_DIR_LEN;
 const LEFT_SIDE_RAIL_THRESHOLD = 0.105;
 const RIGHT_SIDE_RAIL_THRESHOLD = 0.068;
 const SIDE_RAIL_CLAMP_EPS = 1e-6;
+const ARM_CORRIDOR_SAMPLES: readonly (readonly [number, number])[] = [
+  [-0.12, -0.10],
+  [-0.19, -0.16],
+  [-0.27, -0.22],
+  [-0.36, -0.26],
+  [-0.46, -0.27],
+];
+const ARM_CORRIDOR_LATERAL_OFFSETS: readonly number[] = [0, -0.042, 0.042];
+const ARM_BALL_CLEARANCE_PAD = 0.044;
 
 export function getBridgePostureMeta(posture: BridgePosture): BridgePostureMeta {
   return POSTURE_BY_ID.get(posture) ?? BRIDGE_POSTURES[0];
@@ -137,12 +146,59 @@ export interface BridgePlacement {
   behindRailDist: number;
   reachDist: number;
   usingRest: boolean;
+  armFloorY?: number;
 }
 
 export function tableSurfaceY(x: number, z: number, spec: TableSpec = TABLE_SPECS.snooker12): number {
   const out = Math.max(Math.abs(x) - spec.hl, Math.abs(z) - spec.hw);
   if (out <= 0) return 0;
   return spec.noseH + (spec.railTopH - spec.noseH) * Math.min(1, out / spec.cushionW);
+}
+
+export function computeArmFloorY(
+  x: number,
+  z: number,
+  surfaceY: number,
+  ax: number,
+  az: number,
+  xz: ArrayLike<number> | undefined,
+  on: ArrayLike<boolean | number> | undefined,
+  spec: TableSpec = TABLE_SPECS.snooker12,
+): number {
+  const count = xz && on ? Math.min(on.length, Math.floor(xz.length / 2)) : 0;
+  const ballCheckR = spec.ballR + ARM_BALL_CLEARANCE_PAD;
+  const ballCheckR2 = ballCheckR * ballCheckR;
+  const ballTopY = 2 * spec.ballR;
+  let maxWorldObstacleY = 0;
+
+  for (let i = 0; i < ARM_CORRIDOR_SAMPLES.length; i++) {
+    const lx = ARM_CORRIDOR_SAMPLES[i][0];
+    const baseLz = ARM_CORRIDOR_SAMPLES[i][1];
+    for (let j = 0; j < ARM_CORRIDOR_LATERAL_OFFSETS.length; j++) {
+      const lz = baseLz + ARM_CORRIDOR_LATERAL_OFFSETS[j];
+      const wx = x + lx * ax - lz * az;
+      const wz = z + lx * az + lz * ax;
+
+      const surfY = tableSurfaceY(wx, wz, spec);
+      if (surfY > maxWorldObstacleY) {
+        maxWorldObstacleY = surfY;
+      }
+
+      if (count > 1 && maxWorldObstacleY < ballTopY) {
+        for (let k = 1; k < count; k++) {
+          if (!on![k]) continue;
+          const dx = wx - xz![k * 2];
+          const dz = wz - xz![k * 2 + 1];
+          if (dx * dx + dz * dz < ballCheckR2) {
+            maxWorldObstacleY = ballTopY;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  return Math.max(0, maxWorldObstacleY - surfaceY);
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -412,6 +468,8 @@ export function computeBridgePlacement(q: BridgeQuery): BridgePlacement {
     }
   }
 
+  const armFloorY = computeArmFloorY(x, z, surfaceY, ax, az, q.xz, q.on, spec);
+
   return {
     x,
     z,
@@ -429,5 +487,6 @@ export function computeBridgePlacement(q: BridgeQuery): BridgePlacement {
     behindRailDist,
     reachDist,
     usingRest,
+    armFloorY,
   };
 }

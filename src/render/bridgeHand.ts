@@ -35,10 +35,14 @@ const WRIST_LOFT_RINGS = 8;
 const WRIST_LOFT_RADIAL = 20;
 
 const SLEEVE_FOREARM_SEGS = 9;
-const SLEEVE_ELBOW_SEGS = 7;
-const SLEEVE_UPPER_SEGS = 9;
-const SLEEVE_CAP_SEGS = 3;
-const SLEEVE_TOTAL_RINGS = SLEEVE_FOREARM_SEGS + SLEEVE_ELBOW_SEGS + SLEEVE_UPPER_SEGS + SLEEVE_CAP_SEGS + 1;
+const SLEEVE_ELBOW_SEGS = 10;
+const SLEEVE_ELBOW_OPAQUE_SEGS = 4;
+const SLEEVE_ELBOW_FADE_SEGS = SLEEVE_ELBOW_SEGS - SLEEVE_ELBOW_OPAQUE_SEGS;
+const SLEEVE_OPAQUE_RINGS = SLEEVE_FOREARM_SEGS + SLEEVE_ELBOW_OPAQUE_SEGS + 1;
+const SLEEVE_UPPER_FADE_SEGS = 12;
+const SLEEVE_FADE_SEGS = SLEEVE_ELBOW_FADE_SEGS + SLEEVE_UPPER_FADE_SEGS;
+const SLEEVE_FADE_RINGS = SLEEVE_FADE_SEGS + 1;
+const SLEEVE_TOTAL_SPINE_RINGS = SLEEVE_FOREARM_SEGS + SLEEVE_ELBOW_SEGS + SLEEVE_UPPER_FADE_SEGS + 1;
 const SLEEVE_RADIAL = 24;
 
 interface HandMaterials {
@@ -46,6 +50,9 @@ interface HandMaterials {
   wristSkin: THREE.Material;
   nail: THREE.Material;
   sleeve: THREE.Material;
+  sleeveInnerBack: THREE.Material;
+  sleeveFade: THREE.Material;
+  sleeveFadeBack: THREE.Material;
   sleeveInner: THREE.Material;
   cuff: THREE.Material;
   gold: THREE.Material;
@@ -117,10 +124,23 @@ const EMPTY_WOOL_TEXTURES: WoolClothTextures = {
   roughnessMap: null,
 };
 
+interface NailTextures {
+  readonly map: THREE.Texture | null;
+  readonly bumpMap: THREE.Texture | null;
+  readonly roughnessMap: THREE.Texture | null;
+}
+
+const EMPTY_NAIL_TEXTURES: NailTextures = {
+  map: null,
+  bumpMap: null,
+  roughnessMap: null,
+};
+
 const GLOVED_FINGERS: ReadonlySet<FingerId> = new Set(['thumb', 'index', 'middle']);
 
 const EMPTY_SKIN_TEXTURES: HandSkinTextures = {
   map: null,
+  normalMap: null,
   bumpMap: null,
   roughnessMap: null,
 };
@@ -303,13 +323,247 @@ function createWoolClothTextures(): WoolClothTextures {
   const bumpMap = new THREE.CanvasTexture(bumpCanvas);
   bumpMap.wrapS = THREE.RepeatWrapping;
   bumpMap.wrapT = THREE.RepeatWrapping;
-  bumpMap.repeat.set(5, 11);
+  bumpMap.repeat.set(5, 6);
   bumpMap.needsUpdate = true;
 
   const roughnessMap = new THREE.CanvasTexture(roughCanvas);
   roughnessMap.wrapS = THREE.RepeatWrapping;
   roughnessMap.wrapT = THREE.RepeatWrapping;
-  roughnessMap.repeat.set(5, 11);
+  roughnessMap.repeat.set(5, 6);
+  roughnessMap.needsUpdate = true;
+
+  return { bumpMap, roughnessMap };
+}
+
+function createSleeveFadeAlphaMap(): THREE.Texture | null {
+  if (typeof document === 'undefined') return null;
+  const w = 16;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(w, h);
+  const buf = img.data;
+  const solidEnd = SLEEVE_ELBOW_FADE_SEGS / SLEEVE_FADE_SEGS + 0.04;
+  const fadeEnd = 0.96;
+  for (let y = 0; y < h; y++) {
+    const v = y / (h - 1);
+    let alpha: number;
+    if (v <= solidEnd) {
+      alpha = 1;
+    } else if (v >= fadeEnd) {
+      alpha = 0;
+    } else {
+      const u = (v - solidEnd) / (fadeEnd - solidEnd);
+      alpha = Math.pow(0.5 * (1 + Math.cos(u * Math.PI)), 1.45);
+    }
+    const aByte = THREE.MathUtils.clamp(Math.round(alpha * 255), 0, 255);
+    for (let x = 0; x < w; x++) {
+      const o = (y * w + x) * 4;
+      buf[o] = aByte;
+      buf[o + 1] = aByte;
+      buf[o + 2] = aByte;
+      buf[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.flipY = false;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createFingernailTextures(): NailTextures {
+  if (typeof document === 'undefined') return EMPTY_NAIL_TEXTURES;
+  const size = 256;
+  const albedoCanvas = document.createElement('canvas');
+  albedoCanvas.width = size;
+  albedoCanvas.height = size;
+  const albedoCtx = albedoCanvas.getContext('2d');
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = size;
+  bumpCanvas.height = size;
+  const bumpCtx = bumpCanvas.getContext('2d');
+
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = size;
+  roughCanvas.height = size;
+  const roughCtx = roughCanvas.getContext('2d');
+
+  if (!albedoCtx || !bumpCtx || !roughCtx) return EMPTY_NAIL_TEXTURES;
+
+  const aImg = albedoCtx.createImageData(size, size);
+  const bImg = bumpCtx.createImageData(size, size);
+  const rImg = roughCtx.createImageData(size, size);
+  const aBuf = aImg.data;
+  const bBuf = bImg.data;
+  const rBuf = rImg.data;
+
+  const smoothstep01 = (e0: number, e1: number, x: number): number => {
+    const t = THREE.MathUtils.clamp((x - e0) / (e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+
+  for (let y = 0; y < size; y++) {
+    const v = y / (size - 1);
+    for (let x = 0; x < size; x++) {
+      const u = x / (size - 1);
+      const s = (u - 0.5) * 2;
+      const absS = Math.abs(s);
+
+      const ridgeFine = Math.sin(u * Math.PI * 56) * 0.45 + Math.sin(u * Math.PI * 118 + 1.1) * 0.25;
+      const ridgeNoise = (valueNoise2D(u * 42 + 2.1, v * 7 + 1.3) - 0.5) * 1.1;
+      const striation = ridgeFine * 0.55 + ridgeNoise * 0.65;
+
+      const lunulaTop = 0.275 - 0.125 * s * s;
+      const lunulaMask = smoothstep01(0.055, 0.115, v) * (1 - smoothstep01(lunulaTop - 0.055, lunulaTop + 0.025, v));
+
+      const cuticleMask = 1 - smoothstep01(0.03, 0.115, v);
+
+      const smileY = 0.78 + 0.055 * s * s;
+      const tipMask = smoothstep01(smileY - 0.035, smileY + 0.045, v);
+      const smileBand = Math.exp(-Math.pow((v - (smileY - 0.035)) / 0.045, 2));
+
+      let r = 229 + striation * 4 - absS * absS * 12 + smileBand * 8;
+      let g = 175 + striation * 3 - absS * absS * 14 - smileBand * 6;
+      let b = 158 + striation * 2.5 - absS * absS * 12 - smileBand * 5;
+
+      const lBlend = lunulaMask * 0.68;
+      r = THREE.MathUtils.lerp(r, 244, lBlend);
+      g = THREE.MathUtils.lerp(g, 229, lBlend);
+      b = THREE.MathUtils.lerp(b, 217, lBlend);
+
+      const cBlend = cuticleMask * 0.72;
+      r = THREE.MathUtils.lerp(r, 212, cBlend);
+      g = THREE.MathUtils.lerp(g, 148, cBlend);
+      b = THREE.MathUtils.lerp(b, 130, cBlend);
+
+      const tBlend = tipMask * 0.90;
+      r = THREE.MathUtils.lerp(r, 242 + striation * 2.5, tBlend);
+      g = THREE.MathUtils.lerp(g, 234 + striation * 2.0, tBlend);
+      b = THREE.MathUtils.lerp(b, 220 + striation * 1.8, tBlend);
+
+      const edgeShade = smoothstep01(0.76, 1.0, absS) * 14;
+      r -= edgeShade;
+      g -= edgeShade * 1.15;
+      b -= edgeShade * 1.05;
+
+      const bumpVal = 128 + striation * 26 - cuticleMask * 22 + smileBand * 6;
+      const roughVal = 54 + cuticleMask * 82 + tipMask * 34 + absS * absS * 18 - striation * 6;
+
+      const o = (y * size + x) * 4;
+      aBuf[o] = THREE.MathUtils.clamp(Math.round(r), 0, 255);
+      aBuf[o + 1] = THREE.MathUtils.clamp(Math.round(g), 0, 255);
+      aBuf[o + 2] = THREE.MathUtils.clamp(Math.round(b), 0, 255);
+      aBuf[o + 3] = 255;
+
+      const bv = THREE.MathUtils.clamp(Math.round(bumpVal), 0, 255);
+      bBuf[o] = bv;
+      bBuf[o + 1] = bv;
+      bBuf[o + 2] = bv;
+      bBuf[o + 3] = 255;
+
+      const rv = THREE.MathUtils.clamp(Math.round(roughVal), 36, 170);
+      rBuf[o] = rv;
+      rBuf[o + 1] = rv;
+      rBuf[o + 2] = rv;
+      rBuf[o + 3] = 255;
+    }
+  }
+
+  albedoCtx.putImageData(aImg, 0, 0);
+  bumpCtx.putImageData(bImg, 0, 0);
+  roughCtx.putImageData(rImg, 0, 0);
+
+  const map = new THREE.CanvasTexture(albedoCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.flipY = false;
+  map.wrapS = THREE.ClampToEdgeWrapping;
+  map.wrapT = THREE.ClampToEdgeWrapping;
+  map.needsUpdate = true;
+
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.flipY = false;
+  bumpMap.wrapS = THREE.ClampToEdgeWrapping;
+  bumpMap.wrapT = THREE.ClampToEdgeWrapping;
+  bumpMap.needsUpdate = true;
+
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  roughnessMap.flipY = false;
+  roughnessMap.wrapS = THREE.ClampToEdgeWrapping;
+  roughnessMap.wrapT = THREE.ClampToEdgeWrapping;
+  roughnessMap.needsUpdate = true;
+
+  return { map, bumpMap, roughnessMap };
+}
+
+function createCottonCuffTextures(): WoolClothTextures {
+  if (typeof document === 'undefined') return EMPTY_WOOL_TEXTURES;
+  const size = 128;
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = size;
+  bumpCanvas.height = size;
+  const bumpCtx = bumpCanvas.getContext('2d');
+
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = size;
+  roughCanvas.height = size;
+  const roughCtx = roughCanvas.getContext('2d');
+  if (!bumpCtx || !roughCtx) return EMPTY_WOOL_TEXTURES;
+
+  const bImg = bumpCtx.createImageData(size, size);
+  const rImg = roughCtx.createImageData(size, size);
+  const bBuf = bImg.data;
+  const rBuf = rImg.data;
+
+  for (let y = 0; y < size; y++) {
+    const v = y / (size - 1);
+    const nearEdge = Math.exp(-Math.pow((v - 0.14) / 0.016, 2));
+    for (let x = 0; x < size; x++) {
+      const warp = Math.sin((x / 2.0) * Math.PI * 2) * 0.45;
+      const weft = Math.sin((y / 2.0) * Math.PI * 2) * 0.45;
+      const basket = Math.sin(((x + y) / 4.0) * Math.PI * 2) * 0.25;
+      const grain = (valueNoise2D(x * 0.35 + 1.9, y * 0.35 + 4.2) - 0.5) * 0.35;
+      const stitchDash = Math.max(0, Math.sin((x / 6.0) * Math.PI * 2));
+      const stitch = nearEdge * (stitchDash * 0.9 - 0.35);
+
+      const bVal = THREE.MathUtils.clamp(Math.round(128 + (warp + weft + basket) * 20 + grain * 18 + stitch * 44), 0, 255);
+      const rVal = THREE.MathUtils.clamp(Math.round(208 - (warp + weft) * 8 - grain * 12 - stitch * 16), 178, 232);
+
+      const o = (y * size + x) * 4;
+      bBuf[o] = bVal;
+      bBuf[o + 1] = bVal;
+      bBuf[o + 2] = bVal;
+      bBuf[o + 3] = 255;
+
+      rBuf[o] = rVal;
+      rBuf[o + 1] = rVal;
+      rBuf[o + 2] = rVal;
+      rBuf[o + 3] = 255;
+    }
+  }
+  bumpCtx.putImageData(bImg, 0, 0);
+  roughCtx.putImageData(rImg, 0, 0);
+
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.flipY = false;
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.ClampToEdgeWrapping;
+  bumpMap.repeat.set(4, 1);
+  bumpMap.needsUpdate = true;
+
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  roughnessMap.flipY = false;
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.ClampToEdgeWrapping;
+  roughnessMap.repeat.set(4, 1);
   roughnessMap.needsUpdate = true;
 
   return { bumpMap, roughnessMap };
@@ -320,6 +574,9 @@ function createHandMaterials(
   skinTex: HandSkinTextures,
   restWoodTex: THREE.Texture | null,
   woolTex: WoolClothTextures,
+  sleeveFadeAlphaMap: THREE.Texture | null,
+  nailTex: NailTextures,
+  cuffTex: WoolClothTextures,
 ): HandMaterials {
   const cigEmberOuter = new THREE.MeshBasicMaterial({
     color: new THREE.Color(1.85, 0.42, 0.08),
@@ -330,14 +587,30 @@ function createHandMaterials(
 
   const handSkinColor = skinTex.map ? 0xffffff : 0xd5a082;
   const wristSkinColor = 0xcfa083;
+  const nailColor = nailTex.map ? 0xffffff : 0xe8c9b8;
   const woodColor = restWoodTex ? 0xffffff : 0xc89a64;
 
   if (tier === 'fast') {
     return {
       handSkin: new THREE.MeshLambertMaterial({ color: handSkinColor, map: skinTex.map }),
       wristSkin: new THREE.MeshLambertMaterial({ color: wristSkinColor }),
-      nail: new THREE.MeshPhongMaterial({ color: 0xe8c9b8, specular: 0x453832, shininess: 32 }),
+      nail: new THREE.MeshPhongMaterial({ color: nailColor, map: nailTex.map, specular: 0x6a5a52, shininess: 68 }),
       sleeve: new THREE.MeshLambertMaterial({ color: 0x1d2026 }),
+      sleeveInnerBack: new THREE.MeshLambertMaterial({ color: 0x0f1116, side: THREE.BackSide }),
+      sleeveFade: new THREE.MeshLambertMaterial({
+        color: 0x1d2026,
+        alphaMap: sleeveFadeAlphaMap,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.FrontSide,
+      }),
+      sleeveFadeBack: new THREE.MeshLambertMaterial({
+        color: 0x101218,
+        alphaMap: sleeveFadeAlphaMap,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.BackSide,
+      }),
       sleeveInner: new THREE.MeshLambertMaterial({ color: 0x0b0c0e, side: THREE.DoubleSide }),
       cuff: new THREE.MeshLambertMaterial({ color: 0xf0eadc }),
       gold: new THREE.MeshPhongMaterial({ color: 0xdab258, specular: 0xfff3cc, shininess: 118 }),
@@ -377,10 +650,10 @@ function createHandMaterials(
       handSkin: new THREE.MeshStandardMaterial({
         color: handSkinColor,
         map: skinTex.map,
-        bumpMap: skinTex.bumpMap,
-        bumpScale: 0.00115,
+        normalMap: skinTex.normalMap,
+        normalScale: new THREE.Vector2(0.48, 0.48),
         roughnessMap: skinTex.roughnessMap,
-        roughness: skinTex.roughnessMap ? 1.0 : 0.68,
+        roughness: skinTex.roughnessMap ? 0.96 : 0.66,
         metalness: 0,
       }),
       wristSkin: new THREE.MeshStandardMaterial({
@@ -388,7 +661,15 @@ function createHandMaterials(
         roughness: 0.72,
         metalness: 0,
       }),
-      nail: new THREE.MeshStandardMaterial({ color: 0xe8c9b8, roughness: 0.36, metalness: 0 }),
+      nail: new THREE.MeshStandardMaterial({
+        color: nailColor,
+        map: nailTex.map,
+        bumpMap: nailTex.bumpMap,
+        bumpScale: 0.00035,
+        roughnessMap: nailTex.roughnessMap,
+        roughness: nailTex.roughnessMap ? 1.0 : 0.28,
+        metalness: 0,
+      }),
       sleeve: new THREE.MeshStandardMaterial({
         color: 0x1e2128,
         bumpMap: woolTex.bumpMap,
@@ -397,13 +678,47 @@ function createHandMaterials(
         roughness: woolTex.roughnessMap ? 1.0 : 0.89,
         metalness: 0,
       }),
+      sleeveInnerBack: new THREE.MeshStandardMaterial({
+        color: 0x0f1116,
+        roughness: 0.96,
+        metalness: 0,
+        side: THREE.BackSide,
+      }),
+      sleeveFade: new THREE.MeshStandardMaterial({
+        color: 0x1e2128,
+        bumpMap: woolTex.bumpMap,
+        bumpScale: 0.0014,
+        roughnessMap: woolTex.roughnessMap,
+        roughness: woolTex.roughnessMap ? 1.0 : 0.89,
+        metalness: 0,
+        alphaMap: sleeveFadeAlphaMap,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.FrontSide,
+      }),
+      sleeveFadeBack: new THREE.MeshStandardMaterial({
+        color: 0x101218,
+        roughness: 0.96,
+        metalness: 0,
+        alphaMap: sleeveFadeAlphaMap,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.BackSide,
+      }),
       sleeveInner: new THREE.MeshStandardMaterial({
         color: 0x0b0c0e,
         roughness: 0.96,
         metalness: 0,
         side: THREE.DoubleSide,
       }),
-      cuff: new THREE.MeshStandardMaterial({ color: 0xf0eadc, roughness: 0.82, metalness: 0 }),
+      cuff: new THREE.MeshStandardMaterial({
+        color: 0xf0eadc,
+        bumpMap: cuffTex.bumpMap,
+        bumpScale: 0.00065,
+        roughnessMap: cuffTex.roughnessMap,
+        roughness: cuffTex.roughnessMap ? 1.0 : 0.82,
+        metalness: 0,
+      }),
       gold: new THREE.MeshStandardMaterial({
         color: 0xdab258,
         metalness: 0.93,
@@ -477,29 +792,35 @@ function createHandMaterials(
     handSkin: new THREE.MeshPhysicalMaterial({
       color: handSkinColor,
       map: skinTex.map,
-      bumpMap: skinTex.bumpMap,
-      bumpScale: 0.00125,
+      normalMap: skinTex.normalMap,
+      normalScale: new THREE.Vector2(0.48, 0.48),
       roughnessMap: skinTex.roughnessMap,
-      roughness: skinTex.roughnessMap ? 0.98 : 0.66,
+      roughness: skinTex.roughnessMap ? 0.92 : 0.64,
       metalness: 0,
-      sheen: 0.30,
-      sheenRoughness: 0.78,
-      sheenColor: new THREE.Color(0xffcbb5),
+      clearcoat: 0.08,
+      clearcoatRoughness: 0.44,
+      sheen: 0.34,
+      sheenRoughness: 0.72,
+      sheenColor: new THREE.Color(0xffbfa3),
     }),
     wristSkin: new THREE.MeshPhysicalMaterial({
       color: wristSkinColor,
       roughness: 0.72,
       metalness: 0,
-      sheen: 0.22,
-      sheenRoughness: 0.84,
-      sheenColor: new THREE.Color(0xffcbb5),
+      sheen: 0.24,
+      sheenRoughness: 0.82,
+      sheenColor: new THREE.Color(0xffbfa3),
     }),
     nail: new THREE.MeshPhysicalMaterial({
-      color: 0xe8c9b8,
-      roughness: 0.34,
+      color: nailColor,
+      map: nailTex.map,
+      bumpMap: nailTex.bumpMap,
+      bumpScale: 0.00038,
+      roughnessMap: nailTex.roughnessMap,
+      roughness: nailTex.roughnessMap ? 0.92 : 0.24,
       metalness: 0,
-      clearcoat: 0.38,
-      clearcoatRoughness: 0.24,
+      clearcoat: 0.72,
+      clearcoatRoughness: 0.16,
     }),
     sleeve: new THREE.MeshPhysicalMaterial({
       color: 0x1e2128,
@@ -512,6 +833,36 @@ function createHandMaterials(
       sheenRoughness: 0.78,
       sheenColor: new THREE.Color(0x464e5c),
     }),
+    sleeveInnerBack: new THREE.MeshStandardMaterial({
+      color: 0x0f1116,
+      roughness: 0.96,
+      metalness: 0,
+      side: THREE.BackSide,
+    }),
+    sleeveFade: new THREE.MeshPhysicalMaterial({
+      color: 0x1e2128,
+      bumpMap: woolTex.bumpMap,
+      bumpScale: 0.0014,
+      roughnessMap: woolTex.roughnessMap,
+      roughness: woolTex.roughnessMap ? 1.0 : 0.88,
+      metalness: 0,
+      sheen: 0.32,
+      sheenRoughness: 0.78,
+      sheenColor: new THREE.Color(0x464e5c),
+      alphaMap: sleeveFadeAlphaMap,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    }),
+    sleeveFadeBack: new THREE.MeshStandardMaterial({
+      color: 0x101218,
+      roughness: 0.96,
+      metalness: 0,
+      alphaMap: sleeveFadeAlphaMap,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.BackSide,
+    }),
     sleeveInner: new THREE.MeshStandardMaterial({
       color: 0x0b0c0e,
       roughness: 0.96,
@@ -520,7 +871,10 @@ function createHandMaterials(
     }),
     cuff: new THREE.MeshPhysicalMaterial({
       color: 0xf0eadc,
-      roughness: 0.82,
+      bumpMap: cuffTex.bumpMap,
+      bumpScale: 0.0007,
+      roughnessMap: cuffTex.roughnessMap,
+      roughness: cuffTex.roughnessMap ? 1.0 : 0.82,
       metalness: 0,
       sheen: 0.16,
       sheenRoughness: 0.78,
@@ -784,24 +1138,27 @@ function buildStaticTubeGeometry(
 
 class DynamicBentArm {
   readonly wristGeometry: THREE.BufferGeometry;
-  readonly sleeveGeometry: THREE.BufferGeometry;
+  readonly forearmElbowGeometry: THREE.BufferGeometry;
+  readonly upperArmFadeGeometry: THREE.BufferGeometry;
 
   private readonly wristPosAttr: THREE.BufferAttribute;
   private readonly wristPositions: Float32Array;
   private readonly wristCos = new Float32Array(WRIST_LOFT_RADIAL + 1);
   private readonly wristSin = new Float32Array(WRIST_LOFT_RADIAL + 1);
 
-  private readonly sleevePosAttr: THREE.BufferAttribute;
-  private readonly sleevePositions: Float32Array;
+  private readonly forearmPosAttr: THREE.BufferAttribute;
+  private readonly forearmPositions: Float32Array;
+  private readonly fadePosAttr: THREE.BufferAttribute;
+  private readonly fadePositions: Float32Array;
   private readonly sleeveCos = new Float32Array(SLEEVE_RADIAL + 1);
   private readonly sleeveSin = new Float32Array(SLEEVE_RADIAL + 1);
 
   private readonly spinePts: readonly THREE.Vector3[];
   private readonly spineTangents: readonly THREE.Vector3[];
-  private readonly spineRy = new Float32Array(SLEEVE_TOTAL_RINGS);
-  private readonly spineRz = new Float32Array(SLEEVE_TOTAL_RINGS);
-  private readonly spineBendFactor = new Float32Array(SLEEVE_TOTAL_RINGS);
-  private readonly spineBendSigned = new Float32Array(SLEEVE_TOTAL_RINGS);
+  private readonly spineRy = new Float32Array(SLEEVE_TOTAL_SPINE_RINGS);
+  private readonly spineRz = new Float32Array(SLEEVE_TOTAL_SPINE_RINGS);
+  private readonly spineBendFactor = new Float32Array(SLEEVE_TOTAL_SPINE_RINGS);
+  private readonly spineBendSigned = new Float32Array(SLEEVE_TOTAL_SPINE_RINGS);
 
   private readonly tmpNorm = new THREE.Vector3();
   private readonly tmpBinorm = new THREE.Vector3();
@@ -809,6 +1166,7 @@ class DynamicBentArm {
   private readonly tmpCuffStart = new THREE.Vector3();
   private readonly tmpElbowPre = new THREE.Vector3();
   private readonly tmpElbowPost = new THREE.Vector3();
+  private readonly tmpUpperEnd = new THREE.Vector3();
   private readonly tmpDir = new THREE.Vector3();
   private readonly tmpRadial = new THREE.Vector3();
   private readonly tmpCenter = new THREE.Vector3();
@@ -830,13 +1188,18 @@ class DynamicBentArm {
     this.wristPosAttr = wristBuilt.posAttr;
     this.wristPositions = wristBuilt.positions;
 
-    const sleeveBuilt = this.initTubeBuffer(SLEEVE_TOTAL_RINGS, SLEEVE_RADIAL, false, true);
-    this.sleeveGeometry = sleeveBuilt.geometry;
-    this.sleevePosAttr = sleeveBuilt.posAttr;
-    this.sleevePositions = sleeveBuilt.positions;
+    const forearmBuilt = this.initTubeBuffer(SLEEVE_OPAQUE_RINGS, SLEEVE_RADIAL, false, false);
+    this.forearmElbowGeometry = forearmBuilt.geometry;
+    this.forearmPosAttr = forearmBuilt.posAttr;
+    this.forearmPositions = forearmBuilt.positions;
 
-    this.spinePts = Array.from({ length: SLEEVE_TOTAL_RINGS }, () => new THREE.Vector3());
-    this.spineTangents = Array.from({ length: SLEEVE_TOTAL_RINGS }, () => new THREE.Vector3());
+    const fadeBuilt = this.initTubeBuffer(SLEEVE_FADE_RINGS, SLEEVE_RADIAL, false, false);
+    this.upperArmFadeGeometry = fadeBuilt.geometry;
+    this.fadePosAttr = fadeBuilt.posAttr;
+    this.fadePositions = fadeBuilt.positions;
+
+    this.spinePts = Array.from({ length: SLEEVE_TOTAL_SPINE_RINGS }, () => new THREE.Vector3());
+    this.spineTangents = Array.from({ length: SLEEVE_TOTAL_SPINE_RINGS }, () => new THREE.Vector3());
   }
 
   update(arm: ArmChainPose, wristFrame: TransformFrame): void {
@@ -950,10 +1313,12 @@ class DynamicBentArm {
 
   private updateBentSleeve(arm: ArmChainPose, wristFrame: TransformFrame): void {
     this.tmpCuffStart.copy(arm.wrist).addScaledVector(arm.forearmDir, 0.030);
-    this.tmpElbowPre.copy(arm.elbow).addScaledVector(arm.forearmDir, -0.046);
-    this.tmpElbowPost.copy(arm.elbow).addScaledVector(arm.upperArmDir, 0.050);
+    this.tmpElbowPre.copy(arm.elbow).addScaledVector(arm.forearmDir, -0.048);
+    this.tmpElbowPost.copy(arm.elbow).addScaledVector(arm.upperArmDir, 0.055);
+    this.tmpUpperEnd.copy(this.tmpElbowPost).addScaledVector(arm.upperArmDir, 0.27);
 
     const bendIntensity = THREE.MathUtils.clamp((Math.PI - arm.elbowAngleRad) / 1.4, 0, 1);
+    const seamSpineIdx = SLEEVE_OPAQUE_RINGS - 1;
 
     let ringIdx = 0;
 
@@ -977,39 +1342,27 @@ class DynamicBentArm {
       );
       const elbowEnv = Math.sin(u * Math.PI);
       this.spineRy[ringIdx] = THREE.MathUtils.lerp(0.0300, 0.0338, u) + 0.0016 * elbowEnv;
-      this.spineRz[ringIdx] = THREE.MathUtils.lerp(0.0338, 0.0356, u) + 0.0012 * elbowEnv;
+      this.spineRz[ringIdx] = THREE.MathUtils.lerp(0.0338, 0.0354, u) + 0.0012 * elbowEnv;
       this.spineBendFactor[ringIdx] = elbowEnv * bendIntensity;
       this.spineBendSigned[ringIdx] = (u - 0.5) * 2;
       ringIdx++;
     }
 
-    for (let i = 1; i <= SLEEVE_UPPER_SEGS; i++) {
-      const t = i / SLEEVE_UPPER_SEGS;
-      this.spinePts[ringIdx].lerpVectors(this.tmpElbowPost, arm.shoulder, t);
-      this.spineRy[ringIdx] = THREE.MathUtils.lerp(0.0338, 0.0390, Math.pow(t, 0.85));
-      this.spineRz[ringIdx] = THREE.MathUtils.lerp(0.0356, 0.0405, Math.pow(t, 0.85));
+    for (let i = 1; i <= SLEEVE_UPPER_FADE_SEGS; i++) {
+      const t = i / SLEEVE_UPPER_FADE_SEGS;
+      this.spinePts[ringIdx].lerpVectors(this.tmpElbowPost, this.tmpUpperEnd, t);
+      const bicepArch = Math.sin(t * Math.PI) * 0.0020;
+      this.spineRy[ringIdx] = THREE.MathUtils.lerp(0.0338, 0.0290, Math.pow(t, 1.25)) + bicepArch;
+      this.spineRz[ringIdx] = THREE.MathUtils.lerp(0.0354, 0.0304, Math.pow(t, 1.25)) + bicepArch;
       this.spineBendFactor[ringIdx] = 0;
       this.spineBendSigned[ringIdx] = 0;
       ringIdx++;
     }
 
-    const capLen = 0.030;
-    const baseRy = this.spineRy[ringIdx - 1];
-    const baseRz = this.spineRz[ringIdx - 1];
-    for (let k = 1; k <= SLEEVE_CAP_SEGS; k++) {
-      const phi = (k / (SLEEVE_CAP_SEGS + 0.35)) * (Math.PI * 0.5);
-      this.spinePts[ringIdx].copy(arm.shoulder).addScaledVector(arm.upperArmDir, Math.sin(phi) * capLen);
-      this.spineRy[ringIdx] = baseRy * Math.cos(phi);
-      this.spineRz[ringIdx] = baseRz * Math.cos(phi);
-      this.spineBendFactor[ringIdx] = 0;
-      this.spineBendSigned[ringIdx] = 0;
-      ringIdx++;
-    }
-
-    for (let i = 0; i < SLEEVE_TOTAL_RINGS; i++) {
+    for (let i = 0; i < SLEEVE_TOTAL_SPINE_RINGS; i++) {
       const tang = this.spineTangents[i];
       if (i === 0) tang.subVectors(this.spinePts[1], this.spinePts[0]);
-      else if (i === SLEEVE_TOTAL_RINGS - 1) tang.subVectors(this.spinePts[i], this.spinePts[i - 1]);
+      else if (i === SLEEVE_TOTAL_SPINE_RINGS - 1) tang.subVectors(this.spinePts[i], this.spinePts[i - 1]);
       else tang.subVectors(this.spinePts[i + 1], this.spinePts[i - 1]);
       if (tang.lengthSq() < 1e-10) tang.copy(arm.forearmDir);
       else tang.normalize();
@@ -1022,9 +1375,10 @@ class DynamicBentArm {
     this.tmpBinorm.crossVectors(this.spineTangents[0], this.tmpNorm).normalize();
 
     const cols = SLEEVE_RADIAL + 1;
-    const pos = this.sleevePositions;
+    const fPos = this.forearmPositions;
+    const uPos = this.fadePositions;
 
-    for (let i = 0; i < SLEEVE_TOTAL_RINGS; i++) {
+    for (let i = 0; i < SLEEVE_TOTAL_SPINE_RINGS; i++) {
       if (i > 0) {
         this.tmpAxis.crossVectors(this.spineTangents[i - 1], this.spineTangents[i]);
         const sinA = this.tmpAxis.length();
@@ -1042,6 +1396,10 @@ class DynamicBentArm {
       const rz = this.spineRz[i];
       const bendEnv = this.spineBendFactor[i];
       const bendS = this.spineBendSigned[i];
+
+      const inOpaque = i <= seamSpineIdx;
+      const inFade = i >= seamSpineIdx;
+      const fadeRing = i - seamSpineIdx;
 
       for (let j = 0; j <= SLEEVE_RADIAL; j++) {
         const ct = this.sleeveCos[j];
@@ -1073,21 +1431,47 @@ class DynamicBentArm {
           this.tmpBinorm.z * (ct * rxEff) + this.tmpNorm.z * (st * ryEff),
         );
 
-        const idx = (i * cols + j) * 3;
-        pos[idx] = c.x + this.tmpRadial.x;
-        pos[idx + 1] = c.y + this.tmpRadial.y;
-        pos[idx + 2] = c.z + this.tmpRadial.z;
+        const vx = c.x + this.tmpRadial.x;
+        const vy = c.y + this.tmpRadial.y;
+        const vz = c.z + this.tmpRadial.z;
+
+        if (inOpaque) {
+          const idx = (i * cols + j) * 3;
+          fPos[idx] = vx;
+          fPos[idx + 1] = vy;
+          fPos[idx + 2] = vz;
+        }
+        if (inFade) {
+          const idx = (fadeRing * cols + j) * 3;
+          uPos[idx] = vx;
+          uPos[idx + 1] = vy;
+          uPos[idx + 2] = vz;
+        }
       }
     }
 
-    const endPole = SLEEVE_TOTAL_RINGS * cols;
-    const lastPt = this.spinePts[SLEEVE_TOTAL_RINGS - 1];
-    pos[endPole * 3] = lastPt.x + arm.upperArmDir.x * 0.006;
-    pos[endPole * 3 + 1] = lastPt.y + arm.upperArmDir.y * 0.006;
-    pos[endPole * 3 + 2] = lastPt.z + arm.upperArmDir.z * 0.006;
+    this.forearmPosAttr.needsUpdate = true;
+    this.fadePosAttr.needsUpdate = true;
+    this.forearmElbowGeometry.computeVertexNormals();
+    this.upperArmFadeGeometry.computeVertexNormals();
 
-    this.sleevePosAttr.needsUpdate = true;
-    this.sleeveGeometry.computeVertexNormals();
+    const fNorm = this.forearmElbowGeometry.getAttribute('normal');
+    const uNorm = this.upperArmFadeGeometry.getAttribute('normal');
+    if (fNorm && uNorm) {
+      const lastOpaqueOffset = seamSpineIdx * cols;
+      for (let j = 0; j <= SLEEVE_RADIAL; j++) {
+        const fi = lastOpaqueOffset + j;
+        const nx = fNorm.getX(fi) + uNorm.getX(j);
+        const ny = fNorm.getY(fi) + uNorm.getY(j);
+        const nz = fNorm.getZ(fi) + uNorm.getZ(j);
+        const len = Math.hypot(nx, ny, nz) || 1;
+        const inv = 1 / len;
+        fNorm.setXYZ(fi, nx * inv, ny * inv, nz * inv);
+        uNorm.setXYZ(j, nx * inv, ny * inv, nz * inv);
+      }
+      fNorm.needsUpdate = true;
+      uNorm.needsUpdate = true;
+    }
   }
 }
 
@@ -1239,6 +1623,9 @@ export class BridgeHandView {
 
   private readonly restWoodTexture: THREE.Texture | null;
   private readonly woolTextures: WoolClothTextures;
+  private readonly sleeveFadeAlphaMap: THREE.Texture | null;
+  private readonly nailTextures: NailTextures;
+  private readonly cuffTextures: WoolClothTextures;
   private readonly smokeTexture: THREE.Texture;
   private readonly smokePool: SmokePuff[] = [];
   private readonly tapMotion = new FingerTapMotion();
@@ -1270,7 +1657,18 @@ export class BridgeHandView {
     this.tier = tier;
     this.restWoodTexture = createRestWoodTexture();
     this.woolTextures = createWoolClothTextures();
-    this.materials = createHandMaterials(tier, this.skinTextures, this.restWoodTexture, this.woolTextures);
+    this.sleeveFadeAlphaMap = createSleeveFadeAlphaMap();
+    this.nailTextures = createFingernailTextures();
+    this.cuffTextures = createCottonCuffTextures();
+    this.materials = createHandMaterials(
+      tier,
+      this.skinTextures,
+      this.restWoodTexture,
+      this.woolTextures,
+      this.sleeveFadeAlphaMap,
+      this.nailTextures,
+      this.cuffTextures,
+    );
     this.smokeTexture = createSmokeTexture();
 
     this.handRoot.visible = false;
@@ -1297,10 +1695,26 @@ export class BridgeHandView {
 
     this.bentArm = new DynamicBentArm();
     this.trackGeo(this.bentArm.wristGeometry);
-    this.trackGeo(this.bentArm.sleeveGeometry);
+    this.trackGeo(this.bentArm.forearmElbowGeometry);
+    this.trackGeo(this.bentArm.upperArmFadeGeometry);
     const wristStubMesh = this.makeMesh(this.bentArm.wristGeometry, 'wristSkin');
-    const sleeveMesh = this.makeMesh(this.bentArm.sleeveGeometry, 'sleeve');
-    this.handVisualGroup.add(wristStubMesh, sleeveMesh);
+    const forearmElbowSleeveMesh = this.makeMesh(this.bentArm.forearmElbowGeometry, 'sleeve');
+    const forearmElbowInnerMesh = this.makeMesh(this.bentArm.forearmElbowGeometry, 'sleeveInnerBack', undefined, false);
+    const upperArmFadeBackMesh = this.makeMesh(this.bentArm.upperArmFadeGeometry, 'sleeveFadeBack', undefined, false);
+    upperArmFadeBackMesh.castShadow = false;
+    upperArmFadeBackMesh.receiveShadow = false;
+    upperArmFadeBackMesh.renderOrder = 2;
+    const upperArmFadeSleeveMesh = this.makeMesh(this.bentArm.upperArmFadeGeometry, 'sleeveFade', undefined, false);
+    upperArmFadeSleeveMesh.castShadow = false;
+    upperArmFadeSleeveMesh.receiveShadow = true;
+    upperArmFadeSleeveMesh.renderOrder = 3;
+    this.handVisualGroup.add(
+      wristStubMesh,
+      forearmElbowSleeveMesh,
+      forearmElbowInnerMesh,
+      upperArmFadeBackMesh,
+      upperArmFadeSleeveMesh,
+    );
 
     this.buildWristCuffAndAccessories();
     this.buildRingAccessories();
@@ -1347,7 +1761,15 @@ export class BridgeHandView {
     if (tier === this.tier) return;
     const prev = this.materials;
     this.tier = tier;
-    this.materials = createHandMaterials(tier, this.skinTextures, this.restWoodTexture, this.woolTextures);
+    this.materials = createHandMaterials(
+      tier,
+      this.skinTextures,
+      this.restWoodTexture,
+      this.woolTextures,
+      this.sleeveFadeAlphaMap,
+      this.nailTextures,
+      this.cuffTextures,
+    );
     this.applyAccessoryVisuals();
     disposeHandMaterials(prev);
   }
@@ -1399,9 +1821,10 @@ export class BridgeHandView {
       ? Math.round(placement.sideRailDist * 10000)
       : 999999;
     const reachKey = Math.round((Number.isFinite(placement.reachDist) ? placement.reachDist : 0.28) * 1000);
+    const armFloorKey = Math.round((Number.isFinite(placement.armFloorY ?? 0) ? (placement.armFloorY ?? 0) : 0) * 10000);
     const poseKey =
       `${placement.posture}|${Math.round(h * 10000)}|${Math.round(sr * 10000)}|`
-      + `${placement.railSide}|${sideDistKey}|${reachKey}|${Math.round(t * 1000)}|`
+      + `${placement.railSide}|${sideDistKey}|${reachKey}|${armFloorKey}|${Math.round(t * 1000)}|`
       + `${this.gesture}|${this.accessory}`;
 
     if (poseKey !== this.lastPoseKey) {
@@ -1523,6 +1946,12 @@ export class BridgeHandView {
     this.restWoodTexture?.dispose();
     this.woolTextures.bumpMap?.dispose();
     this.woolTextures.roughnessMap?.dispose();
+    this.sleeveFadeAlphaMap?.dispose();
+    this.nailTextures.map?.dispose();
+    this.nailTextures.bumpMap?.dispose();
+    this.nailTextures.roughnessMap?.dispose();
+    this.cuffTextures.bumpMap?.dispose();
+    this.cuffTextures.roughnessMap?.dispose();
   }
 
   private applySkinTexturesToHandMaterial(): void {
@@ -1535,12 +1964,13 @@ export class BridgeHandView {
     } else if (mat instanceof THREE.MeshStandardMaterial) {
       mat.color.setHex(hasMap ? 0xffffff : 0xd5a082);
       mat.map = this.skinTextures.map;
-      mat.bumpMap = this.skinTextures.bumpMap;
-      mat.bumpScale = this.tier === 'physical' ? 0.00125 : 0.00115;
+      mat.normalMap = this.skinTextures.normalMap;
+      mat.normalScale.set(0.48, 0.48);
+      mat.bumpMap = null;
       mat.roughnessMap = this.skinTextures.roughnessMap;
       mat.roughness = this.skinTextures.roughnessMap
-        ? (this.tier === 'physical' ? 0.98 : 1.0)
-        : (this.tier === 'physical' ? 0.66 : 0.68);
+        ? (this.tier === 'physical' ? 0.92 : 0.96)
+        : (this.tier === 'physical' ? 0.64 : 0.66);
       mat.needsUpdate = true;
     }
   }
@@ -1580,6 +2010,7 @@ export class BridgeHandView {
     tension: number,
     tap: FingerTapSample,
   ): void {
+    const armFloorY = placement.armFloorY ?? 0;
     const solved: SolvedHandPose = solveHandSkeleton(
       this.restRig,
       {
@@ -1590,6 +2021,7 @@ export class BridgeHandView {
         sideRailDist: placement.sideRailDist,
         tension,
         reachDist: placement.reachDist,
+        armFloorY,
         gesture: this.gesture,
         accessory: this.accessory,
       },

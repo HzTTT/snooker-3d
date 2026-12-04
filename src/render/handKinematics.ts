@@ -562,8 +562,8 @@ const GESTURE_PROFILES: Readonly<Record<HandGestureId, GestureProfile>> = {
       wristLiftY: 0,
       wristPitchDelta: 0,
       tripodSplay: { middle: 0.04, ring: 0.04, pinky: 0.04 },
-      thumbTargetYOffset: 0.0012,
-      thumbTargetZOffset: 0.0012,
+      thumbTargetYOffset: 0.0002,
+      thumbTargetZOffset: 0.0016,
     },
   },
   'rhythm-tap': {
@@ -598,8 +598,8 @@ const GESTURE_PROFILES: Readonly<Record<HandGestureId, GestureProfile>> = {
       wristLiftY: 0.008,
       wristPitchDelta: -0.055,
       tripodSplay: { middle: 0.045, ring: 0.085, pinky: 0.115 },
-      thumbTargetYOffset: 0.002,
-      thumbTargetZOffset: -0.0008,
+      thumbTargetYOffset: -0.0032,
+      thumbTargetZOffset: 0.0028,
     },
   },
 };
@@ -1004,6 +1004,7 @@ export interface ArmIKInput {
   readonly sideRailDist: number;
   readonly archHeight: number;
   readonly reachDist?: number;
+  readonly armFloorY?: number;
 }
 
 export interface ArmChainPose {
@@ -1027,13 +1028,20 @@ export function solveBentArmIK(input: ArmIKInput): ArmChainPose {
   const isLeftRail = input.posture === 'rail-side' && input.railSide === -1;
   const isElevated = input.posture === 'elevated';
   const isOnRail = input.posture === 'rail-over' || input.posture === 'rail-frozen';
+  const armFloorY = Math.max(0, Number.isFinite(input.armFloorY ?? 0) ? (input.armFloorY ?? 0) : 0);
+  const floorMinElbowY = armFloorY > 0.01 ? Math.max(0.058, armFloorY + 0.056) : 0.058;
 
-  const shoulderX = wrist.x - THREE.MathUtils.lerp(0.465, 0.495, reachT) + (isElevated ? 0.014 : 0);
-  const shoulderY = Math.max(
+  const baseShoulderY = Math.max(
     wrist.y + 0.142,
     0.184 + archT * 0.036 + (isOnRail ? 0.010 : 0) + (isLeftRail ? 0.024 : 0),
   );
-  const shoulderZ = Math.min(wrist.z - 0.11, -THREE.MathUtils.lerp(0.205, 0.192, reachT));
+  const shoulderY = armFloorY > 0.01
+    ? Math.max(floorMinElbowY + 0.085, baseShoulderY)
+    : baseShoulderY;
+  const shoulderLiftExtra = Math.max(0, shoulderY - baseShoulderY);
+  const shoulderX =
+    wrist.x - THREE.MathUtils.lerp(0.455, 0.485, reachT) + (isElevated ? 0.014 : 0) + shoulderLiftExtra * 0.35;
+  const shoulderZ = Math.min(wrist.z - 0.14, -THREE.MathUtils.lerp(0.255, 0.240, reachT));
 
   const shoulder = new THREE.Vector3(shoulderX, shoulderY, shoulderZ);
 
@@ -1075,7 +1083,7 @@ export function solveBentArmIK(input: ArmIKInput): ArmChainPose {
     .addScaledVector(toShoulder, l1 * cosAlpha)
     .addScaledVector(basePole, l1 * sinAlpha);
 
-  let minElbowY = 0.056;
+  let minElbowY = floorMinElbowY;
   if (isLeftRail && Number.isFinite(input.sideRailDist)) {
     const railWallZ = -Math.max(0.022, input.sideRailDist);
     if (elbow.z < railWallZ + 0.045) {
@@ -1092,7 +1100,7 @@ export function solveBentArmIK(input: ArmIKInput): ArmChainPose {
       if (sidePerp.z > 0) sidePerp.negate();
       const baseY = wrist.y + toShoulder.y * (l1 * cosAlpha);
       const radius = Math.max(1e-5, l1 * sinAlpha);
-      const reqUp = THREE.MathUtils.clamp((minElbowY - baseY) / (radius * Math.max(0.15, upPerp.y)), -0.95, 0.96);
+      const reqUp = THREE.MathUtils.clamp((minElbowY - baseY) / (radius * Math.max(0.15, upPerp.y)), -0.95, 0.985);
       const remSide = Math.sqrt(Math.max(0, 1 - reqUp * reqUp));
       elbowOutward
         .copy(sidePerp)
@@ -1133,6 +1141,7 @@ export interface HandSolveInput {
   readonly sideRailDist: number;
   readonly tension: number;
   readonly reachDist?: number;
+  readonly armFloorY?: number;
   readonly gesture?: HandGestureId;
   readonly accessory?: BridgeAccessoryId;
 }
@@ -1168,7 +1177,7 @@ const FINGER_CHAINS: Readonly<Record<NonThumbFingerId, FingerJointChain>> = {
     distal: 'index-finger-phalanx-distal',
     tip: 'index-finger-tip',
     tipPadLocal: [0, -0.0062, -0.0175],
-    nailLocal: [-0.0001, 0.00495, -0.0146],
+    nailLocal: [-0.0001, 0.00440, -0.0146],
   },
   middle: {
     metacarpal: 'middle-finger-metacarpal',
@@ -1177,7 +1186,7 @@ const FINGER_CHAINS: Readonly<Record<NonThumbFingerId, FingerJointChain>> = {
     distal: 'middle-finger-phalanx-distal',
     tip: 'middle-finger-tip',
     tipPadLocal: [0, -0.0066, -0.0185],
-    nailLocal: [0.0003, 0.00525, -0.0156],
+    nailLocal: [0.0003, 0.00456, -0.0156],
   },
   ring: {
     metacarpal: 'ring-finger-metacarpal',
@@ -1186,7 +1195,7 @@ const FINGER_CHAINS: Readonly<Record<NonThumbFingerId, FingerJointChain>> = {
     distal: 'ring-finger-phalanx-distal',
     tip: 'ring-finger-tip',
     tipPadLocal: [0, -0.0064, -0.0175],
-    nailLocal: [0.0001, 0.00560, -0.0150],
+    nailLocal: [0.0001, 0.00498, -0.0150],
   },
   pinky: {
     metacarpal: 'pinky-finger-metacarpal',
@@ -1195,11 +1204,11 @@ const FINGER_CHAINS: Readonly<Record<NonThumbFingerId, FingerJointChain>> = {
     distal: 'pinky-finger-phalanx-distal',
     tip: 'pinky-finger-tip',
     tipPadLocal: [0, -0.0055, -0.0155],
-    nailLocal: [-0.0001, 0.00500, -0.0132],
+    nailLocal: [-0.0001, 0.00440, -0.0132],
   },
 };
 
-const THUMB_NAIL_LOCAL: readonly [number, number, number] = [0.0002, 0.00440, -0.0168];
+const THUMB_NAIL_LOCAL: readonly [number, number, number] = [0.0002, 0.00418, -0.0168];
 
 const _tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _tmpQ = new THREE.Quaternion();
@@ -1354,7 +1363,8 @@ export function solveHandSkeleton(
   }
 
   if (applyGesturePose && gesturePose.wristLiftY > 0) {
-    wristY = Math.min(MAX_ARCH_HEIGHT + 0.012, wristY + gesturePose.wristLiftY);
+    const lowArchLiftScale = 0.5 + 0.5 * smoothstep(0.014, 0.022, h);
+    wristY = Math.min(MAX_ARCH_HEIGHT + 0.012, wristY + gesturePose.wristLiftY * lowArchLiftScale);
   }
   if (applyGesturePose && gesturePose.wristPitchDelta !== 0) {
     wristOrient = {
@@ -1561,13 +1571,13 @@ export function solveHandSkeleton(
         postureKey === 'elevated'
           ? 0.0078
           : postureKey === 'rail-side-left'
-            ? 0.0108
+            ? 0.0124
             : postureKey === 'rail-frozen'
               ? 0.0072 + lowArchClearExtra
               : 0.0068 + lowArchClearExtra
       )
       + (applyGesturePose ? gesturePose.thumbTargetYOffset : 0),
-    0.0055,
+    0.0040,
     h - 0.0045,
   );
   let targetThumbZ = sr + 0.0156 + (applyGesturePose ? gesturePose.thumbTargetZOffset : 0);
@@ -1635,6 +1645,25 @@ export function solveHandSkeleton(
 
   evalThumbAt(thumbFlexAdj, thumbSplayAdj);
 
+  // Guard against proximal thumb tissue rising into the cue shaft (e.g. high-wrist master-arch at low arch)
+  const shaftCenterY = h + sr;
+  const minThumbProxClear = sr + 0.0136;
+  for (let guard = 0; guard < 8; guard++) {
+    const a = positions['thumb-phalanx-proximal'];
+    const b = positions['thumb-phalanx-distal'];
+    const ay = a.y - shaftCenterY;
+    const az = a.z;
+    const dy = b.y - a.y;
+    const dz = b.z - a.z;
+    const lenSq = dy * dy + dz * dz;
+    const t = lenSq > 1e-10 ? THREE.MathUtils.clamp(-(ay * dy + az * dz) / lenSq, 0, 1) : 0;
+    const distToShaft = Math.hypot(ay + dy * t, az + dz * t);
+    if (distToShaft >= minThumbProxClear) break;
+    if (positions['thumb-tip'].y < 0.0075 || positions['thumb-phalanx-distal'].y < 0.0075) break;
+    thumbSplayAdj -= 0.035;
+    evalThumbAt(thumbFlexAdj, thumbSplayAdj);
+  }
+
   const wristMountPos = new THREE.Vector3(-0.0011, -0.0008, 0.011)
     .applyQuaternion(wristQuat)
     .add(wristPos);
@@ -1646,6 +1675,7 @@ export function solveHandSkeleton(
     sideRailDist: input.sideRailDist,
     archHeight: h,
     reachDist: input.reachDist,
+    armFloorY: input.armFloorY,
   });
 
   const wristFwd = arm.forearmDir.clone().negate().normalize();
