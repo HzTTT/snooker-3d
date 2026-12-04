@@ -1,0 +1,99 @@
+.chalk-btn {
+  position: relative;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.chalk-btn.chalk-low {
+  border-color: rgba(236, 179, 88, 0.72);
+  color: var(--brass-bright, #ecd28e);
+  background: rgba(201, 166, 91, 0.12);
+}
+
+.chalk-btn.chalk-low::before {
+  content: '';
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--brass-bright, #ecd28e);
+  box-shadow: 0 0 6px rgba(236, 179, 88, 0.85);
+  pointer-events: none;
+}
+
+.chalk-btn.chalk-active {
+  background: rgba(201, 166, 91, 0.24);
+  border-color: var(--border-strong, rgba(236, 210, 142, 0.76));
+  color: var(--brass-bright, #ecd28e);
+  box-shadow: 0 0 12px rgba(201, 166, 91, 0.28);
+}
+
+.chalk-btn.chalk-sweet {
+  border-color: var(--brass-bright, #ecd28e);
+  background: rgba(236, 210, 142, 0.28);
+  color: #fff6dc;
+  animation: chalkSweetPulse 460ms ease-in-out infinite;
+}
+
+.chalk-btn.chalk-boosted {
+  border-color: #f6dc90;
+  background: rgba(236, 210, 142, 0.34);
+  color: #fff9e6;
+  box-shadow: 0 0 14px rgba(236, 210, 142, 0.45);
+  animation: chalkBoostPulse 340ms ease-out 1;
+}
+
+.hud-stage[data-declutter="focus"] .action-dock > .chalk-btn.chalk-active {
+  opacity: 1;
+}
+
+@keyframes chalkSweetPulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 0 rgba(236, 210, 142, 0.65),
+      0 0 10px rgba(236, 210, 142, 0.35);
+  }
+  50% {
+    box-shadow:
+      0 0 0 5px rgba(236, 210, 142, 0.1),
+      0 0 16px rgba(236, 210, 142, 0.55);
+  }
+}
+
+@keyframes chalkBoostPulse {
+  0% {
+    box-shadow:
+      0 0 0 0 rgba(246, 220, 144, 0.85),
+      0 0 18px rgba(236, 210, 142, 0.72);
+  }
+  100% {
+    box-shadow:
+      0 0 0 7px rgba(246, 220, 144, 0),
+      0 0 14px rgba(236, 210, 142, 0.45);
+  }
+}
+
+.spin-safe {
+  transition: inset 140ms ease, border-color 160ms ease;
+}
+
+.spin-safe.chalk-low {
+  border-style: dashed;
+  border-color: rgba(232, 168, 64, 0.84);
+}
+
+.spin-safe.chalk-critical {
+  border-style: dashed;
+  border-color: var(--crimson, #d94c4c);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chalk-btn.chalk-sweet,
+  .chalk-btn.chalk-boosted {
+    animation: none;
+  }
+}

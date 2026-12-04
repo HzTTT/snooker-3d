@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 
+import { CHALK_INITIAL, applyChalk, chalkMiscueOffset, chalkWarnOffset } from '../../shared/chalk.ts';
 import { BLACK, CUE, PHYS, RED_FIRST, YELLOW, isColour } from '../../shared/constants.ts';
 import { MAX_ELEVATION, minElevation } from '../../shared/cue.ts';
 import { MAX_SHOT_SECONDS, MIN_CUE_SPEED, startShot } from '../../shared/match.ts';
@@ -31,9 +32,11 @@ import type { Call, ChaseOutcomeKind, FoulReason, GameState } from '../../shared
 import { VARIANTS, getVariant } from '../../shared/variants.ts';
 import type { GameVariant, InHandZone, VariantSpec } from '../../shared/variants.ts';
 import { SoundEngine } from '../audio/sound.ts';
+import type { CuePose } from '../render/cueMesh.ts';
 import { Engine, QUALITY, detectRecommendedQuality } from '../render/engine.ts';
 import type { QualityName } from '../render/engine.ts';
 import { Stage } from '../render/stage.ts';
+import { ChalkHud } from '../ui/chalkHud.ts';
 import { Hud } from '../ui/hud.ts';
 import { readViewportProfile } from '../ui/viewport.ts';
 import type { ViewportProfile } from '../ui/viewport.ts';
@@ -51,6 +54,8 @@ import {
 } from './bridge.ts';
 import type { BridgeAccessoryId, BridgePlacement, BridgePosture, RestPreference } from './bridge.ts';
 import { CameraRig } from './camera.ts';
+import { ChalkMotion } from './chalkMotion.ts';
+import type { ChalkFrame } from './chalkMotion.ts';
 import {
   LocalSession, OnlineSession, clearSavedOnlineSeat, loadSavedOnlineSeat,
 } from './session.ts';
@@ -117,6 +122,7 @@ function loadSettings(): Settings {
       handGesture: isHandGestureId(parsed.handGesture) ? parsed.handGesture : DEFAULT_SETTINGS.handGesture,
       volume: typeof parsed.volume === 'number' ? THREE.MathUtils.clamp(parsed.volume, 0, 1) : DEFAULT_SETTINGS.volume,
       ambience: typeof parsed.ambience === 'boolean' ? parsed.ambience : DEFAULT_SETTINGS.ambience,
+      autoChalk: typeof parsed.autoChalk === 'boolean' ? parsed.autoChalk : DEFAULT_SETTINGS.autoChalk,
       sensitivity: typeof parsed.sensitivity === 'number' ? THREE.MathUtils.clamp(parsed.sensitivity, 0.4, 2) : DEFAULT_SETTINGS.sensitivity,
     };
   } catch {
@@ -142,11 +148,13 @@ export class SnookerApp {
   private readonly canvas: HTMLCanvasElement;
   private readonly uiRoot: HTMLElement;
   private readonly hud: Hud;
+  private readonly chalkHud: ChalkHud;
   private readonly account: AccountManager;
   private readonly raycaster = new THREE.Raycaster();
   private readonly bedPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -VARIANTS.snooker.table.ballR);
   private readonly tmpVec = new THREE.Vector3();
   private readonly camRight = new THREE.Vector3();
+  private readonly camUp = new THREE.Vector3();
 
   private settings: Settings;
   private variant: GameVariant = 'snooker';
@@ -188,6 +196,11 @@ export class SnookerApp {
   private lastShot: ShotRecord | null = null;
 
   private readonly feather = new FeatherMotion();
+  private readonly chalkMotion = new ChalkMotion();
+  private chalkDustAccum = 0;
+  private optimisticChalk: number | null = null;
+  private lowChalkHintShown = false;
+  private lastChalkHudSyncKey = '';
   private simAccum = 0;
   private strokeEventCursor = 0;
   private strokeMotion: StrokeMotion | null = null;
@@ -360,6 +373,15 @@ export class SnookerApp {
       initialJoinCode,
     );
 
+    this.chalkHud = new ChalkHud(uiRoot, {
+      onChalkPress: () => this.triggerChalk(),
+      onChalkScrub: (imp) => this.scrubChalk(imp),
+      onToggleAutoChalk: () => {
+        this.sound.playUiTick();
+        this.updateSettings({ autoChalk: !this.settings.autoChalk });
+      },
+    });
+
     this.setupShowcaseRack();
     this.bindInputs();
     this.syncHud();
@@ -412,6 +434,11 @@ export class SnookerApp {
       sightFocus: this.cameraRig.sightFocus,
       cameraFov: this.cameraRig.getFov(),
       featherActive: this.feather.active,
+      chalk: this.myChalkLevel(),
+      chalkActive: this.chalkMotion.active,
+      chalkStage: this.chalkMotion.stage,
+      chalkSafeOffset: Number(chalkMiscueOffset(this.myChalkLevel(), this.currentSpec().table.ballM).toFixed(4)),
+      autoChalk: this.settings.autoChalk,
       viewport: this.viewport.tier,
       touchCapable: this.viewport.touchCapable,
       fineAim: this.fineAim,
@@ -428,6 +455,79 @@ export class SnookerApp {
     const speed = speedOverride ?? Math.max(MIN_CUE_SPEED + 0.1, this.aim.power);
     this.executeShot(speed);
     return true;
+  }
+
+  triggerChalk(): boolean {
+    if (this.paused || this.screen !== 'table' || this.hud.isHubOpen() || !this.game || this.game.phase === 'over') {
+      return false;
+    }
+    if (this.chalkMotion.active && this.chalkMotion.stage !== 'cancel') {
+      const hit = this.chalkMotion.triggerRhythm();
+      if (hit) {
+        this.sound.playUiTick();
+        this.syncHud();
+      }
+      return hit;
+    }
+    if (!this.canChalkInCurrentPhase()) return false;
+    this.feather.stop();
+    this.sound.unlock();
+    if (!this.chalkMotion.start()) return false;
+    this.chalkDustAccum = 0;
+    this.syncHud();
+    return true;
+  }
+
+  private myChalkLevel(): number {
+    if (this.optimisticChalk !== null) return this.optimisticChalk;
+    if (!this.game) return CHALK_INITIAL;
+    const raw = this.game.chalk[this.seat];
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : CHALK_INITIAL;
+  }
+
+  private canChalkInCurrentPhase(): boolean {
+    if (!this.game || this.game.phase === 'over') return false;
+    return (
+      (this.phase.kind === 'aim' &&
+        !this.phase.drawing &&
+        (this.phase.stance === 'down' || this.phase.stance === 'walk')) ||
+      (this.phase.kind === 'wait' && this.phase.stance === 'walk')
+    );
+  }
+
+  private commitChalk(delta: number): void {
+    if (!this.session || !(delta > 0)) return;
+    this.optimisticChalk = applyChalk(this.myChalkLevel(), delta);
+    this.session.chalk(delta);
+  }
+
+  private scrubChalk(impulse: number): void {
+    if (this.paused || this.screen !== 'table' || this.hud.isHubOpen() || !this.game || this.game.phase === 'over') {
+      return;
+    }
+    if (!this.chalkMotion.active || this.chalkMotion.stage === 'cancel') {
+      if (!this.triggerChalk()) return;
+    }
+    const wasHit = this.chalkMotion.rhythmHit;
+    const scrubbed = this.chalkMotion.scrub(impulse);
+    if (scrubbed && !wasHit && this.chalkMotion.rhythmHit) {
+      this.sound.playUiTick();
+    }
+  }
+
+  private cancelChalk(): void {
+    if (!this.chalkMotion.cancelable) return;
+    const delta = this.chalkMotion.cancel();
+    if (delta > 0) {
+      this.commitChalk(delta);
+    }
+    this.syncHud();
+  }
+
+  private maybeAutoChalk(threshold: number): void {
+    if (this.settings.autoChalk && this.game && this.game.phase !== 'over' && this.myChalkLevel() < threshold) {
+      this.commitChalk(1);
+    }
   }
 
   private currentSpec(): VariantSpec {
@@ -468,6 +568,8 @@ export class SnookerApp {
     this.world.setLayout(rack.xz, rack.on);
     this.stage.balls.sync(this.world, 1 / 60);
     this.feather.stop();
+    this.chalkMotion.stopImmediate();
+    this.chalkDustAccum = 0;
     this.strokeMotion = null;
     this.strokeBridgePlacement = null;
     this.strokeImpacted = false;
@@ -477,6 +579,7 @@ export class SnookerApp {
     this.stage.cue.hide();
     this.stage.rivalCue.hide();
     this.stage.setCueStyle(this.settings.cueStyle);
+    this.stage.cue.setChalkLevel(CHALK_INITIAL);
     this.stage.setHandGesture(this.settings.handGesture);
     this.stage.bridgeHand.setAccessory(this.settings.bridgeAccessory);
     this.stage.bridgeHand.hide();
@@ -509,6 +612,11 @@ export class SnookerApp {
   private resetTransientState(): void {
     this.phase = { kind: 'wait', stance: 'walk', aiThinking: false };
     this.feather.stop();
+    this.chalkMotion.stopImmediate();
+    this.chalkDustAccum = 0;
+    this.optimisticChalk = null;
+    this.lowChalkHintShown = false;
+    this.lastChalkHudSyncKey = '';
     this.strokePreState = null;
     this.strokeElapsed = 0;
     this.strokeMotion = null;
@@ -750,6 +858,15 @@ export class SnookerApp {
         if (this.phase.kind === 'stroke' && !this.phase.replay && seat >= 0 && seat < this.phase.result.state.chalk.length) {
           this.phase.result.state.chalk[seat] = chalk;
         }
+        if (seat === this.seat) {
+          this.optimisticChalk = null;
+          if (this.phase.kind !== 'stroke' || (this.phase.seat === this.seat && !this.phase.replay)) {
+            this.stage.cue.setChalkLevel(this.myChalkLevel());
+          }
+        } else {
+          this.stage.rivalCue.setChalkLevel(chalk);
+        }
+        this.syncHud();
       },
       onReject: (state: GameState | null) => {
         this.hud.showToast('当前指令被裁判拒绝，已同步最新球台');
@@ -800,8 +917,13 @@ export class SnookerApp {
     }
     const spec = this.currentSpec();
     this.game = state;
+    this.optimisticChalk = null;
     this.placedCue = null;
     this.feather.stop();
+    if (resetCamera) {
+      this.chalkMotion.stopImmediate();
+      this.chalkDustAccum = 0;
+    }
     this.strokeMotion = null;
     this.strokeBridgePlacement = null;
     this.strokeImpacted = false;
@@ -813,6 +935,10 @@ export class SnookerApp {
     this.stage.cue.hide();
     this.stage.rivalCue.hide();
     this.stage.setCueStyle(this.settings.cueStyle);
+    this.stage.cue.setChalkLevel(this.myChalkLevel());
+    if (state.turn !== this.seat && state.turn >= 0 && state.turn < state.chalk.length) {
+      this.stage.rivalCue.setChalkLevel(state.chalk[state.turn] ?? CHALK_INITIAL);
+    }
     this.stage.setHandGesture(this.settings.handGesture);
     this.stage.bridgeHand.setAccessory(this.settings.bridgeAccessory);
     this.stage.bridgeHand.hide();
@@ -823,6 +949,8 @@ export class SnookerApp {
     this.engine.markShadowsDirty();
 
     if (state.phase === 'over') {
+      this.chalkMotion.stopImmediate();
+      this.chalkDustAccum = 0;
       const matchWinner = this.computeMatchWinner(state, spec);
       this.phase = { kind: 'frameOver', winner: state.winner, matchWinner };
       this.cameraRig.mode = 'menu';
@@ -849,6 +977,8 @@ export class SnookerApp {
     }
 
     if (state.canPutBack && this.mode !== 'practice') {
+      this.chalkMotion.stopImmediate();
+      this.chalkDustAccum = 0;
       this.phase = { kind: 'decide', canPutBack: state.canPutBack, missed: state.missed };
       this.cameraRig.mode = 'overhead';
       this.syncHud();
@@ -856,6 +986,8 @@ export class SnookerApp {
     }
 
     if (state.inHand) {
+      this.chalkMotion.stopImmediate();
+      this.chalkDustAccum = 0;
       const [dx, dz] = defaultCuePlacement(state);
       const valid = validCuePlacement(state, dx, dz);
       const zone = this.currentInHandZone();
@@ -893,6 +1025,7 @@ export class SnookerApp {
     this.cameraRig.resetDownView();
     this.cameraRig.standBehind(cx, cz, this.aim.yaw);
     this.cameraRig.mode = 'down';
+    this.maybeAutoChalk(0.72);
     this.syncHud();
   }
 
@@ -952,6 +1085,9 @@ export class SnookerApp {
   }
 
   private setStance(stance: Stance): void {
+    if (stance === 'overhead') {
+      this.cancelChalk();
+    }
     if (this.phase.kind === 'aim') {
       this.feather.stop();
       if (stance !== 'down') this.cameraRig.setSightFocus(false);
@@ -989,6 +1125,7 @@ export class SnookerApp {
 
   private triggerFeather(): void {
     if (this.phase.kind !== 'aim' || this.phase.drawing) return;
+    this.cancelChalk();
     this.feather.start();
   }
 
@@ -1226,6 +1363,7 @@ export class SnookerApp {
   }
 
   private setSpin(oa: number, ob: number): void {
+    this.cancelChalk();
     const mag = Math.hypot(oa, ob);
     if (mag > PHYS.maxOffset) {
       oa = (oa / mag) * PHYS.maxOffset;
@@ -1256,6 +1394,7 @@ export class SnookerApp {
 
   private handlePowerPull(frac: number): void {
     if (this.phase.kind !== 'aim') return;
+    this.cancelChalk();
     this.sound.unlock();
     this.feather.stop();
     const f = THREE.MathUtils.clamp(frac, 0, 1);
@@ -1275,6 +1414,8 @@ export class SnookerApp {
     this.sound.playUiTick();
     if (choice === 'play') {
       if (this.game.inHand) {
+        this.chalkMotion.stopImmediate();
+        this.chalkDustAccum = 0;
         const [dx, dz] = defaultCuePlacement(this.game);
         const valid = validCuePlacement(this.game, dx, dz);
         const zone = this.currentInHandZone();
@@ -1294,6 +1435,7 @@ export class SnookerApp {
 
   private executeShot(speed: number): void {
     if (this.phase.kind !== 'aim' || !this.game || !this.session) return;
+    this.cancelChalk();
     const maxSpeed = this.currentSpec().table.maxCueSpeed;
     const clampedSpeed = THREE.MathUtils.clamp(speed, MIN_CUE_SPEED + 0.04, maxSpeed);
     this.feather.stop();
@@ -1321,6 +1463,7 @@ export class SnookerApp {
     this.spaceCharging = false;
     this.applyGestureActions(this.gestures.reset());
     this.stage.effects.clearHighlights();
+    this.maybeAutoChalk(0.99);
     this.session.shoot(cmd);
   }
 
@@ -1379,7 +1522,10 @@ export class SnookerApp {
     this.strokeElapsed = 0;
     this.simAccum = 0;
     this.feather.stop();
+    this.chalkMotion.stopImmediate();
+    this.chalkDustAccum = 0;
     this.rivalPose = null;
+    this.stage.cue.setChalkLevel(preState.chalk[seat] ?? CHALK_INITIAL);
     this.stage.rivalCue.hide();
     this.stage.effects.setPlacement(false, 0, 0, true);
     this.stage.effects.clearHighlights();
@@ -1678,6 +1824,8 @@ export class SnookerApp {
 
   private syncHud(): void {
     const saved = loadSavedOnlineSeat();
+    const myChalk = this.myChalkLevel();
+    const ballM = this.currentSpec().table.ballM;
     this.hud.render({
       screen: this.screen,
       mode: this.mode,
@@ -1694,7 +1842,7 @@ export class SnookerApp {
       aimEl: this.aim.el,
       aimOa: this.aim.oa,
       aimOb: this.aim.ob,
-      aimMiscue: Math.hypot(this.aim.oa, this.aim.ob) > PHYS.maxOffset * 0.92,
+      aimMiscue: Math.hypot(this.aim.oa, this.aim.ob) > chalkWarnOffset(myChalk, ballM),
       nominated: this.aim.nominated,
       power: this.aim.power,
       drawing: this.phase.kind === 'aim' && this.phase.drawing,
@@ -1716,6 +1864,31 @@ export class SnookerApp {
       recentUsers: this.account.getRecentUsers(),
       accountOnline: this.account.isOnlineMode(),
       lastMatchSummary: this.lastMatchSummary,
+    });
+    this.syncChalkHud();
+  }
+
+  private syncChalkHud(): void {
+    const myChalk = this.myChalkLevel();
+    const ballM = this.currentSpec().table.ballM;
+    const safeOffset = chalkMiscueOffset(myChalk, ballM);
+    const chalkActive = this.chalkMotion.active;
+    const sweetSpot = this.chalkMotion.sweetSpot;
+    const rhythmHit = this.chalkMotion.rhythmHit;
+    this.lastChalkHudSyncKey = `${chalkActive ? 1 : 0}|${sweetSpot ? 1 : 0}|${rhythmHit ? 1 : 0}`;
+    this.chalkHud.sync({
+      screen: this.screen,
+      canChalk: this.canChalkInCurrentPhase(),
+      chalk: myChalk,
+      safeOffset,
+      chalkActive,
+      sweetSpot,
+      rhythmHit,
+      autoChalk: this.settings.autoChalk,
+      paused: this.paused,
+      hubOpen: this.hud.isHubOpen(),
+      touchUi: this.viewport.touchCapable || this.viewport.compactHud,
+      chalkHex: `#${getCueStyle(this.settings.cueStyle).visual.chalkColor.toString(16).padStart(6, '0')}`,
     });
   }
 
@@ -1774,6 +1947,7 @@ export class SnookerApp {
           }
           break;
         case 'aim-drag':
+          if (this.chalkMotion.cancelable) this.cancelChalk();
           if (isTouchEvent) this.hoveredBall = -1;
           if (this.phase.kind === 'aim') {
             const isFine = action.fine || this.fineAim;
@@ -1799,20 +1973,30 @@ export class SnookerApp {
           }
           break;
         case 'overhead-aim':
+          if (this.chalkMotion.cancelable) this.cancelChalk();
           if (this.phase.kind === 'aim') {
             this.aimAtCursor(action.x, action.y);
           }
           break;
         case 'walk-look':
+          if (this.chalkMotion.cancelable) this.cancelChalk();
           this.cameraRig.rotateWalk(
             action.dx * 0.004 * this.settings.sensitivity,
             -action.dy * 0.003 * this.settings.sensitivity,
           );
           break;
         case 'walk-move':
+          if (this.chalkMotion.cancelable) this.cancelChalk();
           this.cameraRig.panWalk(action.forward, action.right);
           break;
         case 'tap':
+          if (this.chalkMotion.rubbing) {
+            if (this.chalkMotion.triggerRhythm()) {
+              this.sound.playUiTick();
+              this.syncHud();
+            }
+            break;
+          }
           if (action.isTouch) this.hoveredBall = -1;
           if (this.phase.kind === 'aim') {
             const hitBall = this.raycastBall(action.x, action.y, action.isTouch);
@@ -1871,6 +2055,10 @@ export class SnookerApp {
           this.cancelStroke();
           return;
         }
+        if (this.chalkMotion.cancelable) {
+          this.cancelChalk();
+          return;
+        }
         if (this.screen === 'table') {
           this.paused = !this.paused;
           this.syncHud();
@@ -1914,6 +2102,10 @@ export class SnookerApp {
         this.triggerFeather();
         return;
       }
+      if (code === 'KeyT' && !ev.repeat) {
+        this.triggerChalk();
+        return;
+      }
       if (code === 'KeyG' && !ev.repeat && this.phase.kind === 'aim') {
         this.cycleRestPreference();
         return;
@@ -1936,6 +2128,7 @@ export class SnookerApp {
           if (this.phase.stance === 'walk') {
             this.setStance('down');
           } else if (!this.spaceCharging && !ev.repeat) {
+            this.cancelChalk();
             this.feather.stop();
             this.spaceCharging = true;
             this.spaceDir = 1;
@@ -2118,11 +2311,12 @@ export class SnookerApp {
     this.idleClock += dt;
     this.stepControls(dt);
     this.stepSimulation(rawDt);
-    this.stepVisuals(dt);
-    this.stage.bridgeHand.update(dt);
 
     const [cx, cz] = this.activeCueXZ();
     this.cameraRig.update(dt, cx, cz, this.aim, this.world, this.currentInHandZone());
+
+    this.stepVisuals(dt);
+    this.stage.bridgeHand.update(dt);
     this.stage.effects.update(dt);
     this.stage.balls.sync(this.world, rawDt);
 
@@ -2167,7 +2361,7 @@ export class SnookerApp {
     const handVisible = this.stage.bridgeHand.isVisible();
     let sig = (c.visible ? 1 : 0) + (r.visible ? 2 : 0) + (handVisible ? 4 : 0);
     if (c.visible) {
-      if (this.phase.kind === 'aim') {
+      if (this.phase.kind === 'aim' && !this.chalkMotion.active) {
         sig += this.aim.yaw * 13.1 + this.aim.el * 17.3 + this.aim.oa * 23.7
           + this.aim.ob * 31.3 + this.phase.pull * 37.9;
       } else {
@@ -2196,6 +2390,20 @@ export class SnookerApp {
 
   private stepControls(dt: number): void {
     if (this.screen !== 'table' || this.paused || this.hud.isHubOpen()) return;
+
+    if (
+      this.chalkMotion.cancelable &&
+      (this.keys.has('KeyW') ||
+        this.keys.has('KeyA') ||
+        this.keys.has('KeyS') ||
+        this.keys.has('KeyD') ||
+        this.keys.has('ArrowUp') ||
+        this.keys.has('ArrowDown') ||
+        this.keys.has('ArrowLeft') ||
+        this.keys.has('ArrowRight'))
+    ) {
+      this.cancelChalk();
+    }
 
     const shift = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
 
@@ -2278,7 +2486,27 @@ export class SnookerApp {
       this.strokeEventCursor = 0;
       this.drainPhysicsEvents();
       const miscue = this.world.events.some((e) => e.kind === EV_MISCUE);
-      this.stage.effects.burstChalk(cx, spec.ballR, cz, cmd.shot.dx, cmd.shot.dz, cmd.shot.speed, miscue);
+      this.stage.effects.burstChalk(
+        cx,
+        spec.ballR,
+        cz,
+        cmd.shot.dx,
+        cmd.shot.dz,
+        cmd.shot.speed,
+        miscue,
+        this.stage.cue.getChalkColor(),
+      );
+      this.stage.cue.setChalkLevel(result.state.chalk[seat] ?? preState.chalk[seat] ?? CHALK_INITIAL);
+      if (
+        miscue &&
+        seat === this.seat &&
+        !replay &&
+        !this.lowChalkHintShown &&
+        (preState.chalk[seat] ?? CHALK_INITIAL) < 0.65
+      ) {
+        this.lowChalkHintShown = true;
+        this.hud.showToast('皮头巧粉不足发生滑杆，按 T 擦粉恢复咬合', 3400);
+      }
     }
 
     if (!this.strokeFollowStarted && frame.cameraCanFollow) {
@@ -2328,6 +2556,7 @@ export class SnookerApp {
       this.stage.setHandGesture(this.settings.handGesture);
       this.stage.bridgeHand.setAccessory(this.settings.bridgeAccessory);
       this.stage.bridgeHand.hide();
+      this.stage.cue.setChalkLevel(this.myChalkLevel());
       this.strokeMotion = null;
       this.strokeBridgePlacement = null;
       this.strokeStage = 'done';
@@ -2384,49 +2613,172 @@ export class SnookerApp {
   private stepVisuals(dt: number): void {
     if (this.screen !== 'table' || !this.game) return;
 
+    const chalkFrozen = this.paused || this.hud.isHubOpen();
+    let chalkFrame: ChalkFrame | null = null;
+    const wasChalkActive = this.chalkMotion.active;
+    if (wasChalkActive) {
+      if (chalkFrozen) {
+        chalkFrame = this.chalkMotion.peek();
+      } else {
+        chalkFrame = this.chalkMotion.step(dt);
+        if (chalkFrame.commitDelta > 0) {
+          this.commitChalk(chalkFrame.commitDelta);
+        }
+        if (chalkFrame.justStartedSwipe) {
+          this.sound.playChalkSwipe(
+            chalkFrame.rhythmHit ? 0.92 : 0.62 + chalkFrame.swipeIndex * 0.1,
+            chalkFrame.swipeIndex,
+            -0.12,
+          );
+        }
+        if (chalkFrame.justFinishedTap) {
+          this.sound.playChalkTap(chalkFrame.rhythmHit, -0.08);
+        }
+      }
+    }
+    const chalkActive = chalkFrame !== null && chalkFrame.active;
+
+    if (chalkActive && chalkFrame) {
+      let restPose: CuePose | null = null;
+      if (this.phase.kind === 'aim' && (this.phase.stance === 'down' || this.phase.stance === 'walk')) {
+        const [cx, cz] = this.activeCueXZ();
+        const dx = Math.cos(this.aim.yaw);
+        const dz = Math.sin(this.aim.yaw);
+        const breath = !this.phase.drawing && !this.feather.active ? Math.sin(this.idleClock * 2.1) * 0.0012 : 0;
+        restPose = {
+          x: cx,
+          z: cz,
+          dx,
+          dz,
+          el: this.aim.el,
+          oa: this.aim.oa,
+          ob: this.aim.ob,
+          pull: this.phase.pull + breath,
+          lift: 0,
+        };
+      }
+
+      const baseChalk = this.myChalkLevel();
+      const visualChalk =
+        chalkFrame.stage === 'cancel'
+          ? baseChalk
+          : Math.min(1, baseChalk + chalkFrame.rubPhase * (1 - baseChalk));
+      this.stage.cue.setChalkLevel(visualChalk);
+
+      const vm = this.stage.cue.addressChalkViewmodel(
+        this.stage.camera,
+        chalkFrame.blend,
+        chalkFrame.cueRoll,
+        restPose,
+        0.09,
+      );
+      this.camRight.set(1, 0, 0).applyQuaternion(this.stage.camera.quaternion).normalize();
+      this.camUp.set(0, 1, 0).applyQuaternion(this.stage.camera.quaternion).normalize();
+      const chalkColor = this.stage.cue.getChalkColor();
+
+      this.stage.bridgeHand.addressChalking({
+        tipWorld: vm.tipWorld,
+        axisWorld: vm.axisWorld,
+        cameraRight: this.camRight,
+        cameraUp: this.camUp,
+        rubPhase: chalkFrame.rubPhase,
+        swipeProgress: chalkFrame.swipeProgress,
+        swipeIndex: chalkFrame.swipeIndex,
+        swipeSpeed: chalkFrame.swipeSpeed,
+        blend: chalkFrame.blend,
+        chalkColor,
+      });
+
+      if (!chalkFrozen && chalkFrame.stage === 'rubbing') {
+        this.chalkDustAccum += dt * chalkFrame.swipeSpeed * 26;
+        if (this.chalkDustAccum >= 1) {
+          const count = Math.min(4, Math.floor(this.chalkDustAccum));
+          this.chalkDustAccum -= count;
+          const dirSign = chalkFrame.swipeIndex % 2 === 0 ? 1 : -1;
+          const sweepVel = (0.04 + chalkFrame.swipeSpeed * 0.08) * dirSign;
+          this.stage.effects.emitChalkRub(
+            vm.tipWorld.x,
+            vm.tipWorld.y,
+            vm.tipWorld.z,
+            this.camRight.x * sweepVel,
+            this.camUp.y * 0.03 + 0.015,
+            this.camRight.z * sweepVel,
+            chalkColor,
+            count,
+          );
+        }
+      }
+      if (chalkFrame.justFinishedTap) {
+        this.stage.effects.emitChalkRub(
+          vm.tipWorld.x,
+          vm.tipWorld.y,
+          vm.tipWorld.z,
+          this.camUp.x * 0.04,
+          0.075,
+          this.camUp.z * 0.04,
+          chalkColor,
+          8,
+        );
+      }
+
+      this.engine.markShadowsDirty();
+
+      const hudKey = `${chalkFrame.active ? 1 : 0}|${chalkFrame.sweetSpot ? 1 : 0}|${chalkFrame.rhythmHit ? 1 : 0}`;
+      if (hudKey !== this.lastChalkHudSyncKey) {
+        this.syncChalkHud();
+      }
+    } else if (wasChalkActive && !chalkActive) {
+      this.stage.cue.setChalkLevel(this.myChalkLevel());
+      this.chalkDustAccum = 0;
+      this.syncHud();
+    }
+
     if (this.phase.kind === 'aim') {
-      if (this.feather.active && !this.phase.drawing) {
+      if (!chalkActive && this.feather.active && !this.phase.drawing) {
         this.phase.pull = this.feather.step(dt) ?? 0.02;
       }
       const [cx, cz] = this.activeCueXZ();
       const dx = Math.cos(this.aim.yaw);
       const dz = Math.sin(this.aim.yaw);
-      const breath = !this.phase.drawing && !this.feather.active ? Math.sin(this.idleClock * 2.1) * 0.0012 : 0;
-      this.stage.cue.address({
-        x: cx,
-        z: cz,
-        dx,
-        dz,
-        el: this.aim.el,
-        oa: this.aim.oa,
-        ob: this.aim.ob,
-        pull: this.phase.pull + breath,
-        lift: 0,
-      });
-
       const layout = this.buildLayoutWithCue();
-      const bridgePlacement = computeBridgePlacement({
-        cueX: cx,
-        cueZ: cz,
-        dx,
-        dz,
-        el: this.aim.el,
-        oa: this.aim.oa,
-        ob: this.aim.ob,
-        xz: layout?.xz,
-        on: layout?.on,
-        spec: this.currentSpec().table,
-        restPreference: this.restPreference,
-      });
-      const tension = this.phase.drawing ? THREE.MathUtils.clamp((this.phase.pull - 0.02) / 0.34, 0, 1) : 0;
-      this.addressBridgeHand(bridgePlacement, 0, tension);
-      if (
-        bridgePlacement.posture !== this.currentBridgePosture ||
-        bridgePlacement.usingRest !== this.currentUsingRest
-      ) {
-        this.currentBridgePosture = bridgePlacement.posture;
-        this.currentUsingRest = bridgePlacement.usingRest;
-        this.syncHud();
+
+      if (!chalkActive) {
+        const breath = !this.phase.drawing && !this.feather.active ? Math.sin(this.idleClock * 2.1) * 0.0012 : 0;
+        this.stage.cue.address({
+          x: cx,
+          z: cz,
+          dx,
+          dz,
+          el: this.aim.el,
+          oa: this.aim.oa,
+          ob: this.aim.ob,
+          pull: this.phase.pull + breath,
+          lift: 0,
+        });
+
+        const bridgePlacement = computeBridgePlacement({
+          cueX: cx,
+          cueZ: cz,
+          dx,
+          dz,
+          el: this.aim.el,
+          oa: this.aim.oa,
+          ob: this.aim.ob,
+          xz: layout?.xz,
+          on: layout?.on,
+          spec: this.currentSpec().table,
+          restPreference: this.restPreference,
+        });
+        const tension = this.phase.drawing ? THREE.MathUtils.clamp((this.phase.pull - 0.02) / 0.34, 0, 1) : 0;
+        this.addressBridgeHand(bridgePlacement, 0, tension);
+        if (
+          bridgePlacement.posture !== this.currentBridgePosture ||
+          bridgePlacement.usingRest !== this.currentUsingRest
+        ) {
+          this.currentBridgePosture = bridgePlacement.posture;
+          this.currentUsingRest = bridgePlacement.usingRest;
+          this.syncHud();
+        }
       }
 
       if (layout) {
@@ -2465,9 +2817,10 @@ export class SnookerApp {
           oa: this.aim.oa,
           ob: this.aim.ob,
           pull: this.phase.pull,
+          ...(chalkActive && chalkFrame ? { ch: Number(chalkFrame.rubPhase.toFixed(3)) } : {}),
         });
       }
-    } else if (this.phase.kind !== 'stroke') {
+    } else if (this.phase.kind !== 'stroke' && !chalkActive) {
       this.stage.cue.hide();
       this.stage.bridgeHand.hide();
     }
@@ -2475,16 +2828,21 @@ export class SnookerApp {
     if (this.rivalPose && this.rivalPoseFresh > 0 && this.phase.kind === 'wait') {
       this.rivalPoseFresh = Math.max(0, this.rivalPoseFresh - dt);
       const p = this.rivalPose;
-      if (p.m >= 0.5) {
+      const rivalChalking = typeof p.ch === 'number' && p.ch > 0;
+      if (p.m >= 0.5 || rivalChalking) {
+        const chPhase = rivalChalking ? p.ch! : 0;
+        const lift = rivalChalking ? 0.14 + Math.sin(chPhase * Math.PI * 6) * 0.018 : 0;
+        const axialPull = rivalChalking ? p.pull + 0.08 + Math.sin(chPhase * Math.PI * 6) * 0.025 : p.pull;
         this.stage.rivalCue.address({
           x: p.cx,
           z: p.cz,
           dx: p.dx,
           dz: p.dz,
-          el: p.el,
+          el: rivalChalking ? Math.max(0.28, p.el) : p.el,
           oa: p.oa,
           ob: p.ob,
-          pull: p.pull,
+          pull: axialPull,
+          lift,
         });
       } else {
         this.stage.rivalCue.hide();

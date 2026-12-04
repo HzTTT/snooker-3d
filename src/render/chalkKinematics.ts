@@ -19,15 +19,10 @@ import type {
 export const CHALK_CUBE_SIZE = 0.023;
 
 export interface ChalkPinchInput {
-  /** 0..1 overall rub progress across the 3 swipes. */
   readonly rubPhase: number;
-  /** 0..1 progress inside the current swipe arc. */
   readonly swipeProgress: number;
-  /** 0, 1, or 2 discrete swipe index. */
   readonly swipeIndex: number;
-  /** 0..1 instantaneous arc velocity. */
   readonly swipeSpeed: number;
-  /** 0..1 viewmodel blend weight. */
   readonly blend: number;
   /** Minimum safe world-relative arm floor offset in handRoot local Y. */
   readonly armFloorY?: number;

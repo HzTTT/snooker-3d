@@ -36,6 +36,8 @@ test('ChalkMotion standard run visits all stages in ~0.82s and commits strictly 
   const motion = new ChalkMotion();
   assert.equal(motion.active, false);
   assert.equal(motion.stage, 'idle');
+  assert.equal(motion.cancelable, false);
+  assert.equal(motion.rubbing, false);
   assert.equal(motion.sweetSpot, false);
   assert.equal(motion.rhythmHit, false);
 
@@ -44,10 +46,12 @@ test('ChalkMotion standard run visits all stages in ~0.82s and commits strictly 
   assert.equal(idleFrame.active, false);
   assert.equal(idleFrame.commitDelta, 0);
 
-  assert.equal(motion.start(0.35), true);
+  assert.equal(motion.start(), true);
   assert.equal(motion.active, true);
   assert.equal(motion.stage, 'enter');
-  assert.equal(motion.start(0.35), false, 'start() rejects while already in enter');
+  assert.equal(motion.cancelable, true);
+  assert.equal(motion.rubbing, false);
+  assert.equal(motion.start(), false, 'start() rejects while already in enter');
 
   const dt = 1 / 120;
   const { frames, elapsed } = runToIdle(motion, dt);
@@ -100,14 +104,18 @@ test('ChalkMotion standard run visits all stages in ~0.82s and commits strictly 
 
 test('ChalkMotion cancel() returns proportional credit mid-rub, 0 during enter, and never double-commits', () => {
   const early = new ChalkMotion();
-  early.start(0.4);
+  early.start();
   const enterFrame = early.step(ENTER_DURATION * 0.5);
   assert.equal(enterFrame.stage, 'enter');
+  assert.equal(early.cancelable, true);
+  assert.equal(early.rubbing, false);
   assert.ok(enterFrame.blend > 0 && enterFrame.blend < 1);
 
   const enterCredit = early.cancel();
   assert.equal(enterCredit, 0);
   assert.equal(early.stage, 'cancel');
+  assert.equal(early.cancelable, false);
+  assert.equal(early.rubbing, false);
   assert.equal(early.cancel(), 0, 'repeated cancel returns 0');
 
   const earlyCancelRun = runToIdle(early, 1 / 120);
@@ -116,14 +124,18 @@ test('ChalkMotion cancel() returns proportional credit mid-rub, 0 during enter, 
   assert.ok(earlyCancelRun.elapsed <= CANCEL_DURATION + 1 / 120 + 1e-6);
 
   const mid = new ChalkMotion();
-  mid.start(0.2);
+  mid.start();
   mid.step(ENTER_DURATION + RUB_DURATION * 0.5);
   assert.equal(mid.stage, 'rubbing');
-  assert.equal(mid.start(0.2), false, 'start() rejects while rubbing');
+  assert.equal(mid.cancelable, true);
+  assert.equal(mid.rubbing, true);
+  assert.equal(mid.start(), false, 'start() rejects while rubbing');
 
   const credit = mid.cancel();
   assert.ok(credit > 0.45 && credit < 0.55, `expected ~0.5 credit, got ${credit}`);
   assert.equal(mid.stage, 'cancel');
+  assert.equal(mid.cancelable, false);
+  assert.equal(mid.rubbing, false);
 
   const cancelRun = runToIdle(mid, 1 / 120);
   assert.deepEqual(uniqueStages(cancelRun.frames), ['cancel', 'idle']);
@@ -136,12 +148,12 @@ test('ChalkMotion cancel() returns proportional credit mid-rub, 0 during enter, 
   assert.ok(cancelRun.frames.every((f) => f.commitDelta === 0));
 
   const tinyRub = new ChalkMotion();
-  tinyRub.start(0.3);
+  tinyRub.start();
   tinyRub.step(ENTER_DURATION + RUB_DURATION * 0.08);
   assert.equal(tinyRub.stage, 'rubbing');
   assert.equal(tinyRub.cancel(), 0, 'cancel at rubPhase <= 0.12 yields 0 credit');
 
-  assert.equal(tinyRub.start(0.3), true, 'can restart immediately from cancel stage');
+  assert.equal(tinyRub.start(), true, 'can restart immediately from cancel stage');
   assert.equal(tinyRub.stage, 'enter');
   tinyRub.stopImmediate();
   assert.equal(tinyRub.stage, 'idle');
@@ -153,11 +165,11 @@ test('ChalkMotion triggerRhythm() accelerates in sweet spot and has no penalty o
   const dt = 1 / 120;
 
   const standard = new ChalkMotion();
-  standard.start(0.2);
+  standard.start();
   const standardRun = runToIdle(standard, dt);
 
   const missed = new ChalkMotion();
-  missed.start(0.2);
+  missed.start();
   let sawEarlyMiss = false;
   let sawLateMiss = false;
   let missedElapsed = 0;
@@ -186,7 +198,7 @@ test('ChalkMotion triggerRhythm() accelerates in sweet spot and has no penalty o
   );
 
   const boosted = new ChalkMotion();
-  boosted.start(0.2);
+  boosted.start();
   const boostedFrames: ChalkFrame[] = [];
   let boostedElapsed = 0;
   let triggered = false;
@@ -213,16 +225,18 @@ test('ChalkMotion triggerRhythm() accelerates in sweet spot and has no penalty o
   assert.equal(boostedFrames.find((f) => f.commitDelta > 0)?.commitDelta, 1);
 });
 
-test('ChalkMotion scrub() advances rub progress, activates rhythm polish, and never overshoots or double-commits', () => {
+test('ChalkMotion scrub() advances rub progress, emits swipe boundaries, activates rhythm polish, and never overshoots or double-commits', () => {
   const motion = new ChalkMotion();
   assert.equal(motion.scrub(0.5), false, 'scrub rejected while idle');
 
-  motion.start(0.1);
+  motion.start();
   motion.step(ENTER_DURATION * 0.5);
   assert.equal(motion.scrub(0.5), false, 'scrub rejected during enter');
 
   const enterRub = motion.step(ENTER_DURATION * 0.5 + 0.005);
   assert.equal(enterRub.stage, 'rubbing');
+  assert.equal(motion.cancelable, true);
+  assert.equal(motion.rubbing, true);
   assert.equal(motion.scrub(0), false);
   assert.equal(motion.scrub(Number.NaN), false);
 
@@ -239,25 +253,53 @@ test('ChalkMotion scrub() advances rub progress, activates rhythm polish, and ne
   for (let i = 0; i < 10; i++) {
     motion.scrub(1.0);
   }
+  const peekedBeforeFinish = motion.peek();
+  assert.equal(peekedBeforeFinish.stage, 'rubbing');
+  assert.equal(peekedBeforeFinish.commitDelta, 0);
+  assert.equal(peekedBeforeFinish.justStartedSwipe, false);
+  assert.equal(peekedBeforeFinish.justFinishedTap, false);
+
   const frames: ChalkFrame[] = [];
   for (let i = 0; i < 60; i++) {
     const f = motion.step(1 / 60);
     assert.ok(f.rubPhase >= 0 && f.rubPhase <= 1);
+    if (f.stage === 'finish') {
+      assert.equal(motion.cancelable, false);
+      assert.equal(motion.rubbing, false);
+    }
     frames.push(f);
     if (!f.active) break;
   }
 
+  assert.equal(frames[0].justStartedSwipe, true, 'scrubbing directly to >= 1 from swipe 0 must emit justStartedSwipe');
+  assert.equal(frames[0].swipeIndex, 2);
+  assert.equal(frames.filter((f) => f.justStartedSwipe).length, 1);
   const commits = frames.filter((f) => f.commitDelta > 0);
   assert.equal(commits.length, 1);
   assert.equal(commits[0].commitDelta, 1);
   assert.equal(frames.filter((f) => f.justFinishedTap).length, 1);
   assert.equal(motion.stage, 'idle');
   assert.equal(motion.step(1 / 60).commitDelta, 0);
+
+  const fromSwipeOne = new ChalkMotion();
+  fromSwipeOne.start();
+  fromSwipeOne.step(ENTER_DURATION + RUB_DURATION * 0.4);
+  assert.equal(fromSwipeOne.stage, 'rubbing');
+  assert.equal(fromSwipeOne.peek().swipeIndex, 1);
+  for (let i = 0; i < 6; i++) {
+    fromSwipeOne.scrub(1.0);
+  }
+  const finishStep = fromSwipeOne.step(1 / 60);
+  assert.equal(finishStep.stage, 'finish');
+  assert.equal(finishStep.justStartedSwipe, true, 'scrubbing directly to >= 1 from swipe 1 must emit justStartedSwipe');
+  assert.equal(finishStep.swipeIndex, 2);
+  assert.equal(finishStep.justFinishedTap, true);
+  assert.equal(finishStep.commitDelta, 1);
 });
 
 test('ChalkMotion handles huge dt spikes cleanly without getting stuck or double-committing', () => {
   const fromStart = new ChalkMotion();
-  fromStart.start(0.25);
+  fromStart.start();
   const jumped = fromStart.step(2.0);
   assert.equal(jumped.stage, 'idle');
   assert.equal(jumped.active, false);
@@ -272,7 +314,7 @@ test('ChalkMotion handles huge dt spikes cleanly without getting stuck or double
   assert.equal(followUp.justFinishedTap, false);
 
   const fromMidRub = new ChalkMotion();
-  fromMidRub.start(0.25);
+  fromMidRub.start();
   fromMidRub.step(ENTER_DURATION + RUB_DURATION * 0.4);
   assert.equal(fromMidRub.stage, 'rubbing');
   const midJump = fromMidRub.step(2.0);

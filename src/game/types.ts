@@ -18,6 +18,7 @@ export interface Settings {
   handGesture: HandGestureId;
   volume: number;
   ambience: boolean;
+  autoChalk: boolean;
   sensitivity: number;
 }
 
@@ -28,6 +29,7 @@ export const DEFAULT_SETTINGS: Settings = {
   handGesture: 'classic-open',
   volume: 0.8,
   ambience: true,
+  autoChalk: false,
   sensitivity: 1,
 };
 

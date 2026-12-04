@@ -1,4 +1,5 @@
 import './ui/styles.css';
+import './ui/chalk.css';
 import { SnookerApp } from './game/app.ts';
 
 const canvas = document.getElementById('view') as HTMLCanvasElement;
@@ -14,5 +15,6 @@ Object.assign(window, {
     frames: () => app.getDiagnostics().frames,
     diag: () => app.getDiagnostics(),
     fire: (speed?: number) => app.fireCurrentAim(speed),
+    chalk: () => app.triggerChalk(),
   },
 });

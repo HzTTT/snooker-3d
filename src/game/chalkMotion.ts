@@ -41,23 +41,19 @@ type ChalkState =
       elapsed: number;
       startBlend: number;
       startRoll: number;
-      initialChalk: number;
     }
   | {
       readonly stage: 'rubbing';
       rubPhase: number;
-      initialChalk: number;
       rhythmHit: boolean;
       scrubAccum: number;
       lastEmittedSwipe: number;
-      committed: boolean;
+      pendingSwipe: boolean;
     }
   | {
       readonly stage: 'finish';
       elapsed: number;
-      initialChalk: number;
       rhythmHit: boolean;
-      committed: boolean;
     }
   | {
       readonly stage: 'cancel';
@@ -67,7 +63,6 @@ type ChalkState =
       targetRoll: number;
       rubPhase: number;
       rhythmHit: boolean;
-      committed: boolean;
     };
 
 function clamp01(value: number): number {
@@ -153,6 +148,14 @@ export class ChalkMotion {
     return this.state.stage;
   }
 
+  get cancelable(): boolean {
+    return this.state.stage === 'enter' || this.state.stage === 'rubbing';
+  }
+
+  get rubbing(): boolean {
+    return this.state.stage === 'rubbing';
+  }
+
   get sweetSpot(): boolean {
     return (
       this.state.stage === 'rubbing' &&
@@ -173,7 +176,7 @@ export class ChalkMotion {
     }
   }
 
-  start(currentChalk = 1): boolean {
+  start(): boolean {
     if (this.state.stage !== 'idle' && this.state.stage !== 'cancel') {
       return false;
     }
@@ -184,7 +187,6 @@ export class ChalkMotion {
       elapsed: 0,
       startBlend,
       startRoll,
-      initialChalk: clamp01(currentChalk),
     };
     return true;
   }
@@ -212,6 +214,10 @@ export class ChalkMotion {
     if (!this.state.rhythmHit && this.state.scrubAccum >= SCRUB_RHYTHM_THRESHOLD) {
       this.state.rhythmHit = true;
     }
+    const { swipeIndex } = swipeMetrics(this.state.rubPhase);
+    if (swipeIndex > this.state.lastEmittedSwipe) {
+      this.state.pendingSwipe = true;
+    }
     return true;
   }
 
@@ -227,7 +233,6 @@ export class ChalkMotion {
         targetRoll: nearestTwoPi(startRoll),
         rubPhase: 0,
         rhythmHit: false,
-        committed: true,
       };
       return 0;
     }
@@ -235,7 +240,7 @@ export class ChalkMotion {
     if (this.state.stage === 'rubbing') {
       const s = this.state;
       const credit =
-        !s.committed && s.rubPhase > CANCEL_CREDIT_THRESHOLD
+        s.rubPhase > CANCEL_CREDIT_THRESHOLD
           ? roundCredit(Math.min(1, s.rubPhase * (s.rhythmHit ? RHYTHM_CANCEL_MULT : 1)))
           : 0;
       const startRoll = computeRoll(s);
@@ -247,7 +252,6 @@ export class ChalkMotion {
         targetRoll: nearestTwoPi(startRoll),
         rubPhase: s.rubPhase,
         rhythmHit: s.rhythmHit,
-        committed: true,
       };
       return credit;
     }
@@ -257,6 +261,10 @@ export class ChalkMotion {
 
   stopImmediate(): void {
     this.state = { stage: 'idle' };
+  }
+
+  peek(): ChalkFrame {
+    return this.buildFrame(0, false, false, false);
   }
 
   step(dt: number): ChalkFrame {
@@ -277,11 +285,10 @@ export class ChalkMotion {
           this.state = {
             stage: 'rubbing',
             rubPhase: 0,
-            initialChalk: s.initialChalk,
             rhythmHit: false,
             scrubAccum: 0,
             lastEmittedSwipe: -1,
-            committed: false,
+            pendingSwipe: false,
           };
           continue;
         }
@@ -293,30 +300,32 @@ export class ChalkMotion {
       if (s.stage === 'rubbing') {
         if (s.lastEmittedSwipe < 0) {
           s.lastEmittedSwipe = 0;
+          s.pendingSwipe = false;
           justStartedSwipe = true;
         }
 
         if (s.rubPhase >= 1) {
-          if (!s.committed) {
-            s.committed = true;
-            commitDelta = 1;
-            committedRhythm = s.rhythmHit;
+          if (s.pendingSwipe || SWIPE_COUNT - 1 > s.lastEmittedSwipe) {
+            s.lastEmittedSwipe = SWIPE_COUNT - 1;
+            s.pendingSwipe = false;
+            justStartedSwipe = true;
           }
+          commitDelta = 1;
+          committedRhythm = s.rhythmHit;
           justFinishedTap = true;
           this.state = {
             stage: 'finish',
             elapsed: 0,
-            initialChalk: s.initialChalk,
             rhythmHit: s.rhythmHit,
-            committed: true,
           };
           continue;
         }
 
         if (remaining <= 0) {
           const { swipeIndex } = swipeMetrics(s.rubPhase);
-          if (swipeIndex > s.lastEmittedSwipe) {
-            s.lastEmittedSwipe = swipeIndex;
+          if (s.pendingSwipe || swipeIndex > s.lastEmittedSwipe) {
+            s.lastEmittedSwipe = Math.max(s.lastEmittedSwipe, swipeIndex);
+            s.pendingSwipe = false;
             justStartedSwipe = true;
           }
           break;
@@ -328,22 +337,18 @@ export class ChalkMotion {
         if (remaining >= timeNeeded) {
           remaining -= timeNeeded;
           s.rubPhase = 1;
-          if (SWIPE_COUNT - 1 > s.lastEmittedSwipe) {
+          if (s.pendingSwipe || SWIPE_COUNT - 1 > s.lastEmittedSwipe) {
             s.lastEmittedSwipe = SWIPE_COUNT - 1;
+            s.pendingSwipe = false;
             justStartedSwipe = true;
           }
-          if (!s.committed) {
-            s.committed = true;
-            commitDelta = 1;
-            committedRhythm = s.rhythmHit;
-          }
+          commitDelta = 1;
+          committedRhythm = s.rhythmHit;
           justFinishedTap = true;
           this.state = {
             stage: 'finish',
             elapsed: 0,
-            initialChalk: s.initialChalk,
             rhythmHit: s.rhythmHit,
-            committed: true,
           };
           continue;
         }
@@ -351,8 +356,9 @@ export class ChalkMotion {
         s.rubPhase = clamp01(s.rubPhase + remaining * rate);
         remaining = 0;
         const { swipeIndex } = swipeMetrics(s.rubPhase);
-        if (swipeIndex > s.lastEmittedSwipe) {
-          s.lastEmittedSwipe = swipeIndex;
+        if (s.pendingSwipe || swipeIndex > s.lastEmittedSwipe) {
+          s.lastEmittedSwipe = Math.max(s.lastEmittedSwipe, swipeIndex);
+          s.pendingSwipe = false;
           justStartedSwipe = true;
         }
         break;

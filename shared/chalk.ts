@@ -18,12 +18,10 @@ export function quantizeChalk(v: number): number {
   return Math.round(v * 1000) / 1000;
 }
 
-/** Map quantized chalk coverage [0, 1] to tip-ball friction coefficient muTip. */
 export function chalkToMuTip(chalk: number): number {
   return CHALK_MIN_MU + (CHALK_MAX_MU - CHALK_MIN_MU) * Math.sqrt(quantizeChalk(chalk));
 }
 
-/** Deterministic chalk wear incurred by a single stroke. */
 export function chalkWearForShot(
   oa: number,
   ob: number,

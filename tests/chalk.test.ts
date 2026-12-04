@@ -168,7 +168,6 @@ test('heavy spin and high speed wear chalk much faster than gentle center shots,
   const s0 = newFrame(1, 0, [0, 0], 1);
   assert.deepEqual(s0.chalk, [CHALK_INITIAL, CHALK_INITIAL]);
 
-  // Verify snooker foul-and-miss snapshot restores chalk on replaceBalls, while putBack keeps post-shot chalk.
   const missed = applyShot(s0, -1, {
     firstHit: -1,
     potted: [],
@@ -199,7 +198,6 @@ test('Match.chalk validates bounds/phase, applies partial chalk, and preserves d
   const first = m.state.turn;
   const other = 1 - first;
 
-  // Invalid bounds and seat values return null and leave state unchanged.
   const before = m.state;
   for (const badAmount of [0, -0.1, 1.01, Number.NaN, Number.POSITIVE_INFINITY]) {
     assert.equal(m.chalk(first, badAmount), null);
@@ -209,7 +207,6 @@ test('Match.chalk validates bounds/phase, applies partial chalk, and preserves d
   }
   assert.equal(m.state, before);
 
-  // Shoot with heavy spin to wear striker's chalk.
   const cue: [number, number] = [BAULK_X - 0.1, 0.18];
   const spinCmd = makeShotCmd(m.state, 1, -0.05, 5.2, cue, 0.45, -0.25);
   const preShot1 = JSON.parse(JSON.stringify(m.state)) as GameState;
@@ -218,14 +215,12 @@ test('Match.chalk validates bounds/phase, applies partial chalk, and preserves d
   assert.ok(r1.state.chalk[first] < 0.85, `expected noticeable chalk wear, got ${r1.state.chalk[first]}`);
   assert.equal(r1.state.chalk[other], 1, 'non-striker chalk unchanged');
 
-  // Replay shot 1 over wire JSON and confirm bit-identical world hash.
   const clientWorld = new World();
   assert.ok(startShot(clientWorld, preShot1, JSON.parse(JSON.stringify(spinCmd)) as ShotCmd));
   let start = clientWorld.steps;
   while (clientWorld.moving && clientWorld.steps - start < MAX_SHOT_STEPS) clientWorld.step();
   assert.equal(clientWorld.hash(), r1.hash);
 
-  // Partial re-chalk increases coverage by exact quantized delta without changing turn.
   const worn = m.state.chalk[first];
   const turnBeforeChalk = m.state.turn;
   const partiallyChalked = m.chalk(first, 0.1);
@@ -233,7 +228,6 @@ test('Match.chalk validates bounds/phase, applies partial chalk, and preserves d
   assert.equal(m.state.chalk[first], partiallyChalked);
   assert.equal(m.state.turn, turnBeforeChalk);
 
-  // Compare worn tip (0.0 -> miscues at 0.4R) vs re-chalked tip (1.0 -> clean strike at 0.4R) with exact wire replay.
   const mBare = new Match(1, 99);
   const active = mBare.state.turn;
   mBare.state = { ...mBare.state, chalk: mBare.state.chalk.map((_, i) => (i === active ? 0 : 1)) };
@@ -264,7 +258,6 @@ test('Match.chalk validates bounds/phase, applies partial chalk, and preserves d
   assert.equal(replayChalked.hash(), resChalked.hash, 're-chalked replay must match authority hash bit-for-bit');
   assert.notEqual(resBare.hash, resChalked.hash, 'chalk level must materially change shot physics');
 
-  // Cannot chalk after frame is over.
   assert.ok(m.concede(first));
   assert.equal(m.chalk(first, 0.5), null);
 });
@@ -276,7 +269,6 @@ test('Lobby validates chalk messages, broadcasts updates without interrupting tu
   const striker = strikerSeat === 0 ? a : b;
   const waiting = waitingSeat === 0 ? a : b;
 
-  // Reject malformed amounts with error 'bad'.
   for (const raw of [
     JSON.stringify({ t: 'chalk', amount: 0 }),
     JSON.stringify({ t: 'chalk', amount: -1 }),
@@ -290,7 +282,6 @@ test('Lobby validates chalk messages, broadcasts updates without interrupting tu
   }
   assert.equal(waiting.inbox.length, 0);
 
-  // Fire a spin shot so striker loses chalk, then chalk from both seats without interrupting turn.
   const cmd = makeShotCmd(state, 1, -0.06, 4.5, [BAULK_X - 0.1, 0.18], 0.42, 0.2);
   say(lobby, striker, { t: 'shoot', cmd });
   const shotMsg = striker.take('shot');
@@ -299,18 +290,15 @@ test('Lobby validates chalk messages, broadcasts updates without interrupting tu
   assert.ok(worn < 1);
   const turnAfterShot = shotMsg.result.state.turn;
 
-  // Striker (now possibly waiting) sends partial chalk — accepted even during busyUntil and broadcast to both peers.
   say(lobby, striker, { t: 'chalk', amount: 0.15 });
   const expected = applyChalk(worn, 0.15);
   assert.deepEqual(striker.take('chalk'), { t: 'chalk', seat: strikerSeat, chalk: expected });
   assert.deepEqual(waiting.take('chalk'), { t: 'chalk', seat: strikerSeat, chalk: expected });
 
-  // Non-striker chalking also broadcasts cleanly without changing turn state.
   say(lobby, waiting, { t: 'chalk', amount: 0.5 });
   assert.deepEqual(striker.take('chalk'), { t: 'chalk', seat: waitingSeat, chalk: 1 });
   assert.deepEqual(waiting.take('chalk'), { t: 'chalk', seat: waitingSeat, chalk: 1 });
 
-  // Verify turn did not change by conceding and seeing chalk rejected when frame is over.
   assert.equal(shotMsg.result.state.turn, turnAfterShot);
   say(lobby, a, { t: 'concede' });
   a.take('update');
@@ -319,7 +307,6 @@ test('Lobby validates chalk messages, broadcasts updates without interrupting tu
   const rej = a.take('reject');
   assert.equal(rej.state?.phase, 'over');
 
-  // Verify Pose.ch relay rules: [0, 1] accepted, omitted accepted without ch, out-of-range/non-number dropped.
   const basePose: Pose = { m: 1, ex: 0, ey: 1.5, ez: 2, cx: -1, cz: 0, dx: 1, dz: 0, el: 0.04, oa: 0, ob: 0, pull: 0.05 };
   say(lobby, a, { t: 'pose', p: basePose });
   const plainPose = b.take('pose');
@@ -338,7 +325,6 @@ test('Lobby validates chalk messages, broadcasts updates without interrupting tu
 });
 
 test('LocalSession practice undo restores pre-shot chalk and AI auto-chalks below CHALK_AI_THRESHOLD', (t) => {
-  // Part 1: practice mode undo & manual chalk.
   let latest: GameState | null = null;
   const chalkEvents: Array<{ seat: number; chalk: number }> = [];
 
@@ -376,7 +362,6 @@ test('LocalSession practice undo restores pre-shot chalk and AI auto-chalks belo
   assert.equal(practice.undo(), true);
   assert.equal((latest as GameState).chalk[0], 1, 'undo must restore pre-shot chalk');
 
-  // Re-shoot, then manually chalk via session.chalk().
   practice.shoot(makeShotCmd(latest as GameState, 1, 0, 5.0, defaultCuePlacement(latest as GameState), 0.4, -0.3));
   const wornVal = (latest as GameState).chalk[0];
   assert.ok(wornVal < 1);
@@ -386,7 +371,6 @@ test('LocalSession practice undo restores pre-shot chalk and AI auto-chalks belo
   assert.deepEqual(chalkEvents, [{ seat: 0, chalk: expectedPartial }]);
   practice.dispose();
 
-  // Part 2: AI auto-chalk when below CHALK_AI_THRESHOLD.
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   let aiLatest: GameState | null = null;
   const aiChalks: Array<{ seat: number; chalk: number; preChalk: number }> = [];
@@ -425,7 +409,6 @@ test('LocalSession practice undo restores pre-shot chalk and AI auto-chalks belo
 
   assert.ok(aiLatest !== null);
 
-  // Drive turns until AI wears chalk below CHALK_AI_THRESHOLD and triggers auto-chalk on its next turn.
   for (let guard = 0; guard < 40 && aiChalks.length === 0; guard++) {
     const cur: GameState = aiLatest;
     if (cur.phase === 'over') break;

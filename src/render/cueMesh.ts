@@ -111,7 +111,6 @@ export interface CuePose {
 export interface ChalkViewmodelPose {
   tipWorld: THREE.Vector3;
   axisWorld: THREE.Vector3;
-  blend: number;
 }
 
 export class CueView {
@@ -205,10 +204,6 @@ export class CueView {
     if (this.styleId === styleId) return;
     this.styleId = styleId;
     this.rebuildMaterials();
-  }
-
-  getChalkLevel(): number {
-    return this.chalkLevel;
   }
 
   getChalkColor(): number {
@@ -310,7 +305,6 @@ export class CueView {
     return {
       tipWorld: this.blendedTip.clone(),
       axisWorld: this.blendedDir.clone(),
-      blend: b,
     };
   }
 
