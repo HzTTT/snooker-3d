@@ -7,6 +7,8 @@ import type { BridgeAccessoryId } from './bridge.ts';
 export type GameMode = 'practice' | 'ai' | 'online';
 export type AiDifficulty = 'club' | 'county' | 'pro';
 export type Stance = 'walk' | 'down' | 'overhead';
+export type SpectatorStance = 'walk' | 'broadcast' | 'overhead';
+export type TableStance = Stance | 'broadcast';
 export type ScreenState = 'menu' | 'lobby' | 'table';
 export type PracticeDrill = 'standard' | 'lineup' | 'colours' | 'endgame';
 
@@ -54,6 +56,7 @@ export type PlayPhase =
   | { kind: 'aim'; stance: Stance; drawing: boolean; pull: number }
   | { kind: 'stroke'; seat: number; cmd: ShotCmd; result: ShotResult; replay: boolean }
   | { kind: 'wait'; stance: 'walk' | 'overhead'; aiThinking: boolean }
+  | { kind: 'spectate'; stance: SpectatorStance }
   | { kind: 'decide'; canPutBack: boolean; missed: boolean }
   | { kind: 'frameOver'; winner: number; matchWinner: number };
 

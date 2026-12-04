@@ -6,7 +6,7 @@ import type { Conn } from '../server/lobby.ts';
 import { BAULK_X } from '../shared/constants.ts';
 import { minElevation } from '../shared/cue.ts';
 import type { ShotCmd } from '../shared/match.ts';
-import { PROTOCOL } from '../shared/protocol.ts';
+import { MAX_SPECTATORS, PROTOCOL } from '../shared/protocol.ts';
 import type { ClientMsg, Pose, ServerMsg } from '../shared/protocol.ts';
 import type { GameState } from '../shared/rules.ts';
 
@@ -56,9 +56,11 @@ function table(): Table {
   const b = new Peer();
   say(lobby, a, { t: 'create', v: PROTOCOL, name: ' Ann\u0007 ', bestOf: 3 });
   const made = a.take('room');
+  assert.equal(made.role, 'player');
   say(lobby, b, { t: 'join', v: PROTOCOL, name: '小明', code: made.code.toLowerCase() });
   const forA = a.take('room');
   const forB = b.take('room');
+  assert.equal(forB.role, 'player');
   assert.ok(forA.state && forB.state);
   assert.deepEqual(forA.state, forB.state);
   return { lobby, clock, a, b, code: made.code, state: forB.state, tokens: [made.token, forB.token] };
@@ -219,4 +221,188 @@ test('rooms nobody is connected to are forgotten after a while', () => {
   const late = new Peer();
   say(lobby, late, { t: 'rejoin', v: PROTOCOL, code, token: tokens[0] });
   assert.deepEqual(late.take('error'), { t: 'error', code: 'noRoom' });
+});
+
+test('spectating a waiting room transitions into the live match when seats fill', () => {
+  const lobby = new Lobby();
+  const host = new Peer();
+  const guest = new Peer();
+  const watcher = new Peer();
+
+  say(lobby, host, { t: 'create', v: PROTOCOL, name: 'Alice', bestOf: 3 });
+  const made = host.take('room');
+  assert.equal(made.role, 'player');
+  assert.deepEqual(made.spectators, []);
+
+  say(lobby, watcher, { t: 'spectate', v: PROTOCOL, name: ' \u0007Scout ', code: ` ${made.code.toLowerCase()} ` });
+  const waitRoom = watcher.take('room');
+  assert.equal(waitRoom.role, 'spectator');
+  assert.equal(waitRoom.seat, null);
+  assert.equal(waitRoom.token, null);
+  assert.equal(waitRoom.state, null);
+  assert.deepEqual(waitRoom.spectators, [{ name: 'Scout' }]);
+  assert.deepEqual(host.take('spectators').spectators, [{ name: 'Scout' }]);
+
+  say(lobby, watcher, { t: 'shoot', cmd: breakOff(table().state) });
+  assert.deepEqual(watcher.take('reject'), { t: 'reject', state: null });
+
+  say(lobby, guest, { t: 'join', v: PROTOCOL, name: 'Bob', code: made.code });
+  const hostStart = host.take('room');
+  const guestStart = guest.take('room');
+  const watcherStart = watcher.take('room');
+  assert.equal(watcherStart.role, 'spectator');
+  assert.equal(watcherStart.seat, null);
+  assert.equal(watcherStart.token, null);
+  assert.ok(hostStart.state && guestStart.state && watcherStart.state);
+  assert.deepEqual(watcherStart.state, hostStart.state);
+  assert.deepEqual(watcherStart.spectators, [{ name: 'Scout' }]);
+  assert.deepEqual(guestStart.spectators, [{ name: 'Scout' }]);
+});
+
+test('spectators receive mid-match state, poses, chalk, shots, updates, frames, and presence without authority', () => {
+  const { lobby, clock, a, b, code, state, tokens } = table();
+  const s1 = new Peer();
+  const s2 = new Peer();
+
+  say(lobby, s1, { t: 'spectate', v: PROTOCOL + 1, name: 'Old', code });
+  assert.deepEqual(s1.take('error'), { t: 'error', code: 'version' });
+  say(lobby, s1, { t: 'spectate', v: PROTOCOL, name: 'Ghost', code: 'ZZZZZ' });
+  assert.deepEqual(s1.take('error'), { t: 'error', code: 'noRoom' });
+
+  say(lobby, s1, { t: 'spectate', v: PROTOCOL, name: '', code });
+  const joined1 = s1.take('room');
+  assert.equal(joined1.role, 'spectator');
+  assert.equal(joined1.seat, null);
+  assert.equal(joined1.token, null);
+  assert.deepEqual(joined1.state, state);
+  assert.deepEqual(joined1.spectators, [{ name: 'Spectator 1' }]);
+  assert.deepEqual(a.take('spectators').spectators, [{ name: 'Spectator 1' }]);
+  assert.deepEqual(b.take('spectators').spectators, [{ name: 'Spectator 1' }]);
+
+  say(lobby, s2, { t: 'spectate', v: PROTOCOL, name: 'Camera', code });
+  const joined2 = s2.take('room');
+  assert.deepEqual(joined2.spectators, [{ name: 'Spectator 1' }, { name: 'Camera' }]);
+  assert.deepEqual(s1.take('spectators').spectators, [{ name: 'Spectator 1' }, { name: 'Camera' }]);
+  assert.deepEqual(a.take('spectators').spectators, [{ name: 'Spectator 1' }, { name: 'Camera' }]);
+  assert.deepEqual(b.take('spectators').spectators, [{ name: 'Spectator 1' }, { name: 'Camera' }]);
+
+  const p: Pose = { m: 1, ex: 0, ey: 1.5, ez: 1.9, cx: -1, cz: 0.1, dx: 1, dz: 0, el: 0.05, oa: 0, ob: 0, pull: 0.05 };
+  say(lobby, s1, { t: 'pose', p });
+  assert.equal(a.inbox.length, 0);
+  assert.equal(b.inbox.length, 0);
+  assert.equal(s2.inbox.length, 0);
+
+  const cmd = breakOff(state);
+  for (const forbidden of [
+    { t: 'shoot', cmd },
+    { t: 'decide', what: 'putBack' },
+    { t: 'concede' },
+    { t: 'chalk', amount: 0.5 },
+    { t: 'next' },
+  ] as ClientMsg[]) {
+    say(lobby, s1, forbidden);
+    assert.deepEqual(s1.take('reject').state, state);
+  }
+  lobby.handle(s1, '{"t":"dance"}');
+  assert.deepEqual(s1.take('error'), { t: 'error', code: 'bad' });
+
+  say(lobby, a, { t: 'pose', p });
+  assert.deepEqual(b.take('pose'), { t: 'pose', seat: 0, p });
+  assert.deepEqual(s1.take('pose'), { t: 'pose', seat: 0, p });
+  assert.deepEqual(s2.take('pose'), { t: 'pose', seat: 0, p });
+
+  say(lobby, a, { t: 'chalk', amount: 0.5 });
+  assert.equal(a.take('chalk').seat, 0);
+  assert.equal(b.take('chalk').seat, 0);
+  assert.equal(s1.take('chalk').seat, 0);
+  assert.equal(s2.take('chalk').seat, 0);
+
+  const striker = state.turn === 0 ? a : b;
+  say(lobby, striker, { t: 'shoot', cmd });
+  const shotA = a.take('shot');
+  b.take('shot');
+  assert.deepEqual(s1.take('shot'), shotA);
+  assert.deepEqual(s2.take('shot'), shotA);
+
+  lobby.drop(b);
+  assert.deepEqual(a.take('players').players.map((pl) => pl.online), [true, false]);
+  assert.deepEqual(s1.take('players').players.map((pl) => pl.online), [true, false]);
+  assert.deepEqual(s2.take('players').players.map((pl) => pl.online), [true, false]);
+
+  const b2 = new Peer();
+  say(lobby, b2, { t: 'rejoin', v: PROTOCOL, code, token: tokens[1] });
+  const b2Room = b2.take('room');
+  assert.deepEqual(b2Room.spectators, [{ name: 'Spectator 1' }, { name: 'Camera' }]);
+  assert.deepEqual(a.take('players').players.map((pl) => pl.online), [true, true]);
+  assert.deepEqual(s1.take('players').players.map((pl) => pl.online), [true, true]);
+  assert.deepEqual(s2.take('players').players.map((pl) => pl.online), [true, true]);
+
+  clock.now += shotA.result.duration * 1000;
+  say(lobby, a, { t: 'concede' });
+  const over = a.take('update');
+  b2.take('update');
+  assert.deepEqual(s1.take('update'), over);
+  assert.deepEqual(s2.take('update'), over);
+
+  say(lobby, s1, { t: 'next' });
+  assert.deepEqual(s1.take('reject').state, over.state);
+
+  say(lobby, a, { t: 'next' });
+  a.take('players');
+  b2.take('players');
+  assert.deepEqual(s1.take('players').players.map((pl) => pl.ready), [true, false]);
+  s2.take('players');
+
+  say(lobby, b2, { t: 'next' });
+  const nextFrame = a.take('frame');
+  b2.take('frame');
+  assert.deepEqual(s1.take('frame'), nextFrame);
+  assert.deepEqual(s2.take('frame'), nextFrame);
+  a.take('players');
+  b2.take('players');
+  s1.take('players');
+  s2.take('players');
+
+  lobby.drop(s2);
+  assert.deepEqual(a.take('spectators').spectators, [{ name: 'Spectator 1' }]);
+  assert.deepEqual(b2.take('spectators').spectators, [{ name: 'Spectator 1' }]);
+  assert.deepEqual(s1.take('spectators').spectators, [{ name: 'Spectator 1' }]);
+});
+
+test('spectator cap enforces full, spectator drop never starts room TTL, and sweep clears lingering spectators', () => {
+  const { lobby, clock, a, b, code } = table();
+  const watchers: Peer[] = [];
+  for (let i = 0; i < MAX_SPECTATORS; i++) {
+    const w = new Peer();
+    say(lobby, w, { t: 'spectate', v: PROTOCOL, name: `W${i + 1}`, code });
+    const joined = w.take('room');
+    assert.equal(joined.role, 'spectator');
+    assert.equal(joined.spectators.length, i + 1);
+    watchers.push(w);
+  }
+
+  const overflow = new Peer();
+  say(lobby, overflow, { t: 'spectate', v: PROTOCOL, name: 'Overflow', code });
+  assert.deepEqual(overflow.take('error'), { t: 'error', code: 'full' });
+
+  lobby.drop(watchers.pop()!);
+  clock.now += ROOM_TTL_MS * 2;
+  lobby.sweep();
+  assert.equal(lobby.roomCount, 1, 'dropping a spectator must not expire an active room');
+
+  lobby.drop(a);
+  lobby.drop(b);
+  clock.now += ROOM_TTL_MS - 1000;
+  lobby.sweep();
+  assert.equal(lobby.roomCount, 1);
+
+  clock.now += 2000;
+  lobby.sweep();
+  assert.equal(lobby.roomCount, 0, 'rooms with only spectators still expire after all seated players leave');
+
+  for (const w of watchers) {
+    assert.deepEqual(w.take('error'), { t: 'error', code: 'noRoom' });
+    say(lobby, w, { t: 'concede' });
+    assert.deepEqual(w.take('error'), { t: 'error', code: 'noRoom' });
+  }
 });

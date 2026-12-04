@@ -534,3 +534,94 @@ test('WebSocket Lobby tracks online shots, matches, rematch sequence, and ignore
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('WebSocket spectators watch a full online match without creating profiles or mutating ratings/stats', async () => {
+  const dir = makeTempDir();
+  const { app, baseUrl, wsUrl } = await startServer(dir);
+  const clients: WsClient[] = [];
+  try {
+    await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'Alice' }),
+    });
+    await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'ViewerPro' }),
+    });
+
+    const p1 = await WsClient.connect(wsUrl);
+    const p2 = await WsClient.connect(wsUrl);
+    const guestSpec = await WsClient.connect(wsUrl);
+    const loggedSpec = await WsClient.connect(wsUrl);
+    clients.push(p1, p2, guestSpec, loggedSpec);
+
+    p1.send({ t: 'create', v: PROTOCOL, name: 'Alice', bestOf: 1, variant: 'snooker' });
+    const created = await p1.waitFor('room');
+
+    guestSpec.send({ t: 'spectate', v: PROTOCOL, name: 'GuestWatcher', code: created.code });
+    const guestWait = await guestSpec.waitFor('room');
+    assert.equal(guestWait.role, 'spectator');
+    assert.equal(guestWait.seat, null);
+    assert.equal(guestWait.token, null);
+    assert.equal(guestWait.state, null);
+
+    loggedSpec.send({ t: 'spectate', v: PROTOCOL, name: 'ViewerPro', code: created.code });
+    const loggedWait = await loggedSpec.waitFor('room');
+    assert.equal(loggedWait.role, 'spectator');
+    assert.deepEqual(loggedWait.spectators, [{ name: 'GuestWatcher' }, { name: 'ViewerPro' }]);
+
+    p2.send({ t: 'join', v: PROTOCOL, name: 'Bob', code: created.code });
+    const p1Start = await p1.waitFor('room');
+    const p2Start = await p2.waitFor('room');
+    const guestStart = await guestSpec.waitFor('room');
+    const loggedStart = await loggedSpec.waitFor('room');
+    assert.ok(p1Start.state && p2Start.state && guestStart.state && loggedStart.state);
+    assert.deepEqual(guestStart.state, p1Start.state);
+    assert.deepEqual(loggedStart.state, p1Start.state);
+
+    guestSpec.send({ t: 'concede' });
+    const rejected = await guestSpec.waitFor('reject');
+    assert.equal(rejected.state?.phase, 'reds');
+
+    const strikerSeat = p1Start.state.turn;
+    const strikerClient = strikerSeat === 0 ? p1 : p2;
+    strikerClient.send({ t: 'shoot', cmd: makeBreakShot(p1Start.state) });
+    const guestShot = await guestSpec.waitFor('shot');
+    const loggedShot = await loggedSpec.waitFor('shot');
+    await p1.waitFor('shot');
+    await p2.waitFor('shot');
+    assert.equal(guestShot.seat, strikerSeat);
+    assert.equal(loggedShot.seat, strikerSeat);
+
+    p2.send({ t: 'concede' });
+    await p1.waitFor('update');
+    await p2.waitFor('update');
+    const guestOver = await guestSpec.waitFor('update');
+    const loggedOver = await loggedSpec.waitFor('update');
+    assert.equal(guestOver.state.phase, 'over');
+    assert.equal(loggedOver.state.phase, 'over');
+
+    const guestProfileRes = await fetch(`${baseUrl}/api/users/GuestWatcher`);
+    assert.equal(guestProfileRes.status, 404, 'unregistered spectator must not create a user profile');
+
+    const viewerAfter = (await (await fetch(`${baseUrl}/api/users/ViewerPro`)).json()) as UserProfileView;
+    assert.equal(viewerAfter.profile.stats.rating, INITIAL_RATING);
+    assert.equal(viewerAfter.profile.stats.matchesPlayed, 0);
+    assert.equal(viewerAfter.profile.stats.onlineWins, 0);
+    assert.equal(viewerAfter.profile.stats.onlineLosses, 0);
+    assert.equal(viewerAfter.profile.stats.totalShots, 0);
+
+    const board = (await (await fetch(`${baseUrl}/api/leaderboard?scope=online`)).json()) as LeaderboardResponse;
+    assert.equal(board.totalPlayers, 2);
+    assert.deepEqual(
+      board.entries.map((e) => e.username),
+      ['Alice', 'Bob'],
+    );
+  } finally {
+    for (const c of clients) c.close();
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

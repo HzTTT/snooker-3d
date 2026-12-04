@@ -244,12 +244,20 @@ test('computeCameraFraming preserves exact landscape framing and compensates por
 
   assert.equal(computeCameraFraming('down', landscapeAspect, snooker, true).fov, 27);
   assert.equal(computeCameraFraming('follow', landscapeAspect, snooker, false).fov, 48);
+  assert.equal(computeCameraFraming('broadcast', landscapeAspect, snooker, false).fov, 50);
+  assert.equal(computeCameraFraming('broadcast', landscapeAspect, snooker, false).overheadRotate, false);
   assert.equal(computeCameraFraming('overhead', landscapeAspect, snooker, false).fov, 52);
 
   const portraitAspect = 390 / 844;
   const downPortrait = computeCameraFraming('down', portraitAspect, snooker, false);
   assert.ok(downPortrait.fov > 50 && downPortrait.fov <= 66, `expected portrait down FOV in (50, 66], got ${downPortrait.fov}`);
   assert.ok(downPortrait.placeZoomScale > 1 && downPortrait.placeZoomScale <= 1.42);
+
+  const broadcastPortrait = computeCameraFraming('broadcast', portraitAspect, snooker, false);
+  assert.ok(
+    broadcastPortrait.fov > 50 && broadcastPortrait.fov <= 68,
+    `expected portrait broadcast FOV in (50, 68], got ${broadcastPortrait.fov}`,
+  );
 
   const focusPortrait = computeCameraFraming('down', portraitAspect, snooker, true);
   assert.ok(focusPortrait.fov > 27 && focusPortrait.fov <= 46);

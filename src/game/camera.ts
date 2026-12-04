@@ -11,7 +11,7 @@ import type { AimState } from './types.ts';
 const ROOM_MARGIN = 0.42;
 const STAND_Y = 0.84;
 
-export type CameraMode = 'menu' | 'walk' | 'down' | 'overhead' | 'place' | 'follow';
+export type CameraMode = 'menu' | 'walk' | 'down' | 'overhead' | 'place' | 'follow' | 'broadcast';
 
 export interface CameraFraming {
   fov: number;
@@ -33,6 +33,7 @@ export function computeCameraFraming(
     const fov =
       mode === 'down' ? (sightFocus ? 27 : 42)
       : mode === 'follow' ? 48
+      : mode === 'broadcast' ? 50
       : 52;
     return {
       fov,
@@ -51,7 +52,7 @@ export function computeCameraFraming(
   } else if (mode === 'overhead') {
     fov = 52;
   } else {
-    const baseFov = mode === 'follow' ? 48 : 52;
+    const baseFov = mode === 'follow' ? 48 : mode === 'broadcast' ? 50 : 52;
     fov = Math.min(68, Math.round(baseFov * Math.pow(invAspect, 0.42)));
   }
 
@@ -96,6 +97,9 @@ export class CameraRig {
   private readonly desiredUp = new THREE.Vector3(0, 1, 0);
   private readonly shotOrigin = new THREE.Vector3();
   private readonly shotDir = new THREE.Vector3(1, 0, 0);
+  private readonly broadcastCue = new THREE.Vector3();
+  private readonly broadcastDir = new THREE.Vector3(1, 0, 0);
+  private broadcastHasAim = false;
   private menuAngle = 2.65;
   private shotElapsed = 0;
 
@@ -149,6 +153,17 @@ export class CameraRig {
     this.shotElapsed = 0;
     this.shotOrigin.set(cx, this.spec.ballR, cz);
     this.shotDir.set(dx, 0, dz).normalize();
+  }
+
+  setBroadcastTarget(cx: number, cz: number, dx: number, dz: number, hasAim: boolean): void {
+    this.broadcastCue.set(cx, this.spec.ballR, cz);
+    const len = Math.hypot(dx, dz);
+    if (hasAim && len > 1e-4) {
+      this.broadcastDir.set(dx / len, 0, dz / len);
+      this.broadcastHasAim = true;
+    } else {
+      this.broadcastHasAim = false;
+    }
   }
 
   rotateWalk(dYaw: number, dPitch: number): void {
@@ -379,6 +394,34 @@ export class CameraRig {
           THREE.MathUtils.lerp(this.shotOrigin.z + this.shotDir.z * 0.85, focusZ, lift * 0.75),
         );
         lerpRate = 4.2;
+        break;
+      }
+      case 'broadcast': {
+        const cx = this.broadcastHasAim ? this.broadcastCue.x : cueX;
+        const cz = this.broadcastHasAim ? this.broadcastCue.z : cueZ;
+        if (this.broadcastHasAim) {
+          const dist = 1.58;
+          const height = 0.62;
+          this.desiredPos.set(
+            THREE.MathUtils.clamp(cx - this.broadcastDir.x * dist, -ROOM_HX + ROOM_MARGIN, ROOM_HX - ROOM_MARGIN),
+            height,
+            THREE.MathUtils.clamp(cz - this.broadcastDir.z * dist, -ROOM_HZ + ROOM_MARGIN, ROOM_HZ - ROOM_MARGIN),
+          );
+          this.desiredLook.set(
+            cx + this.broadcastDir.x * 0.9,
+            spec.ballR + 0.02,
+            cz + this.broadcastDir.z * 0.9,
+          );
+          lerpRate = 5.5;
+        } else {
+          this.desiredPos.set(
+            THREE.MathUtils.clamp(-spec.hl - 1.15, -ROOM_HX + ROOM_MARGIN, ROOM_HX - ROOM_MARGIN),
+            1.06,
+            THREE.MathUtils.clamp(spec.hw + 0.95, -ROOM_HZ + ROOM_MARGIN, ROOM_HZ - ROOM_MARGIN),
+          );
+          this.desiredLook.set(cx * 0.35, 0.04, cz * 0.35);
+          lerpRate = 4.0;
+        }
         break;
       }
     }

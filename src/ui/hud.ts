@@ -18,7 +18,7 @@ import type {
   UserProfile,
 } from '../../shared/progression.ts';
 import { BEST_OF } from '../../shared/protocol.ts';
-import type { PlayerInfo } from '../../shared/protocol.ts';
+import type { PlayerInfo, RoomRole, SpectatorInfo } from '../../shared/protocol.ts';
 import { ballsOn, pointsRemaining } from '../../shared/rules.ts';
 import type { ChaseOutcomeKind, GameState, Suit } from '../../shared/rules.ts';
 import { getVariant } from '../../shared/variants.ts';
@@ -30,7 +30,7 @@ import { getBridgePostureMeta } from '../game/bridge.ts';
 import type { BridgeAccessoryId, BridgePosture, RestPreference } from '../game/bridge.ts';
 import type { CameraMode } from '../game/camera.ts';
 import type {
-  AiDifficulty, Callout, GameMode, MatchEndSummary, PlayPhase, PracticeDrill, ScreenState, Settings, Stance,
+  AiDifficulty, Callout, GameMode, MatchEndSummary, PlayPhase, PracticeDrill, ScreenState, Settings, TableStance,
 } from '../game/types.ts';
 import type { ViewportProfile } from './viewport.ts';
 
@@ -94,6 +94,7 @@ const ICONS = {
   check: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>',
   spark: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v4"/><path d="M12 17v4"/><path d="M3 12h4"/><path d="M17 12h4"/><circle cx="12" cy="12" r="2.5"/></svg>',
   lock: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
+  spectate: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="3"/></svg>',
 } as const;
 
 type DrawerTab = 'account' | 'armory' | 'achievements' | 'leaderboard' | 'settings';
@@ -175,6 +176,8 @@ interface HudNodes {
   readonly sbRem: HTMLElement;
   readonly sbC8Strip: HTMLElement;
   readonly sbC8Balls: readonly MiniBallSlot[];
+  readonly sbDuelSpec: HTMLElement;
+  readonly sbDuelSpecCount: HTMLElement;
   readonly sbDuelNet: HTMLElement;
   readonly sbDuelNetDot: HTMLElement;
   readonly sbDuelNetMs: HTMLElement;
@@ -182,11 +185,14 @@ interface HudNodes {
   readonly sbChaseTag: HTMLElement;
   readonly sbChaseCells: readonly ChaseCellSlot[];
   readonly sbChaseBalls: readonly MiniBallSlot[];
+  readonly sbChaseSpec: HTMLElement;
+  readonly sbChaseSpecCount: HTMLElement;
   readonly sbChaseNet: HTMLElement;
   readonly sbChaseNetDot: HTMLElement;
   readonly sbChaseNetMs: HTMLElement;
   readonly stanceWalk: HTMLButtonElement;
   readonly stanceDown: HTMLButtonElement;
+  readonly stanceDownLabel: HTMLElement;
   readonly stanceOverhead: HTMLButtonElement;
   readonly toolbarUtils: HTMLElement;
   readonly btnReplay: HTMLButtonElement;
@@ -324,9 +330,10 @@ export interface HudActions {
   onStartPractice(name: string, drill: PracticeDrill, variant: GameVariant, playerCount: number): void;
   onCreateOnline(name: string, bestOf: number, variant: GameVariant, playerCount: number): void;
   onJoinOnline(name: string, code: string): void;
+  onSpectateOnline(name: string, code: string): void;
   onRejoinOnline(): void;
   onLeaveToMenu(): void;
-  onSetStance(stance: Stance): void;
+  onSetStance(stance: TableStance): void;
   onAutoPlace(): void;
   onConfirmPlace(): void;
   onNominate(ball: number): void;
@@ -358,9 +365,11 @@ export interface HudState {
   variant: GameVariant;
   playerCount: number;
   roomCode: string;
-  seat: number;
+  role: RoomRole;
+  seat: number | null;
   bestOf: number;
   players: PlayerInfo[];
+  spectators: SpectatorInfo[];
   game: GameState | null;
   phase: PlayPhase;
   cameraMode: CameraMode;
@@ -407,6 +416,7 @@ export class Hud {
   private selectedDrill: PracticeDrill = 'standard';
   private playerName = 'Player 1';
   private joinCode = '';
+  private preferWatch = false;
 
   private readonly menuEl: HTMLElement;
   private readonly lobbyEl: HTMLElement;
@@ -455,10 +465,11 @@ export class Hud {
   private currentAmbience = true;
   private readonly htmlCache = new WeakMap<HTMLElement, string>();
 
-  constructor(root: HTMLElement, actions: HudActions, initialJoinCode: string) {
+  constructor(root: HTMLElement, actions: HudActions, initialJoinCode: string, initialPreferWatch = false) {
     this.root = root;
     this.actions = actions;
     this.joinCode = initialJoinCode;
+    this.preferWatch = initialPreferWatch;
     if (initialJoinCode) this.menuTab = 'online';
 
     try {
@@ -502,7 +513,7 @@ export class Hud {
         <div class="hud-toolbar interactive" data-role="toolbar">
           <div class="ui-seg-group stance-group">
             <button class="ui-seg" data-stance="walk" data-tip="环视球厅 (1)" data-tip-pos="bottom">${ICONS.walk}<span>环视</span></button>
-            <button class="ui-seg" data-stance="down" data-tip="伏身瞄准 (2)" data-tip-pos="bottom">${ICONS.down}<span>瞄准</span></button>
+            <button class="ui-seg" data-stance="down" data-tip="伏身瞄准 (2)" data-tip-pos="bottom">${ICONS.down}<span data-role="stance-down-label">瞄准</span></button>
             <button class="ui-seg" data-stance="overhead" data-tip="俯视全局 (Tab)" data-tip-pos="bottom">${ICONS.overhead}<span>俯视</span></button>
           </div>
           <div class="toolbar-utils hidden" data-role="toolbar-utils">
@@ -543,6 +554,10 @@ export class Hud {
                 <span data-role="sb-rem-prefix">余</span><strong data-role="sb-rem">0</strong>
               </span>
               <span class="ball-strip hidden" data-role="sb-c8-strip">${c8SlotsHtml}</span>
+              <span class="sb-spec hidden" data-role="sb-duel-spec">
+                ${ICONS.spectate}
+                <span data-role="sb-duel-spec-count">0</span>
+              </span>
               <span class="sb-net hidden" data-role="sb-duel-net">
                 <i class="dot" data-role="sb-duel-net-dot"></i>
                 <span data-role="sb-duel-net-ms"></span>
@@ -555,6 +570,10 @@ export class Hud {
             <div class="sb-chase-cells">${chaseCellSlotsHtml}</div>
             <span class="sb-divider" aria-hidden="true"></span>
             <span class="ball-strip" data-role="sb-chase-balls">${chaseBallSlotsHtml}</span>
+            <span class="sb-spec hidden" data-role="sb-chase-spec">
+              ${ICONS.spectate}
+              <span data-role="sb-chase-spec-count">0</span>
+            </span>
             <span class="sb-net hidden" data-role="sb-chase-net">
               <i class="dot" data-role="sb-chase-net-dot"></i>
               <span data-role="sb-chase-net-ms"></span>
@@ -725,6 +744,8 @@ export class Hud {
       sbRem: this.q('[data-role="sb-rem"]'),
       sbC8Strip: this.q('[data-role="sb-c8-strip"]'),
       sbC8Balls,
+      sbDuelSpec: this.q('[data-role="sb-duel-spec"]'),
+      sbDuelSpecCount: this.q('[data-role="sb-duel-spec-count"]'),
       sbDuelNet: this.q('[data-role="sb-duel-net"]'),
       sbDuelNetDot: this.q('[data-role="sb-duel-net-dot"]'),
       sbDuelNetMs: this.q('[data-role="sb-duel-net-ms"]'),
@@ -732,11 +753,14 @@ export class Hud {
       sbChaseTag: this.q('[data-role="sb-chase-tag"]'),
       sbChaseCells,
       sbChaseBalls,
+      sbChaseSpec: this.q('[data-role="sb-chase-spec"]'),
+      sbChaseSpecCount: this.q('[data-role="sb-chase-spec-count"]'),
       sbChaseNet: this.q('[data-role="sb-chase-net"]'),
       sbChaseNetDot: this.q('[data-role="sb-chase-net-dot"]'),
       sbChaseNetMs: this.q('[data-role="sb-chase-net-ms"]'),
       stanceWalk: this.qb('[data-role="toolbar"] button[data-stance="walk"]'),
       stanceDown: this.qb('[data-role="toolbar"] button[data-stance="down"]'),
+      stanceDownLabel: this.q('[data-role="stance-down-label"]'),
       stanceOverhead: this.qb('[data-role="toolbar"] button[data-stance="overhead"]'),
       toolbarUtils: this.q('[data-role="toolbar-utils"]'),
       btnReplay: this.qb('[data-role="toolbar"] button[data-act="replay"]'),
@@ -1078,6 +1102,7 @@ export class Hud {
       unlocks.unlockedAchievementCount,
       unlocks.totalAchievementCount,
       hasJoinCode ? '1' : '0',
+      this.preferWatch ? '1' : '0',
     ].join('|');
     if (key === this.lastRoomKey && this.menuEl.children.length > 0) return;
     this.lastRoomKey = key;
@@ -1154,12 +1179,15 @@ export class Hud {
         <button class="ui-btn ui-btn--primary ui-btn--block" data-act="start-practice">开始${spec.nameZh}练习</button>
       `;
     } else {
+      const primaryJoin = hasJoinCode && !this.preferWatch;
+      const primaryWatch = hasJoinCode && this.preferWatch;
       controlsHtml = `
         <div class="ui-seg-group">${boButtons}</div>
         <button class="ui-btn ${hasJoinCode ? '' : 'ui-btn--primary'} ui-btn--block" data-act="create-online">${createOnlineLabel}</button>
         <div class="online-join-row">
           <input class="text-input code-input" data-input="code" maxlength="5" value="${escapeAttr(this.joinCode)}" placeholder="5位房间码" />
-          <button class="ui-btn ${hasJoinCode ? 'ui-btn--primary' : ''}" data-act="join-online">加入房间</button>
+          <button class="ui-btn ${primaryJoin ? 'ui-btn--primary' : ''}" data-act="join-online">加入房间</button>
+          <button class="ui-btn ${primaryWatch ? 'ui-btn--primary' : ''}" data-act="spectate-online">${ICONS.spectate}<span>观战</span></button>
         </div>
       `;
     }
@@ -1215,6 +1243,7 @@ export class Hud {
   private renderLobby(st: HudState): void {
     const spec = getVariant(st.variant);
     const matchTag = spec.carryScores ? `共 ${st.bestOf} 局` : `BEST OF ${st.bestOf}`;
+    const isSpectator = st.role === 'spectator';
     const seatRows: string[] = [];
     for (let i = 0; i < st.playerCount; i++) {
       const p = st.players[i];
@@ -1228,16 +1257,41 @@ export class Hud {
       `);
     }
 
+    const spectatorStripHtml =
+      st.spectators.length > 0
+        ? `<div class="spectator-strip">
+             <span class="spectator-strip-label">${ICONS.spectate}<span>观战席 (${st.spectators.length})</span></span>
+             <span class="spectator-strip-names">${st.spectators.map((s) => escapeHtml(s.name)).join(' · ')}</span>
+           </div>`
+        : '';
+
+    const eyebrow = isSpectator
+      ? `观战席 · ${spec.nameZh} · ${st.playerCount}人 · ${matchTag}`
+      : `${spec.nameZh} · ${st.playerCount}人 · ${matchTag}`;
+
+    const desc = isSpectator
+      ? `你正在观战席等候，${st.playerCount}位球手全部入座后将自动进入球台观战。`
+      : `将房间码或邀请链接发送给好友，${st.playerCount}位球手全部入座后立即开局。`;
+
+    const actionsHtml = isSpectator
+      ? `
+          <button class="ui-btn ui-btn--primary ui-btn--block" data-act="copy-watch">复制观战链接</button>
+          <button class="ui-btn ui-btn--block" data-act="leave-menu">退出观战</button>
+        `
+      : `
+          <button class="ui-btn ui-btn--primary ui-btn--block" data-act="copy-invite">复制邀请链接</button>
+          <button class="ui-btn ui-btn--block" data-act="copy-watch">复制观战链接</button>
+          <button class="ui-btn ui-btn--block" data-act="leave-menu">返回主菜单</button>
+        `;
+
     this.setHtml(this.lobbyEl, `
       <div class="lobby-card">
-        <div class="brand-eyebrow">${spec.nameZh} · ${st.playerCount}人 · ${matchTag}</div>
+        <div class="brand-eyebrow">${eyebrow}</div>
         <div class="room-code">${st.roomCode || '-----'}</div>
-        <p class="modal-desc">将房间码或邀请链接发送给好友，${st.playerCount}位球手全部入座后立即开局。</p>
+        <p class="modal-desc">${desc}</p>
         <div class="seat-list">${seatRows.join('')}</div>
-        <div class="modal-actions">
-          <button class="ui-btn ui-btn--primary ui-btn--block" data-act="copy-invite">复制邀请链接</button>
-          <button class="ui-btn ui-btn--block" data-act="leave-menu">返回主菜单</button>
-        </div>
+        ${spectatorStripHtml}
+        <div class="modal-actions">${actionsHtml}</div>
       </div>
     `);
   }
@@ -1256,8 +1310,14 @@ export class Hud {
     n.sbChase.classList.toggle('hidden', !isChase);
 
     const onlineMode = st.mode === 'online';
+    const isSpectator = st.role === 'spectator';
     const isConnected = st.connection === 'connected';
     const rttLabel = `${st.rttMs}ms`;
+    const showSpecPill = onlineMode && (st.spectators.length > 0 || isSpectator);
+    const specTooltip =
+      st.spectators.length > 0
+        ? `观战 (${st.spectators.length}): ${st.spectators.map((s) => s.name).join('、')}`
+        : '观战中';
 
     let bannerText = '';
     let bannerTone: 'gold' | 'warn' | 'foul' = 'gold';
@@ -1274,6 +1334,13 @@ export class Hud {
       n.sbF0.textContent = String(g.frames[0]);
       n.sbBo.textContent = ` · BO${st.bestOf} · `;
       n.sbF1.textContent = String(g.frames[1]);
+
+      n.sbDuelSpec.classList.toggle('hidden', !showSpecPill);
+      if (showSpecPill) {
+        n.sbDuelSpec.classList.toggle('is-spectating', isSpectator);
+        n.sbDuelSpecCount.textContent = String(st.spectators.length);
+        n.sbDuelSpec.title = specTooltip;
+      }
 
       n.sbDuelNet.classList.toggle('hidden', !onlineMode);
       if (onlineMode) {
@@ -1400,6 +1467,13 @@ export class Hud {
         });
       }
 
+      n.sbChaseSpec.classList.toggle('hidden', !showSpecPill);
+      if (showSpecPill) {
+        n.sbChaseSpec.classList.toggle('is-spectating', isSpectator);
+        n.sbChaseSpecCount.textContent = String(st.spectators.length);
+        n.sbChaseSpec.title = specTooltip;
+      }
+
       n.sbChaseNet.classList.toggle('hidden', !onlineMode);
       if (onlineMode) {
         n.sbChaseNetDot.classList.toggle('online', isConnected);
@@ -1424,7 +1498,15 @@ export class Hud {
     n.eventBanner.classList.toggle('is-visible', bannerText.length > 0);
 
     n.stanceWalk.classList.toggle('is-active', st.cameraMode === 'walk');
-    n.stanceDown.classList.toggle('is-active', st.cameraMode === 'down');
+    n.stanceDown.dataset.stance = isSpectator ? 'broadcast' : 'down';
+    n.stanceDown.dataset.tip = isSpectator ? '导播跟随 (2)' : '伏身瞄准 (2)';
+    n.stanceDownLabel.textContent = isSpectator ? '跟随' : '瞄准';
+    n.stanceDown.classList.toggle(
+      'is-active',
+      isSpectator
+        ? st.cameraMode === 'broadcast' || st.cameraMode === 'follow'
+        : st.cameraMode === 'down',
+    );
     n.stanceOverhead.classList.toggle('is-active', st.cameraMode === 'overhead');
 
     const showPracticeUtils = st.mode === 'practice';
@@ -1521,6 +1603,14 @@ export class Hud {
     let statusText = '';
     if (phase.kind === 'stroke' && phase.replay) {
       statusText = '回放中';
+    } else if (isSpectator) {
+      if (phase.kind === 'stroke') {
+        const strikerName = st.players[phase.seat]?.name || `Player ${phase.seat + 1}`;
+        statusText = `观战中 · ${strikerName} 出杆`;
+      } else if (phase.kind === 'spectate') {
+        const activeName = st.players[g.turn]?.name || `Player ${g.turn + 1}`;
+        statusText = g.inHand ? `观战中 · ${activeName} 摆球中` : `观战中 · 轮到 ${activeName} 击球`;
+      }
     } else if (phase.kind === 'wait' && phase.aiThinking) {
       statusText = '对手思考中…';
     }
@@ -1538,32 +1628,47 @@ export class Hud {
     }
     const touchUi = st.viewport.touchCapable || st.viewport.compactHud;
     const variant = st.game.variant;
-    const key = `${variant}|${touchUi ? '1' : '0'}`;
+    const key = `${variant}|${touchUi ? '1' : '0'}|${st.role}`;
     this.helpEl.classList.remove('hidden');
     if (key === this.lastHelpKey && this.helpEl.childElementCount > 0) return;
     this.lastHelpKey = key;
 
     const spec = getVariant(variant);
-    const controlsHtml = touchUi
-      ? `
-        <span class="kbd">单指拖拽</span><span>伏身瞄准与调视线；俯视点击或拖动球台瞄准</span>
-        <span class="kbd">双指捏合</span><span>缩放镜头与侧看袋口；环视模式双指走动</span>
-        <span class="kbd">左侧拉杆</span><span>下拉蓄力松开出杆，推回顶部或点取消</span>
-        <span class="kbd">右下白球</span><span>展开调整击球点加塞与球杆仰角</span>
-        <span class="kbd">精调 / 聚焦</span><span>慢速微调瞄准或贴杆收窄视野</span>
-        <span class="kbd">拖动摆球</span><span>自由球时拖动预览，点确认落位</span>
-      `
-      : `
-        <span class="kbd">左键拖拽 / A D</span><span>水平瞄准与视线高度 (按住 Shift 精调)</span>
-        <span class="kbd">右键拖拽</span><span>围绕母球侧身观察袋口，松开回正</span>
-        <span class="kbd">拉杆 / Space</span><span>下拉蓄力松开出杆，右键或 Esc 取消</span>
-        <span class="kbd">F / C</span><span>贴杆聚焦瞄准 / 试杆预演节奏</span>
-        <span class="kbd">G</span><span>切换手架 / 架杆器（自动 · 架杆 · 徒手）</span>
-        <span class="kbd">I J K L / X</span><span>调整高低杆与左右塞 / 归中</span>
-        <span class="kbd">Q / E</span><span>抬高 / 降低球杆仰角</span>
-        <span class="kbd">1 / 2 / Tab</span><span>环视 / 伏身瞄准 / 俯视全局</span>
-        <span class="kbd">R / Z</span><span>回放上一杆 / 练习模式撤销</span>
-      `;
+    const controlsHtml =
+      st.role === 'spectator'
+        ? touchUi
+          ? `
+            <span class="kbd">顶部视角</span><span>切换环视 / 导播跟随 / 俯视全局</span>
+            <span class="kbd">单指拖拽</span><span>环视模式下自由转动观赛视角</span>
+            <span class="kbd">双指捏合</span><span>环视模式下在球厅内走动缩放</span>
+            <span class="kbd">回放按钮</span><span>重看上一杆精彩击球过程</span>
+          `
+          : `
+            <span class="kbd">1 / 2 / Tab</span><span>切换环视 / 导播跟随 / 俯视全局</span>
+            <span class="kbd">W A S D / 拖拽</span><span>环视模式下在球厅内自由漫游与观察</span>
+            <span class="kbd">R</span><span>回放上一杆击球过程</span>
+            <span class="kbd">Esc</span><span>打开暂停菜单与复制观战链接</span>
+          `
+        : touchUi
+          ? `
+            <span class="kbd">单指拖拽</span><span>伏身瞄准与调视线；俯视点击或拖动球台瞄准</span>
+            <span class="kbd">双指捏合</span><span>缩放镜头与侧看袋口；环视模式双指走动</span>
+            <span class="kbd">左侧拉杆</span><span>下拉蓄力松开出杆，推回顶部或点取消</span>
+            <span class="kbd">右下白球</span><span>展开调整击球点加塞与球杆仰角</span>
+            <span class="kbd">精调 / 聚焦</span><span>慢速微调瞄准或贴杆收窄视野</span>
+            <span class="kbd">拖动摆球</span><span>自由球时拖动预览，点确认落位</span>
+          `
+          : `
+            <span class="kbd">左键拖拽 / A D</span><span>水平瞄准与视线高度 (按住 Shift 精调)</span>
+            <span class="kbd">右键拖拽</span><span>围绕母球侧身观察袋口，松开回正</span>
+            <span class="kbd">拉杆 / Space</span><span>下拉蓄力松开出杆，右键或 Esc 取消</span>
+            <span class="kbd">F / C</span><span>贴杆聚焦瞄准 / 试杆预演节奏</span>
+            <span class="kbd">G</span><span>切换手架 / 架杆器（自动 · 架杆 · 徒手）</span>
+            <span class="kbd">I J K L / X</span><span>调整高低杆与左右塞 / 归中</span>
+            <span class="kbd">Q / E</span><span>抬高 / 降低球杆仰角</span>
+            <span class="kbd">1 / 2 / Tab</span><span>环视 / 伏身瞄准 / 俯视全局</span>
+            <span class="kbd">R / Z</span><span>回放上一杆 / 练习模式撤销</span>
+          `;
 
     let rulesHtml = '';
     if (spec.family === 'snooker') {
@@ -1649,11 +1754,12 @@ export class Hud {
     const matchWinnerName = matchOver
       ? st.players[st.phase.matchWinner]?.name || `Player ${st.phase.matchWinner + 1}`
       : winnerName;
-    const myReady = st.mode === 'online' && Boolean(st.players[st.seat]?.ready);
+    const isSpectator = st.role === 'spectator';
+    const myReady = st.mode === 'online' && st.seat !== null && Boolean(st.players[st.seat]?.ready);
     const readyCount = st.players.filter((p) => p.ready).length;
     const readyLabel = `已准备 ${readyCount}/${st.playerCount}，等待确认...`;
 
-    const matchSummaryHtml = matchOver ? renderMatchSummaryHtml(st.lastMatchSummary) : '';
+    const matchSummaryHtml = matchOver && !isSpectator ? renderMatchSummaryHtml(st.lastMatchSummary) : '';
 
     if (spec.family === 'chase') {
       const kindLabel = g.lastChaseKind ? CHASE_KIND_ZH[g.lastChaseKind] : '本盘结算';
@@ -1672,20 +1778,30 @@ export class Hud {
         `);
       }
 
+      const onlineDescHtml = isSpectator
+        ? `<p class="modal-desc">观战中 · 等待球手准备下一局 (${readyCount}/${st.playerCount})</p>`
+        : st.mode === 'online'
+          ? `<p class="modal-desc">联机准备进度：已准备 ${readyCount}/${st.playerCount}</p>`
+          : '';
+
       this.setHtml(this.overEl, `
         <div class="modal-card" style="text-align:center">
           <div class="brand-eyebrow">${matchOver ? `MATCH COMPLETE · ${spec.nameZh}结算` : `RACK ${g.frameNo}/${st.bestOf} · ${kindLabel}`}</div>
           <h2>${escapeHtml(matchOver ? matchWinnerName : winnerName)} ${matchOver ? '总分夺冠' : `获胜 (${kindLabel})`}</h2>
           <div class="chase-summary">${rows.join('')}</div>
           ${matchSummaryHtml}
-          ${st.mode === 'online' ? `<p class="modal-desc">联机准备进度：已准备 ${readyCount}/${st.playerCount}</p>` : ''}
+          ${onlineDescHtml}
           <div class="modal-actions">
-            <button class="ui-btn ui-btn--primary ui-btn--block" data-act="next-frame" ${myReady ? 'disabled' : ''}>
-              ${myReady ? readyLabel : matchOver ? '再来一场' : '开始下一盘'}
-            </button>
+            ${
+              isSpectator
+                ? ''
+                : `<button class="ui-btn ui-btn--primary ui-btn--block" data-act="next-frame" ${myReady ? 'disabled' : ''}>
+                     ${myReady ? readyLabel : matchOver ? '再来一场' : '开始下一盘'}
+                   </button>`
+            }
             ${matchOver ? '<button class="ui-btn ui-btn--block" data-act="open-hub" data-hub="leaderboard">查看排行榜</button>' : ''}
             ${st.canReplay ? '<button class="ui-btn ui-btn--block" data-act="replay">回放决胜一杆</button>' : ''}
-            <button class="ui-btn ui-btn--block" data-act="leave-menu">返回主菜单</button>
+            <button class="ui-btn ui-btn--block" data-act="leave-menu">${isSpectator ? '退出观战' : '返回主菜单'}</button>
           </div>
         </div>
       `);
@@ -1702,14 +1818,19 @@ export class Hud {
         <div class="brand-eyebrow">${matchOver ? 'MATCH COMPLETE · 比赛结束' : `FRAME ${g.frameNo} COMPLETE`}</div>
         <h2>${escapeHtml(matchOver ? matchWinnerName : winnerName)} 获胜</h2>
         <p class="modal-desc">${scoreText}</p>
+        ${isSpectator ? `<p class="modal-desc">观战中 · 等待球手准备下一局 (${readyCount}/${st.playerCount})</p>` : ''}
         ${matchSummaryHtml}
         <div class="modal-actions">
-          <button class="ui-btn ui-btn--primary ui-btn--block" data-act="next-frame" ${myReady ? 'disabled' : ''}>
-            ${myReady ? readyLabel : matchOver ? '再来一场' : '开始下一局'}
-          </button>
+          ${
+            isSpectator
+              ? ''
+              : `<button class="ui-btn ui-btn--primary ui-btn--block" data-act="next-frame" ${myReady ? 'disabled' : ''}>
+                   ${myReady ? readyLabel : matchOver ? '再来一场' : '开始下一局'}
+                 </button>`
+          }
           ${matchOver ? '<button class="ui-btn ui-btn--block" data-act="open-hub" data-hub="leaderboard">查看排行榜</button>' : ''}
           ${st.canReplay ? '<button class="ui-btn ui-btn--block" data-act="replay">回放决胜一杆</button>' : ''}
-          <button class="ui-btn ui-btn--block" data-act="leave-menu">返回主菜单</button>
+          <button class="ui-btn ui-btn--block" data-act="leave-menu">${isSpectator ? '退出观战' : '返回主菜单'}</button>
         </div>
       </div>
     `);
@@ -1725,19 +1846,34 @@ export class Hud {
     this.pauseEl.classList.remove('hidden');
     const s = st.settings;
     const touchUi = st.viewport.touchCapable || st.viewport.compactHud;
+    const isSpectator = st.role === 'spectator';
     const pauseKey = [
       s.quality,
       s.ambience ? '1' : '0',
       st.mode,
+      st.role,
+      st.roomCode,
+      st.spectators.length,
       st.game?.phase === 'over' ? '1' : '0',
       touchUi ? '1' : '0',
     ].join('|');
 
     if (pauseKey !== this.lastPauseKey || this.pauseEl.childElementCount === 0) {
       this.lastPauseKey = pauseKey;
+      const roomStripHtml =
+        st.mode === 'online' && st.roomCode
+          ? `<div class="pause-room-strip">
+               <div class="pause-room-meta">
+                 <span>房间码 <strong>${escapeHtml(st.roomCode)}</strong></span>
+                 <span>观战 <strong>${st.spectators.length}</strong></span>
+               </div>
+               <button class="ui-ghost" data-act="copy-watch">${ICONS.spectate}<span>复制观战链接</span></button>
+             </div>`
+          : '';
       this.pauseEl.innerHTML = `
         <div class="modal-card">
           <h2>暂停与设置</h2>
+          ${roomStripHtml}
           <div class="setting-row">
             <span>画质预设</span>
             <div class="ui-seg-group setting-quality-group">
@@ -1762,10 +1898,10 @@ export class Hud {
             <input type="range" min="4" max="20" value="${Math.round(s.sensitivity * 10)}" data-range="sens" />
           </div>
           <div class="modal-actions">
-            <button class="ui-btn ui-btn--primary ui-btn--block" data-act="pause">继续游戏</button>
+            <button class="ui-btn ui-btn--primary ui-btn--block" data-act="pause">${isSpectator ? '继续观战' : '继续游戏'}</button>
             <button class="ui-btn ui-btn--block" data-act="open-hub" data-hub="armory">馆藏与装备</button>
-            ${st.mode !== 'practice' && st.game?.phase !== 'over' ? '<button class="ui-btn ui-btn--danger ui-btn--block" data-act="concede">认输本局</button>' : ''}
-            <button class="ui-btn ui-btn--block" data-act="leave-menu">返回主菜单</button>
+            ${!isSpectator && st.mode !== 'practice' && st.game?.phase !== 'over' ? '<button class="ui-btn ui-btn--danger ui-btn--block" data-act="concede">认输本局</button>' : ''}
+            <button class="ui-btn ui-btn--block" data-act="leave-menu">${isSpectator ? '退出观战' : '返回主菜单'}</button>
           </div>
         </div>
       `;
@@ -2439,7 +2575,7 @@ export class Hud {
     this.holdFired = false;
   }
 
-  private copyTextWithFallback(text: string, code: string): void {
+  private copyTextWithFallback(text: string, code: string, label = '邀请链接'): void {
     const fallbackCopy = (): boolean => {
       try {
         const ta = document.createElement('textarea');
@@ -2459,16 +2595,16 @@ export class Hud {
 
     if (window.isSecureContext && navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(text).then(
-        () => this.showToast(`邀请链接已复制 (${code})`),
+        () => this.showToast(`${label}已复制 (${code})`),
         () => {
           const ok = fallbackCopy();
-          this.showToast(ok ? `邀请链接已复制 (${code})` : `复制失败，请手动分享房间码 ${code}`, 2800);
+          this.showToast(ok ? `${label}已复制 (${code})` : `复制失败，请手动分享房间码 ${code}`, 2800);
         },
       );
       return;
     }
     const ok = fallbackCopy();
-    this.showToast(ok ? `邀请链接已复制 (${code})` : `复制失败，请手动分享房间码 ${code}`, 2800);
+    this.showToast(ok ? `${label}已复制 (${code})` : `复制失败，请手动分享房间码 ${code}`, 2800);
   }
 
   private bindGlobalClicks(): void {
@@ -2562,7 +2698,10 @@ export class Hud {
           ?.classList.toggle('ui-btn--primary', !hasCode);
         this.menuEl
           .querySelector<HTMLElement>('button[data-act="join-online"]')
-          ?.classList.toggle('ui-btn--primary', hasCode);
+          ?.classList.toggle('ui-btn--primary', hasCode && !this.preferWatch);
+        this.menuEl
+          .querySelector<HTMLElement>('button[data-act="spectate-online"]')
+          ?.classList.toggle('ui-btn--primary', hasCode && this.preferWatch);
       } else if (target.dataset.range === 'volume') {
         this.actions.onUpdateSettings({ volume: Number(target.value) / 100 });
       } else if (target.dataset.range === 'sens') {
@@ -2684,7 +2823,7 @@ export class Hud {
         return;
       }
       if (btn.dataset.stance) {
-        this.actions.onSetStance(btn.dataset.stance as Stance);
+        this.actions.onSetStance(btn.dataset.stance as TableStance);
         return;
       }
       if (btn.dataset.nom) {
@@ -2767,13 +2906,31 @@ export class Hud {
           this.actions.onJoinOnline(this.playerName.trim() || 'Player 1', code);
           break;
         }
+        case 'spectate-online': {
+          const code = this.joinCode.trim().toUpperCase();
+          if (code.length !== 5) {
+            this.showToast('请输入 5 位房间码');
+            return;
+          }
+          const trimmed = this.playerName.trim();
+          this.actions.onSpectateOnline(trimmed === 'Player 1' ? '' : trimmed, code);
+          break;
+        }
         case 'rejoin':
           this.actions.onRejoinOnline();
           break;
         case 'copy-invite': {
-          const code = this.lobbyEl.querySelector('.room-code')?.textContent?.trim() ?? '';
+          const code = this.lastState?.roomCode || this.lobbyEl.querySelector('.room-code')?.textContent?.trim() || '';
+          if (!code) break;
           const url = `${location.origin}${location.pathname}?room=${code}`;
-          this.copyTextWithFallback(url, code);
+          this.copyTextWithFallback(url, code, '邀请链接');
+          break;
+        }
+        case 'copy-watch': {
+          const code = this.lastState?.roomCode || this.lobbyEl.querySelector('.room-code')?.textContent?.trim() || '';
+          if (!code) break;
+          const url = `${location.origin}${location.pathname}?watch=${code}`;
+          this.copyTextWithFallback(url, code, '观战链接');
           break;
         }
         case 'leave-menu':

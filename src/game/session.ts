@@ -2,7 +2,7 @@ import { CHALK_AI_THRESHOLD, CHALK_INITIAL } from '../../shared/chalk.ts';
 import { Match } from '../../shared/match.ts';
 import type { ShotCmd, ShotResult } from '../../shared/match.ts';
 import { PROTOCOL, WS_CLOSE_REPLACED } from '../../shared/protocol.ts';
-import type { ClientMsg, PlayerInfo, Pose, RoomError, ServerMsg } from '../../shared/protocol.ts';
+import type { ClientMsg, PlayerInfo, Pose, RoomError, RoomRole, ServerMsg, SpectatorInfo } from '../../shared/protocol.ts';
 import type { Call, GameState } from '../../shared/rules.ts';
 import { getVariant } from '../../shared/variants.ts';
 import type { GameVariant } from '../../shared/variants.ts';
@@ -11,17 +11,20 @@ import type { AiDifficulty, GameMode, PracticeDrill } from './types.ts';
 
 export interface RoomSnapshot {
   code: string;
-  seat: number;
+  role: RoomRole;
+  seat: number | null;
   bestOf: number;
   variant: GameVariant;
   playerCount: number;
   players: PlayerInfo[];
+  spectators: SpectatorInfo[];
   state: GameState | null;
 }
 
 export interface SessionCallbacks {
   onRoom(room: RoomSnapshot): void;
   onPlayers(players: PlayerInfo[]): void;
+  onSpectators?(spectators: SpectatorInfo[]): void;
   onFrame(state: GameState): void;
   onShot(seat: number, cmd: ShotCmd, result: ShotResult): void;
   onUpdate(state: GameState, calls: Call[]): void;
@@ -34,11 +37,13 @@ export interface SessionCallbacks {
 
 export interface GameSession {
   readonly mode: GameMode;
-  readonly seat: number;
+  readonly role: RoomRole;
+  readonly seat: number | null;
   readonly bestOf: number;
   readonly variant: GameVariant;
   readonly playerCount: number;
   readonly players: PlayerInfo[];
+  readonly spectators: SpectatorInfo[];
   readonly state: GameState | null;
   shoot(cmd: ShotCmd): void;
   decide(what: 'putBack' | 'replace'): void;
@@ -82,11 +87,13 @@ const AI_NAMES: Record<AiDifficulty, readonly [string, string]> = {
 
 export class LocalSession implements GameSession {
   readonly mode: 'practice' | 'ai';
+  readonly role: RoomRole = 'player';
   readonly seat = 0;
   readonly bestOf: number;
   readonly variant: GameVariant;
   readonly playerCount: number;
   players: PlayerInfo[];
+  readonly spectators: SpectatorInfo[] = [];
   state: GameState;
 
   private readonly cb: SessionCallbacks;
@@ -151,11 +158,13 @@ export class LocalSession implements GameSession {
 
     this.cb.onRoom({
       code: mode === 'practice' ? 'PRACTICE' : 'VS-AI',
+      role: this.role,
       seat: 0,
       bestOf,
       variant: this.variant,
       playerCount: this.playerCount,
       players: this.players,
+      spectators: this.spectators,
       state: this.state,
     });
   }
@@ -392,15 +401,18 @@ export function clearSavedOnlineSeat(): void {
 export type OnlineConnectAction =
   | { kind: 'create'; name: string; bestOf: number; variant?: GameVariant; playerCount?: number }
   | { kind: 'join'; name: string; code: string }
+  | { kind: 'spectate'; name: string; code: string }
   | { kind: 'rejoin'; code: string; token: string; name?: string };
 
 export class OnlineSession implements GameSession {
   readonly mode = 'online' as const;
-  seat = 0;
+  role: RoomRole;
+  seat: number | null;
   bestOf = 3;
   variant: GameVariant = 'snooker';
   playerCount = 2;
   players: PlayerInfo[] = [];
+  spectators: SpectatorInfo[] = [];
   state: GameState | null = null;
   code = '';
 
@@ -419,6 +431,8 @@ export class OnlineSession implements GameSession {
   constructor(action: OnlineConnectAction, cb: SessionCallbacks) {
     this.cb = cb;
     this.playerName = action.name ?? '';
+    this.role = action.kind === 'spectate' ? 'spectator' : 'player';
+    this.seat = action.kind === 'spectate' ? null : 0;
     if (action.kind === 'create') {
       this.variant = action.variant ?? 'snooker';
       this.playerCount = action.playerCount ?? getVariant(this.variant).defaultPlayers;
@@ -427,26 +441,32 @@ export class OnlineSession implements GameSession {
   }
 
   shoot(cmd: ShotCmd): void {
+    if (this.role !== 'player') return;
     this.send({ t: 'shoot', cmd });
   }
 
   decide(what: 'putBack' | 'replace'): void {
+    if (this.role !== 'player') return;
     this.send({ t: 'decide', what });
   }
 
   concede(): void {
+    if (this.role !== 'player') return;
     this.send({ t: 'concede' });
   }
 
   next(): void {
+    if (this.role !== 'player') return;
     this.send({ t: 'next' });
   }
 
   chalk(amount: number): void {
+    if (this.role !== 'player') return;
     this.send({ t: 'chalk', amount });
   }
 
   sendPose(pose: Pose): void {
+    if (this.role !== 'player') return;
     const now = performance.now();
     if (now - this.lastPoseAt < 65) return;
     this.lastPoseAt = now;
@@ -493,6 +513,8 @@ export class OnlineSession implements GameSession {
         });
       } else if (action.kind === 'join') {
         this.send({ t: 'join', v: PROTOCOL, name: action.name, code: action.code });
+      } else if (action.kind === 'spectate') {
+        this.send({ t: 'spectate', v: PROTOCOL, name: action.name, code: action.code });
       } else {
         this.send({ t: 'rejoin', v: PROTOCOL, code: action.code, token: action.token });
       }
@@ -519,17 +541,23 @@ export class OnlineSession implements GameSession {
       if (this.disposed) return;
       if (ev.code === WS_CLOSE_REPLACED) {
         this.replaced = true;
-        clearSavedOnlineSeat();
+        if (this.role === 'player') clearSavedOnlineSeat();
         this.cb.onConnection?.('offline', 0);
         this.cb.onError('disconnected');
         return;
       }
       this.cb.onConnection?.('offline', this.rttMs);
-      if (this.code && this.token && !this.replaced) {
+      if (this.role === 'player' && this.code && this.token && !this.replaced) {
         const delay = Math.min(8000, 600 * 2 ** this.reconnectAttempt);
         this.reconnectAttempt++;
         this.reconnectTimer = setTimeout(() => {
           this.connect({ kind: 'rejoin', code: this.code, token: this.token, name: this.playerName });
+        }, delay);
+      } else if (this.role === 'spectator' && this.code && !this.replaced) {
+        const delay = Math.min(8000, 600 * 2 ** this.reconnectAttempt);
+        this.reconnectAttempt++;
+        this.reconnectTimer = setTimeout(() => {
+          this.connect({ kind: 'spectate', code: this.code, name: this.playerName });
         }, delay);
       } else {
         this.cb.onError('disconnected');
@@ -541,34 +569,44 @@ export class OnlineSession implements GameSession {
     switch (msg.t) {
       case 'room':
         this.code = msg.code;
+        this.role = msg.role;
         this.seat = msg.seat;
-        this.token = msg.token;
+        this.token = msg.role === 'player' ? msg.token : '';
         this.bestOf = msg.bestOf;
         this.variant = msg.variant;
         this.playerCount = msg.playerCount;
         this.players = msg.players;
+        this.spectators = msg.spectators;
         this.state = msg.state;
-        try {
-          sessionStorage.setItem(
-            SESSION_KEY,
-            JSON.stringify({ code: msg.code, token: msg.token, name: this.playerName }),
-          );
-        } catch {
-          void 0;
+        if (msg.role === 'player') {
+          try {
+            sessionStorage.setItem(
+              SESSION_KEY,
+              JSON.stringify({ code: msg.code, token: msg.token, name: this.playerName }),
+            );
+          } catch {
+            void 0;
+          }
         }
         this.cb.onRoom({
           code: msg.code,
+          role: msg.role,
           seat: msg.seat,
           bestOf: msg.bestOf,
           variant: msg.variant,
           playerCount: msg.playerCount,
           players: msg.players,
+          spectators: msg.spectators,
           state: msg.state,
         });
         return;
       case 'players':
         this.players = msg.players;
         this.cb.onPlayers(msg.players);
+        return;
+      case 'spectators':
+        this.spectators = msg.spectators;
+        this.cb.onSpectators?.(msg.spectators);
         return;
       case 'frame':
         this.state = msg.state;
@@ -598,7 +636,10 @@ export class OnlineSession implements GameSession {
         }
         return;
       case 'error':
-        if (msg.code === 'noRoom') clearSavedOnlineSeat();
+        if (msg.code === 'noRoom') {
+          this.code = '';
+          if (this.role === 'player') clearSavedOnlineSeat();
+        }
         this.cb.onError(msg.code);
         return;
       case 'pong':

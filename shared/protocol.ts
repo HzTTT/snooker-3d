@@ -5,7 +5,10 @@ import type { GameVariant } from './variants.ts';
 export const PROTOCOL = 1;
 export const BEST_OF = [1, 3, 5, 7, 9] as const;
 export const NAME_MAX = 16;
+export const MAX_SPECTATORS = 16;
 export const WS_CLOSE_REPLACED = 4000;
+
+export type RoomRole = 'player' | 'spectator';
 
 export interface Pose {
   m: number;
@@ -21,11 +24,16 @@ export interface PlayerInfo {
   ready: boolean;
 }
 
+export interface SpectatorInfo {
+  name: string;
+}
+
 export type RoomError = 'noRoom' | 'full' | 'bad' | 'version';
 
 export type ClientMsg =
   | { t: 'create'; v: number; name: string; bestOf: number; variant?: GameVariant; playerCount?: number }
   | { t: 'join'; v: number; name: string; code: string }
+  | { t: 'spectate'; v: number; name: string; code: string }
   | { t: 'rejoin'; v: number; code: string; token: string }
   | { t: 'shoot'; cmd: ShotCmd }
   | { t: 'decide'; what: 'putBack' | 'replace' }
@@ -35,19 +43,24 @@ export type ClientMsg =
   | { t: 'chalk'; amount: number }
   | { t: 'ping'; ts: number };
 
+export type RoomMsg = {
+  t: 'room';
+  code: string;
+  bestOf: number;
+  variant: GameVariant;
+  playerCount: number;
+  players: PlayerInfo[];
+  spectators: SpectatorInfo[];
+  state: GameState | null;
+} & (
+  | { role: 'player'; seat: number; token: string }
+  | { role: 'spectator'; seat: null; token: null }
+);
+
 export type ServerMsg =
-  | {
-      t: 'room';
-      code: string;
-      seat: number;
-      token: string;
-      bestOf: number;
-      variant: GameVariant;
-      playerCount: number;
-      players: PlayerInfo[];
-      state: GameState | null;
-    }
+  | RoomMsg
   | { t: 'players'; players: PlayerInfo[] }
+  | { t: 'spectators'; spectators: SpectatorInfo[] }
   | { t: 'frame'; state: GameState }
   | { t: 'shot'; seat: number; cmd: ShotCmd; result: ShotResult }
   | { t: 'update'; state: GameState; calls: Call[] }

@@ -91,8 +91,14 @@ test('LocalSession supports chinese8 practice mode with undo, endgame rerack, an
   );
 
   assert.ok(roomSnap !== null);
+  assert.equal((roomSnap as RoomSnapshot).role, 'player');
+  assert.equal((roomSnap as RoomSnapshot).seat, 0);
+  assert.deepEqual((roomSnap as RoomSnapshot).spectators, []);
   assert.equal((roomSnap as RoomSnapshot).variant, 'chinese8');
   assert.equal((roomSnap as RoomSnapshot).playerCount, 2);
+  assert.equal(session.role, 'player');
+  assert.equal(session.seat, 0);
+  assert.deepEqual(session.spectators, []);
   assert.equal(session.variant, 'chinese8');
   assert.equal(session.playerCount, 2);
   assert.ok(latest !== null);
