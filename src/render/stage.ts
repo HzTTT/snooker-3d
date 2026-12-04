@@ -16,6 +16,7 @@ import { TableEffects } from './effects.ts';
 import type { Engine, MaterialTier, Quality, QualityName } from './engine.ts';
 import { createMaterials, disposeMaterials, setLightLevel, setVariantUniforms } from './materials.ts';
 import type { Materials } from './materials.ts';
+import { RefereeView } from './refereeMesh.ts';
 import { BED_RADIANCE, LAMP_H, buildRoom } from './roomMesh.ts';
 import type { Room, TrophyRoomState } from './roomMesh.ts';
 import { buildTable, disposeTable, setTableChalkColor } from './tableMesh.ts';
@@ -39,6 +40,7 @@ export class Stage {
   readonly rivalCue: CueView;
   readonly bridgeHand: BridgeHandView;
   readonly avatars: AvatarPool;
+  readonly referee: RefereeView;
   readonly effects: TableEffects;
   readonly rivalTag: THREE.Sprite;
   private readonly engine: Engine;
@@ -77,13 +79,15 @@ export class Stage {
     this.bridgeHand = new BridgeHandView(q.materialTier);
     this.avatars = new AvatarPool(this.materialTier, this.textureScale, inferQualityName(q));
     this.avatars.setBallRadius(this.variant.table.ballR);
+    this.referee = new RefereeView(this.materialTier, this.textureScale, inferQualityName(q));
+    this.referee.setBallRadius(this.variant.table.ballR);
     this.rivalTag = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthWrite: false, opacity: 0.85 }));
     this.rivalTag.scale.set(0.34, 0.085, 1);
     this.rivalTag.visible = false;
     this.scene.background = new THREE.Color(0x040404);
     this.scene.add(
       this.room.group, this.tableGroup, this.balls.group, this.cue.group, this.rivalCue.group,
-      this.bridgeHand.group, this.avatars.group, this.effects.group, this.rivalTag,
+      this.bridgeHand.group, this.avatars.group, this.referee.group, this.effects.group, this.rivalTag,
     );
     this.collectEnvMaterials();
     this.applyQuality();
@@ -145,6 +149,7 @@ export class Stage {
         this.cue.setBallRadius(nextTableSpec.ballR);
         this.rivalCue.setBallRadius(nextTableSpec.ballR);
         this.avatars.setBallRadius(nextTableSpec.ballR);
+        this.referee.setBallRadius(nextTableSpec.ballR);
       }
       this.effects.setVariant(effectiveVariant);
       this.configureLights(q);
@@ -154,6 +159,7 @@ export class Stage {
     if (q.envMapSize > 0) {
       this.captureEnvironment(q.envMapSize);
     } else {
+      this.referee.clearEnvMap();
       for (const m of this.envMaterials) {
         if (m.envMap !== null) {
           m.envMap = null;
@@ -232,6 +238,7 @@ export class Stage {
       this.captureEnvironment(q.envMapSize);
     } else {
       const envTex = this.environment?.texture ?? null;
+      this.referee.setEnvMap(envTex);
       for (const m of this.envMaterials) {
         if (m.envMap !== envTex) {
           m.envMap = envTex;
@@ -274,6 +281,7 @@ export class Stage {
     }
 
     this.avatars.applyQuality(q.materialTier, q.textureScale, inferQualityName(q));
+    this.referee.applyQuality(q.materialTier, q.textureScale, inferQualityName(q));
     this.balls.setContactShadowsVisible(q.materialTier !== 'physical');
     this.collectEnvMaterials();
     this.configureLights(q);
@@ -286,6 +294,7 @@ export class Stage {
       this.envSize = 0;
       this.scene.environment = null;
       this.avatars.clearEnvMap();
+      this.referee.clearEnvMap();
       for (const m of this.envMaterials) {
         if (m.envMap !== null) {
           m.envMap = null;
@@ -311,6 +320,7 @@ export class Stage {
         m.needsUpdate = true;
       }
     }
+    this.referee.setEnvMap(envTex);
   }
 
   private collectEnvMaterials(): void {
@@ -328,6 +338,7 @@ export class Stage {
       ...this.rivalCue.getEnvMaterials(),
       ...this.bridgeHand.getEnvMaterials(),
       ...this.avatars.getEnvMaterials(),
+      ...this.referee.getEnvMaterials(),
     ]) {
       if (m instanceof THREE.MeshStandardMaterial) list.push(m);
     }
@@ -469,6 +480,7 @@ export class Stage {
       this.rivalCue.group,
       this.bridgeHand.group,
       this.avatars.group,
+      this.referee.group,
       this.effects.group,
       this.rivalTag,
     ];
@@ -495,9 +507,11 @@ export class Stage {
         o.visible = was[i];
       });
     }
+    this.referee.clearEnvMap();
     this.environment?.dispose();
     this.environment = target;
     this.envSize = size;
+    this.referee.setEnvMap(target.texture);
     for (const m of this.envMaterials) {
       m.envMap = target.texture;
       m.needsUpdate = true;

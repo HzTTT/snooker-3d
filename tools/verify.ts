@@ -825,7 +825,7 @@ async function run(): Promise<void> {
     const specHudCheck = await spec.evaluate(() => {
       const specPill = document.querySelector<HTMLElement>('[data-role="sb-duel-spec"]');
       const specCount = document.querySelector<HTMLElement>('[data-role="sb-duel-spec-count"]');
-      const stanceLabel = document.querySelector<HTMLElement>('[data-role="stance-down-label"]');
+      const stanceLabel = document.querySelector<HTMLElement>('[data-role="stance-mid"]');
       const dockStatus = document.querySelector<HTMLElement>('[data-role="dock-status"]');
       const power = document.querySelector<HTMLElement>('[data-role="power"]');
       const spin = document.querySelector<HTMLElement>('[data-role="spin"]');
@@ -844,7 +844,7 @@ async function run(): Promise<void> {
     assert.equal(specHudCheck.pillVisible, true, 'spectator scorebug pill is visible');
     assert.equal(specHudCheck.pillActive, true, 'spectator scorebug pill has is-spectating accent');
     assert.equal(specHudCheck.pillCount, '1');
-    assert.equal(specHudCheck.stanceLabel, '跟随');
+    assert.equal(specHudCheck.stanceLabel, '导播');
     assert.ok(specHudCheck.dockText.startsWith('观战中'), `unexpected dockStatus: ${specHudCheck.dockText}`);
     assert.equal(specHudCheck.powerHidden, true);
     assert.equal(specHudCheck.spinHidden, true);

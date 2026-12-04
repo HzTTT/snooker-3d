@@ -21,5 +21,7 @@ Object.assign(window, {
     emote: (id: EmoteId) => app.triggerEmote(id),
     triggerSeatEmote: (seat: number, id: EmoteId) => app.debugTriggerSeatEmote(seat, id),
     setStance: (stance: TableStance) => app.setTableStance(stance),
+    triggerRefereeDemo: (kind: 'respot' | 'replace' | 'rerack') => app.debugTriggerRefereeDemo(kind),
+    cancelReferee: () => app.debugCancelReferee(),
   },
 });

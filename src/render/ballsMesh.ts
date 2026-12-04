@@ -14,6 +14,13 @@ import { ballContactShadowTexture, poolBallTexture } from './textures.ts';
 const SINK_DEPTH = 0.05;
 const SINK_SPEED = 0.45;
 
+export interface BallVisualOverride {
+  readonly mode: 'hidden' | 'held' | 'worldPos';
+  readonly hand?: 'left' | 'right';
+  readonly pos?: readonly [number, number, number];
+  readonly suppressShadow: boolean;
+}
+
 export class BallsView {
   readonly group = new THREE.Group();
   private meshes: THREE.Mesh[] = [];
@@ -34,6 +41,7 @@ export class BallsView {
   private textureScale: 0.5 | 1 = 1;
   private materials: THREE.Material[] = [];
   private cuePreview: [number, number] | null = null;
+  private visualOverrides: ReadonlyMap<number, BallVisualOverride> | null = null;
 
   constructor(
     tier: MaterialTier = 'physical',
@@ -51,7 +59,7 @@ export class BallsView {
     }
 
     this.shadowMat = new THREE.MeshBasicMaterial({
-      map: ballContactShadowTexture(),
+      map: typeof document !== 'undefined' ? ballContactShadowTexture() : null,
       transparent: true,
       depthWrite: false,
       toneMapped: false,
@@ -86,6 +94,11 @@ export class BallsView {
     spec: VariantSpec,
     textureScale: 0.5 | 1,
   ): { unique: THREE.Material[]; byBall: THREE.Material[] } {
+    if (typeof document === 'undefined') {
+      const mat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+      const byBall = new Array<THREE.Material>(spec.numBalls).fill(mat);
+      return { unique: [mat], byBall };
+    }
     if (spec.family === 'snooker') {
       const cueMat = ballMaterial(0, tier);
       const redMat = ballMaterial(RED_FIRST, tier);
@@ -144,6 +157,7 @@ export class BallsView {
     this.contactShadows = this.createContactShadows(spec.numBalls);
 
     this.rebuildMeshes();
+    this.clearVisualOverrides();
     this.sink.fill(-1);
     for (let i = spec.numBalls; i < MAX_BALLS; i++) {
       ballData[i * 4 + 3] = 0;
@@ -182,6 +196,35 @@ export class BallsView {
     const count = Math.min(this.meshes.length, world.numBalls);
     for (let i = 0; i < count; i++) {
       const mesh = this.meshes[i];
+      const ov = this.visualOverrides?.get(i);
+      if (ov) {
+        this.sink[i] = -1;
+        if (ov.mode === 'hidden' || !ov.pos) {
+          mesh.visible = false;
+          ballData[i * 4 + 3] = 0;
+          this.contactShadows.setMatrixAt(i, this.zeroMat4);
+          continue;
+        }
+        const [ox, oy, oz] = ov.pos;
+        mesh.visible = true;
+        mesh.position.set(ox, oy, oz);
+        mesh.quaternion.copy(this.base[i]);
+        ballData[i * 4] = ox;
+        ballData[i * 4 + 1] = oy;
+        ballData[i * 4 + 2] = oz;
+        ballData[i * 4 + 3] = ballR;
+        const onBed = !ov.suppressShadow && oy >= ballR - 0.004 && Math.abs(ox) <= hl + 0.14 && Math.abs(oz) <= hw + 0.14;
+        const lift = Math.max(0, oy - ballR);
+        if (!onBed || lift > 0.15) {
+          this.contactShadows.setMatrixAt(i, this.zeroMat4);
+        } else {
+          const scale = Math.max(0.25, 1 - lift * 4.5);
+          this.shadowMat4.makeScale(scale, 1, scale).setPosition(ox, 0.0008, oz);
+          this.contactShadows.setMatrixAt(i, this.shadowMat4);
+        }
+        continue;
+      }
+
       const s = state[i];
       const x = pos[i * 3];
       let y = pos[i * 3 + 1];
@@ -224,7 +267,7 @@ export class BallsView {
     for (let i = count; i < MAX_BALLS; i++) {
       ballData[i * 4 + 3] = 0;
     }
-    if (this.cuePreview && this.meshes[0]) {
+    if (this.cuePreview && this.meshes[0] && !this.visualOverrides?.has(0)) {
       const [px, pz] = this.cuePreview;
       const cueMesh = this.meshes[0];
       cueMesh.visible = true;
@@ -237,6 +280,14 @@ export class BallsView {
       this.contactShadows.setMatrixAt(0, this.shadowMat4);
     }
     this.contactShadows.instanceMatrix.needsUpdate = true;
+  }
+
+  setVisualOverrides(overrides: ReadonlyMap<number, BallVisualOverride> | null): void {
+    this.visualOverrides = overrides && overrides.size > 0 ? overrides : null;
+  }
+
+  clearVisualOverrides(): void {
+    this.visualOverrides = null;
   }
 
   setCuePreview(x: number, z: number): void {

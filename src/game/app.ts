@@ -85,9 +85,10 @@ import type {
   UserProfile,
 } from '../../shared/progression.ts';
 import type { PlayerInfo, Pose, RoomError, RoomRole, SpectatorInfo } from '../../shared/protocol.ts';
-import { EV_MISCUE, EV_POT, ST_MOVE, World } from '../../shared/physics.ts';
+import { EV_MISCUE, EV_POT, ST_MOVE, ST_POTTED, World } from '../../shared/physics.ts';
 import { ballsOn, defaultCuePlacement, newFrame, pointsRemaining, validCuePlacement } from '../../shared/rules.ts';
 import type { Call, ChaseOutcomeKind, FoulReason, GameState } from '../../shared/rules.ts';
+import { buildTableGeometry } from '../../shared/table.ts';
 import { SHOT_TAG_LABELS_ZH, computeTpa } from '../../shared/telemetry.ts';
 import type { ShotTag, ShotTelemetry } from '../../shared/telemetry.ts';
 import { VARIANTS, getVariant } from '../../shared/variants.ts';
@@ -99,6 +100,7 @@ import { MAX_AVATAR_SEATS, computeAvatarFade, shouldAvatarCastShadow } from '../
 import type { CuePose } from '../render/cueMesh.ts';
 import { Engine, QUALITY, detectRecommendedQuality } from '../render/engine.ts';
 import type { QualityName } from '../render/engine.ts';
+import { RefereePoseInertializer, solveRefereeFullBodyIK } from '../render/refereeKinematics.ts';
 import { Stage } from '../render/stage.ts';
 import type { TrophyRoomState } from '../render/stage.ts';
 import { ChalkHud } from '../ui/chalkHud.ts';
@@ -130,6 +132,9 @@ import {
 } from './camera.ts';
 import { ChalkMotion } from './chalkMotion.ts';
 import type { ChalkFrame } from './chalkMotion.ts';
+import { RefereeController } from './refereeController.ts';
+import type { RefereeMotionState, RefereePhase } from './refereeController.ts';
+import { buildPostShotTask, buildReplaceTask, buildRerackTask } from './refereeQueue.ts';
 import {
   LocalSession, OnlineSession, clearSavedOnlineSeat, loadSavedOnlineSeat,
 } from './session.ts';
@@ -423,6 +428,17 @@ export class SnookerApp {
   private lastLocalWalkZ = Number.NaN;
   private walkMoveHoldUntil = 0;
 
+  private readonly referee = new RefereeController();
+  private readonly refereeInertializer = new RefereePoseInertializer();
+  private lastRefereePhase: RefereePhase | null = null;
+  private lastRefereeMotion: RefereeMotionState | null = null;
+  private lastRefereeFade = 0;
+  private lastRefereeShadowSalt = 0;
+  private lastRefereeShadowAt = 0;
+  private lastRefereeOverrideCount = 0;
+  private lastStrokePotPockets = new Map<number, number>();
+  private activePracticeDrill: PracticeDrill = 'standard';
+
   private keys = new Set<string>();
   private spaceCharging = false;
   private spaceDir = 1;
@@ -459,6 +475,7 @@ export class SnookerApp {
     this.engine = new Engine(canvas, this.settings.quality !== 'low');
     this.engine.quality = QUALITY[this.settings.quality];
     this.stage = new Stage(this.engine);
+    void this.stage.referee.ensureLoaded();
     this.settings = {
       ...this.settings,
       cueStyle: DEFAULT_LOADOUT.cueStyle,
@@ -596,6 +613,8 @@ export class SnookerApp {
         onUndoPractice: () => this.undoPractice(),
         onRerackPractice: (drill) => {
           if (this.phase.kind === 'stroke') return;
+          this.activePracticeDrill = drill;
+          this.cancelRefereePresentation();
           this.lastShot = null;
           this.localMatchSeq += 1;
           this.session?.rerack?.(drill);
@@ -750,6 +769,16 @@ export class SnookerApp {
       visibleAvatars: this.stage.avatars.getVisibleCount(),
       avatarActivities: Object.fromEntries(this.lastResolvedAvatars.map((r) => [r.seat, r.activity])),
       avatarFades: this.lastAvatarFades.slice(),
+      refereeVisible: this.stage.referee.isVisible(),
+      refereePhase: this.referee.getPhase(),
+      refereeQueueLen: this.referee.getQueueLength(),
+      refereeTaskKind: this.referee.getActiveTaskKind(),
+      refereeAssetReady: this.stage.referee.isAssetLoaded(),
+      refereeFade: Number(this.lastRefereeFade.toFixed(3)),
+      refereePos: this.lastRefereeMotion
+        ? [Number(this.lastRefereeMotion.x.toFixed(3)), Number(this.lastRefereeMotion.z.toFixed(3))]
+        : null,
+      refereeOverrideCount: this.lastRefereeOverrideCount,
       activeEmotes: this.lastResolvedAvatars
         .filter((r) => r.activeEmote !== null && (r.seat === this.seat || !this.settings.muteOpponentEmotes))
         .map((r) => ({ seat: r.seat, emote: r.activeEmote!.emote })),
@@ -776,6 +805,134 @@ export class SnookerApp {
     const speed = speedOverride ?? Math.max(MIN_CUE_SPEED + 0.1, this.aim.power);
     this.executeShot(speed);
     return true;
+  }
+
+  debugTriggerRefereeDemo(kind: 'respot' | 'replace' | 'rerack'): boolean {
+    if (this.screen !== 'table' || !this.game) return false;
+    const spec = this.currentTableSpec();
+    const state = this.game;
+    if (kind === 'rerack') {
+      const task = buildRerackTask({ spec, variant: state.variant, nextState: state });
+      if (!task) return false;
+      this.referee.enqueue(task);
+      return true;
+    }
+    if (kind === 'respot') {
+      const ball = state.variant === 'snooker' ? 21 : Math.min(state.on.length - 1, 9);
+      const sx = state.xz[ball * 2] ?? spec.hl * 0.5;
+      const sz = state.xz[ball * 2 + 1] ?? 0;
+      const settledPos = new Float64Array(this.world.pos);
+      const settledState = new Uint8Array(this.world.state);
+      settledState[ball] = ST_POTTED;
+      const pockets = buildTableGeometry(spec).pockets;
+      const pocket = pockets[pockets.length - 1] ?? pockets[0];
+      const pocketId = pocket?.id ?? 0;
+      settledPos[ball * 3] = pocket?.cx ?? sx;
+      settledPos[ball * 3 + 2] = pocket?.cz ?? sz;
+      const task = buildPostShotTask({
+        spec,
+        variant: state.variant,
+        settledPos,
+        settledState,
+        nextState: state,
+        calls: [{ k: 'respot' }],
+        potPocketByBall: new Map([[ball, pocketId]]),
+      });
+      if (!task) return false;
+      this.referee.enqueue(task);
+      return true;
+    }
+    const prev = cloneStateShallow(state);
+    for (let b = 1; b < Math.min(4, prev.on.length); b++) {
+      prev.xz[b * 2] = (prev.xz[b * 2] ?? 0) - 0.18;
+      prev.xz[b * 2 + 1] = (prev.xz[b * 2 + 1] ?? 0) + 0.12;
+    }
+    const task = buildReplaceTask({
+      spec,
+      prevState: prev,
+      nextState: state,
+      calls: [{ k: 'replaced' }],
+    });
+    if (!task) return false;
+    this.referee.enqueue(task);
+    return true;
+  }
+
+  debugCancelReferee(): void {
+    this.cancelRefereePresentation();
+  }
+
+  private collectRefereeObstacles(cameraPos: readonly [number, number, number]): [number, number][] {
+    const out: [number, number][] = [];
+    for (const r of this.lastResolvedAvatars) {
+      if (r.seat === this.seat && this.role === 'player') continue;
+      out.push([r.x, r.z]);
+    }
+    if (this.role === 'player' && (this.cameraRig.mode === 'walk' || this.cameraRig.mode === 'down')) {
+      out.push([cameraPos[0], cameraPos[2]]);
+    }
+    return out;
+  }
+
+  private computeActiveSightline(cueX: number, cueZ: number, activeSeat: number): SightlineQuery {
+    if (this.phase.kind === 'aim') {
+      return {
+        cueX,
+        cueZ,
+        dirX: Math.cos(this.aim.yaw),
+        dirZ: Math.sin(this.aim.yaw),
+        active: this.phase.stance === 'down' || this.phase.drawing,
+      };
+    }
+    if (this.phase.kind === 'stroke') {
+      return {
+        cueX,
+        cueZ,
+        dirX: this.phase.cmd.shot.dx,
+        dirZ: this.phase.cmd.shot.dz,
+        active: true,
+      };
+    }
+    if (this.phase.kind === 'wait' || this.phase.kind === 'spectate') {
+      const prevShooter = this.lastResolvedAvatars.find((r) => r.seat === activeSeat);
+      const shooterAiming =
+        prevShooter !== undefined &&
+        (prevShooter.activity === 'aiming' ||
+          prevShooter.activity === 'feathering' ||
+          prevShooter.activity === 'stroking');
+      return {
+        cueX: shooterAiming ? prevShooter.aimCueX : cueX,
+        cueZ: shooterAiming ? prevShooter.aimCueZ : cueZ,
+        dirX: shooterAiming ? prevShooter.aimDirX : 1,
+        dirZ: shooterAiming ? prevShooter.aimDirZ : 0,
+        active: shooterAiming,
+      };
+    }
+    return { cueX, cueZ, dirX: 1, dirZ: 0, active: false };
+  }
+
+  private resetRefereePresentation(): void {
+    this.referee.reset(this.currentTableSpec());
+    this.refereeInertializer.reset();
+    this.stage.referee.resetPoseState();
+    this.stage.referee.setVisible(false);
+    this.stage.balls.clearVisualOverrides();
+    this.lastRefereePhase = null;
+    this.lastRefereeMotion = null;
+    this.lastRefereeFade = 0;
+    this.lastRefereeShadowSalt = 0;
+    this.lastRefereeShadowAt = 0;
+    this.lastRefereeOverrideCount = 0;
+  }
+
+  private cancelRefereePresentation(): void {
+    const [cueX, cueZ] = this.activeCueXZ();
+    const activeSeat = this.phase.kind === 'stroke' ? this.phase.seat : (this.game?.turn ?? 0);
+    const activeSight = this.computeActiveSightline(cueX, cueZ, activeSeat);
+    const obstacles = this.collectRefereeObstacles(this.cameraRig.getEyePosition());
+    this.referee.cancelNow(activeSight, obstacles);
+    this.stage.balls.clearVisualOverrides();
+    this.lastRefereeOverrideCount = 0;
   }
 
   triggerEmote(emote: EmoteId): boolean {
@@ -1065,6 +1222,7 @@ export class SnookerApp {
     rack.xz[1] = cz;
     rack.on[CUE] = true;
     this.world.setLayout(rack.xz, rack.on);
+    this.stage.balls.clearVisualOverrides();
     this.stage.balls.sync(this.world, 1 / 60);
     this.feather.stop();
     this.chalkMotion.stopImmediate();
@@ -1085,6 +1243,7 @@ export class SnookerApp {
     this.stage.bridgeHand.setAccessory(this.settings.bridgeAccessory);
     this.stage.bridgeHand.hide();
     this.stage.avatars.hideAll();
+    this.resetRefereePresentation();
     this.stage.effects.setPlacement(false, 0, 0, true);
     this.stage.effects.setTargetZone(false, 0, 0, 0);
     this.stage.effects.clearHighlights();
@@ -1274,6 +1433,7 @@ export class SnookerApp {
     this.stage.bridgeHand.setAccessory(this.settings.bridgeAccessory);
     this.stage.bridgeHand.hide();
     this.stage.avatars.hideAll();
+    this.resetRefereePresentation();
     this.stage.rivalTag.visible = false;
     this.stage.rivalCue.hide();
     this.sound.updateRoll(0);
@@ -1377,10 +1537,11 @@ export class SnookerApp {
     this.sound.playUiTick();
     this.clearModeStates();
     this.disposeSession();
+    this.activeSetupMode = setupMode;
+    this.activePracticeDrill = mode === 'practice' ? drill : 'standard';
+    this.setActiveVariant(variant, playerCount, tableTier);
     this.resetTransientState();
     this.initLocalTracking();
-    this.activeSetupMode = setupMode;
-    this.setActiveVariant(variant, playerCount, tableTier);
     this.mode = mode;
     this.role = 'player';
     this.seat = 0;
@@ -1422,6 +1583,7 @@ export class SnookerApp {
     this.sound.playUiTick();
     this.clearModeStates();
     this.disposeSession();
+    this.activePracticeDrill = 'standard';
     this.resetTransientState();
     this.initLocalTracking();
     this.activeSetupMode = this.settings.setupMode;
@@ -1479,6 +1641,7 @@ export class SnookerApp {
     this.sound.playUiTick();
     this.clearModeStates();
     this.disposeSession();
+    this.activePracticeDrill = 'standard';
     this.resetTransientState();
     this.initLocalTracking();
     this.activeSetupMode = setupMode;
@@ -1525,6 +1688,7 @@ export class SnookerApp {
     this.sound.playUiTick();
     this.clearModeStates();
     this.disposeSession();
+    this.activePracticeDrill = 'standard';
     this.resetTransientState();
     this.initLocalTracking();
     this.activeSetupMode = this.settings.setupMode;
@@ -1615,10 +1779,11 @@ export class SnookerApp {
     this.sound.playUiTick();
     this.clearModeStates();
     this.disposeSession();
+    this.activeSetupMode = setupMode;
+    this.activePracticeDrill = 'standard';
+    this.setActiveVariant(ev.variant, 2, ev.tableTier);
     this.resetTransientState();
     this.initLocalTracking();
-    this.activeSetupMode = setupMode;
-    this.setActiveVariant(ev.variant, 2, ev.tableTier);
     this.mode = 'tour';
     this.role = 'player';
     this.seat = 0;
@@ -1738,6 +1903,7 @@ export class SnookerApp {
     this.sound.playUiTick();
     this.clearModeStates();
     this.disposeSession();
+    this.activePracticeDrill = 'standard';
     this.resetTransientState();
     this.resetMatchTelemetry();
     if (request.kind === 'create' && request.variant) {
@@ -1771,6 +1937,7 @@ export class SnookerApp {
     this.clearModeStates();
     this.keys.clear();
     this.disposeSession();
+    this.activePracticeDrill = 'standard';
     this.resetTransientState();
     this.activeSetupMode = this.settings.setupMode;
     this.setActiveVariant(this.variant, this.playerCount, this.settings.tableTier);
@@ -1821,7 +1988,9 @@ export class SnookerApp {
         this.players = room.players;
         this.spectators = room.spectators;
         this.pendingOnlineKind = null;
+        if (this.mode !== 'practice') this.activePracticeDrill = 'standard';
         this.resetAvatars(room.playerCount);
+        this.resetRefereePresentation();
         if (room.presences) {
           const nowSec = performance.now() / 1000;
           for (let i = 0; i < room.presences.length; i++) {
@@ -1879,10 +2048,19 @@ export class SnookerApp {
         this.localPotStreak = 0;
         this.localFrameFouls = 0;
         this.lastMatchSummary = null;
+        this.resetRefereePresentation();
         this.syncAvatarPool();
         this.applyAuthoritativeState(state, true);
         if (this.mode === 'exam' || this.mode === 'ghost' || this.mode === 'daily') {
           return;
+        }
+        if (state.shotNo === 0 && !(this.mode === 'practice' && this.activePracticeDrill !== 'standard')) {
+          const rerackTask = buildRerackTask({
+            spec: this.currentTableSpec(),
+            variant: state.variant,
+            nextState: state,
+          });
+          if (rerackTask) this.referee.enqueue(rerackTask);
         }
         const spec = this.currentSpec();
         this.hud.showCallout(
@@ -1895,6 +2073,7 @@ export class SnookerApp {
         );
       },
       onShot: (seat: number, cmd: ShotCmd, result: ShotResult, shotMaintenance?: CueMaintenanceState) => {
+        this.cancelRefereePresentation();
         if (this.phase.kind === 'stroke' && !this.phase.replay) {
           this.game = this.phase.result.state;
         }
@@ -1905,7 +2084,23 @@ export class SnookerApp {
       },
       onUpdate: (state: GameState, calls: Call[]) => {
         const prevFrameNo = this.game?.frameNo ?? state.frameNo;
+        const prevGame = this.game ? cloneStateShallow(this.game) : null;
         this.applyAuthoritativeState(state, false);
+        if (
+          prevGame &&
+          calls.some((c) => c.k === 'replaced') &&
+          this.mode !== 'exam' &&
+          this.mode !== 'ghost' &&
+          this.mode !== 'daily'
+        ) {
+          const replaceTask = buildReplaceTask({
+            spec: this.currentTableSpec(),
+            prevState: prevGame,
+            nextState: state,
+            calls,
+          });
+          if (replaceTask) this.referee.enqueue(replaceTask);
+        }
         this.announceCalls(calls, state);
         if (state.phase === 'over') {
           const matchWinner = this.computeMatchWinner(state, this.currentSpec());
@@ -1979,6 +2174,8 @@ export class SnookerApp {
       },
       onReject: (state: GameState | null) => {
         this.hud.showToast('当前指令被裁判拒绝，已同步最新球台');
+        this.cancelRefereePresentation();
+        this.stage.balls.clearVisualOverrides();
         if (state) this.applyAuthoritativeState(state, false);
       },
       onError: (code: RoomError | 'disconnected') => {
@@ -2074,6 +2271,8 @@ export class SnookerApp {
     this.engine.markShadowsDirty();
 
     if (state.phase === 'over') {
+      if (this.referee.isBusy()) this.cancelRefereePresentation();
+      this.stage.balls.clearVisualOverrides();
       this.chalkMotion.stopImmediate();
       this.chalkDustAccum = 0;
       const matchWinner = this.computeMatchWinner(state, spec);
@@ -2812,6 +3011,7 @@ export class SnookerApp {
 
   private commitCuePlacement(x: number, z: number): void {
     if (!this.game || !validCuePlacement(this.game, x, z)) return;
+    this.cancelRefereePresentation();
     this.sound.playUiTick();
     this.placedCue = [x, z];
     this.stage.effects.setPlacement(false, 0, 0, true);
@@ -2826,6 +3026,7 @@ export class SnookerApp {
 
   private setNominated(ball: number): void {
     if (this.phase.kind !== 'aim' || !this.game || this.game.variant !== 'snooker') return;
+    if (this.referee.isBusy()) this.cancelRefereePresentation();
     this.sound.playUiTick();
     this.aim.nominated = this.aim.nominated === ball ? -1 : ball;
     if (this.aim.nominated > 0 && this.game.on[this.aim.nominated]) {
@@ -2850,12 +3051,14 @@ export class SnookerApp {
   }
 
   private adjustElevation(deltaRad: number): void {
+    if (this.referee.isBusy() && this.phase.kind === 'aim') this.cancelRefereePresentation();
     this.aim.el = THREE.MathUtils.clamp(this.aim.el + deltaRad, Math.max(0.02, this.aim.minEl + 0.006), MAX_ELEVATION);
     this.syncHud();
   }
 
   private nudgeAim(deltaRad: number): void {
     if (this.phase.kind !== 'aim') return;
+    if (this.referee.isBusy()) this.cancelRefereePresentation();
     this.aim.yaw += deltaRad;
     this.recomputeMinElevation();
   }
@@ -2868,6 +3071,7 @@ export class SnookerApp {
 
   private handlePowerPull(frac: number): void {
     if (this.phase.kind !== 'aim') return;
+    this.cancelRefereePresentation();
     this.cancelChalk();
     this.sound.unlock();
     this.feather.stop();
@@ -2885,6 +3089,7 @@ export class SnookerApp {
 
   private handleFoulChoice(choice: 'play' | 'putBack' | 'replace'): void {
     if (this.phase.kind !== 'decide' || !this.game) return;
+    this.cancelRefereePresentation();
     this.sound.playUiTick();
     if (choice === 'play') {
       if (this.game.inHand) {
@@ -2909,6 +3114,7 @@ export class SnookerApp {
 
   private executeShot(speed: number): void {
     if (this.phase.kind !== 'aim' || !this.game || !this.session) return;
+    this.cancelRefereePresentation();
     this.cancelChalk();
     const maxSpeed = this.maxActiveCueSpeed();
     const mods = this.game.cardState?.pendingModifiers;
@@ -3053,6 +3259,8 @@ export class SnookerApp {
     this.simAccum = 0;
     this.idleAimSeconds = 0;
     this.lastAimTrackKey = '';
+    this.lastStrokePotPockets.clear();
+    this.cancelRefereePresentation();
     this.feather.stop();
     this.chalkMotion.stopImmediate();
     this.chalkDustAccum = 0;
@@ -3150,6 +3358,7 @@ export class SnookerApp {
 
   private replayLastShot(): void {
     if (!this.lastShot || this.phase.kind === 'stroke') return;
+    this.cancelRefereePresentation();
     this.sound.playUiTick();
     this.beginStrokePlayback(
       this.lastShot.preState,
@@ -3163,6 +3372,7 @@ export class SnookerApp {
 
   private undoPractice(): void {
     if (this.mode !== 'practice' || this.phase.kind === 'stroke') return;
+    this.cancelRefereePresentation();
     if (this.session?.undo?.()) {
       this.lastShot = null;
       this.sound.playUiTick();
@@ -3251,7 +3461,10 @@ export class SnookerApp {
         ob: ev.ob ?? strokeShot?.ob,
         el: ev.es !== undefined ? Math.asin(Math.min(1, Math.max(0, ev.es))) : shotEl,
       });
-      if (ev.kind === EV_POT) this.stage.effects.flashPocket(ev.b);
+      if (ev.kind === EV_POT) {
+        this.stage.effects.flashPocket(ev.b);
+        this.lastStrokePotPockets.set(ev.a, ev.b);
+      }
     }
     this.strokeEventCursor = this.world.events.length;
   }
@@ -3608,6 +3821,7 @@ export class SnookerApp {
           break;
         case 'place-commit':
           if (this.phase.kind === 'place') {
+            this.cancelRefereePresentation();
             const hit = this.raycastCueZone(action.x, action.y);
             if (hit && hit.valid) {
               this.commitCuePlacement(hit.x, hit.z);
@@ -3632,6 +3846,7 @@ export class SnookerApp {
         case 'place-tap':
           this.hoveredBall = -1;
           if (this.phase.kind === 'place') {
+            if (this.referee.isBusy()) this.cancelRefereePresentation();
             const hit = this.raycastCueZone(action.x, action.y);
             if (hit) {
               const zone = this.currentInHandZone();
@@ -3648,6 +3863,7 @@ export class SnookerApp {
           break;
         case 'aim-drag':
           if (this.chalkMotion.cancelable) this.cancelChalk();
+          if (this.referee.isBusy() && this.phase.kind === 'aim') this.cancelRefereePresentation();
           if (isTouchEvent) this.hoveredBall = -1;
           if (this.phase.kind === 'aim') {
             const isFine = action.fine || this.fineAim;
@@ -3674,6 +3890,7 @@ export class SnookerApp {
           break;
         case 'overhead-aim':
           if (this.chalkMotion.cancelable) this.cancelChalk();
+          if (this.referee.isBusy() && this.phase.kind === 'aim') this.cancelRefereePresentation();
           if (this.phase.kind === 'aim') {
             this.aimAtCursor(action.x, action.y);
           }
@@ -3707,6 +3924,7 @@ export class SnookerApp {
             if (hitBall === CUE && this.phase.stance === 'walk') {
               this.setStance('down');
             } else if (hitBall > CUE && this.game) {
+              if (this.referee.isBusy()) this.cancelRefereePresentation();
               if (
                 this.game.variant === 'snooker' &&
                 ((this.game.phase === 'reds' && this.game.onColour && isColour(hitBall)) || this.game.freeBall)
@@ -3865,6 +4083,7 @@ export class SnookerApp {
           if (this.phase.stance === 'walk') {
             this.setStance('down');
           } else if (!this.spaceCharging && !ev.repeat) {
+            if (this.referee.isBusy()) this.cancelRefereePresentation();
             this.cancelChalk();
             this.feather.stop();
             this.spaceCharging = true;
@@ -4159,6 +4378,7 @@ export class SnookerApp {
       if (this.phase.stance === 'down' || this.phase.stance === 'overhead') {
         const turn = (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
         if (turn !== 0) {
+          if (this.referee.isBusy()) this.cancelRefereePresentation();
           this.aim.yaw += turn * dt * (shift ? 0.14 : 0.72);
           this.recomputeMinElevation();
         }
@@ -4166,6 +4386,7 @@ export class SnookerApp {
 
       const elDelta = (this.keys.has('KeyQ') ? 1 : 0) - (this.keys.has('KeyE') ? 1 : 0);
       if (elDelta !== 0) {
+        if (this.referee.isBusy()) this.cancelRefereePresentation();
         this.adjustElevation(elDelta * dt * 0.75);
       }
 
@@ -4383,7 +4604,24 @@ export class SnookerApp {
         return;
       }
 
+      const settledPos = new Float64Array(this.world.pos);
+      const settledState = new Uint8Array(this.world.state);
       this.applyAuthoritativeState(result.state, false);
+      if (result.state.phase === 'over') {
+        if (this.referee.isBusy()) this.cancelRefereePresentation();
+        this.stage.balls.clearVisualOverrides();
+      } else {
+        const postTask = buildPostShotTask({
+          spec: this.currentTableSpec(),
+          variant: result.state.variant,
+          settledPos,
+          settledState,
+          nextState: result.state,
+          calls: result.calls,
+          potPocketByBall: this.lastStrokePotPockets,
+        });
+        if (postTask) this.referee.enqueue(postTask);
+      }
       const callShown = this.announceCalls(result.calls, result.state);
       if (seat === this.seat) {
         this.announceShotTagCallout(tel, result.calls, callShown);
@@ -5059,6 +5297,7 @@ export class SnookerApp {
     this.stage.rivalCue.hide();
     this.stage.rivalTag.visible = false;
     this.stepAvatars(dt);
+    this.stepReferee(dt);
 
     if (this.phase.kind === 'place') {
       const placeKey = `${this.phase.x.toFixed(4)},${this.phase.z.toFixed(4)},${this.phase.valid ? 1 : 0}`;
@@ -5089,41 +5328,7 @@ export class SnookerApp {
     const tableSpec = this.currentTableSpec();
     const [cueX, cueZ] = this.activeCueXZ();
     const activeSeat = this.phase.kind === 'stroke' ? this.phase.seat : this.game.turn;
-
-    let activeSight: SightlineQuery;
-    if (this.phase.kind === 'aim') {
-      activeSight = {
-        cueX,
-        cueZ,
-        dirX: Math.cos(this.aim.yaw),
-        dirZ: Math.sin(this.aim.yaw),
-        active: this.phase.stance === 'down' || this.phase.drawing,
-      };
-    } else if (this.phase.kind === 'stroke') {
-      activeSight = {
-        cueX,
-        cueZ,
-        dirX: this.phase.cmd.shot.dx,
-        dirZ: this.phase.cmd.shot.dz,
-        active: true,
-      };
-    } else if (this.phase.kind === 'wait' || this.phase.kind === 'spectate') {
-      const prevShooter = this.lastResolvedAvatars.find((r) => r.seat === activeSeat);
-      const shooterAiming =
-        prevShooter !== undefined &&
-        (prevShooter.activity === 'aiming' ||
-          prevShooter.activity === 'feathering' ||
-          prevShooter.activity === 'stroking');
-      activeSight = {
-        cueX: shooterAiming ? prevShooter.aimCueX : cueX,
-        cueZ: shooterAiming ? prevShooter.aimCueZ : cueZ,
-        dirX: shooterAiming ? prevShooter.aimDirX : 1,
-        dirZ: shooterAiming ? prevShooter.aimDirZ : 0,
-        active: shooterAiming,
-      };
-    } else {
-      activeSight = { cueX, cueZ, dirX: 1, dirZ: 0, active: false };
-    }
+    const activeSight = this.computeActiveSightline(cueX, cueZ, activeSeat);
 
     let focusX = cueX;
     let focusZ = cueZ;
@@ -5273,6 +5478,119 @@ export class SnookerApp {
       }
     } else {
       this.lastAvatarShadowSalt = 0;
+    }
+  }
+
+  private stepReferee(dt: number): void {
+    const allowed =
+      this.screen === 'table' &&
+      this.game !== null &&
+      this.mode !== 'exam' &&
+      this.mode !== 'ghost' &&
+      this.mode !== 'daily';
+    if (!allowed || !this.game) {
+      this.stage.referee.setVisible(false);
+      this.stage.balls.clearVisualOverrides();
+      this.lastRefereeOverrideCount = 0;
+      this.lastRefereeShadowSalt = 0;
+      this.lastRefereeShadowAt = 0;
+      return;
+    }
+
+    this.stage.referee.setVisible(true);
+    const tableSpec = this.currentTableSpec();
+    const [cueX, cueZ] = this.activeCueXZ();
+    const activeSeat = this.phase.kind === 'stroke' ? this.phase.seat : this.game.turn;
+    const activeSight = this.computeActiveSightline(cueX, cueZ, activeSeat);
+
+    let focusX = cueX;
+    let focusZ = cueZ;
+    if (this.world.moving) {
+      let sumX = 0;
+      let sumZ = 0;
+      let wSum = 0;
+      for (let i = 0; i < this.world.numBalls; i++) {
+        if (this.world.state[i] !== ST_MOVE) continue;
+        const speed = Math.hypot(this.world.vel[i * 3], this.world.vel[i * 3 + 2]);
+        const w = 0.25 + speed;
+        sumX += this.world.pos[i * 3] * w;
+        sumZ += this.world.pos[i * 3 + 2] * w;
+        wSum += w;
+      }
+      if (wSum > 0) {
+        focusX = sumX / wSum;
+        focusZ = sumZ / wSum;
+      }
+    }
+    const ballFocus: readonly [number, number, number] = [focusX, tableSpec.ballR, focusZ];
+
+    const cameraPos = this.cameraRig.getEyePosition();
+    let shooterEye: readonly [number, number, number] = [cueX, 0.36, cueZ];
+    if (activeSeat === this.seat) {
+      shooterEye = cameraPos;
+    } else {
+      const activeAvatar = this.stage.avatars.getSeat(activeSeat);
+      if (activeAvatar && activeAvatar.isVisible()) {
+        const headPos = activeAvatar.getBoneNode('head').position;
+        shooterEye = [headPos.x, headPos.y + 0.08, headPos.z];
+      }
+    }
+
+    const playerPositions = this.collectRefereeObstacles(cameraPos);
+
+    const motion = this.referee.step({
+      dt,
+      spec: tableSpec,
+      sight: activeSight,
+      ballFocus,
+      shooterEye,
+      playerPositions,
+      ballsMoving: this.world.moving,
+    });
+    this.lastRefereeMotion = motion;
+
+    if (this.lastRefereePhase !== null && this.lastRefereePhase !== motion.phase) {
+      this.refereeInertializer.notifyTransition();
+    }
+    this.lastRefereePhase = motion.phase;
+
+    const rawPose = solveRefereeFullBodyIK(motion, tableSpec);
+    const smoothPose = this.refereeInertializer.step(rawPose, dt, tableSpec);
+    const hips = smoothPose.boneWorldPos.hips;
+    const head = smoothPose.boneWorldPos.head;
+    const fade = computeAvatarFade({
+      hipsPos: [hips.x, hips.y, hips.z],
+      headPos: [head.x, head.y, head.z],
+      cameraPos,
+      isActiveShooter: false,
+      activeSight,
+    });
+    this.lastRefereeFade = fade;
+    this.stage.referee.applyPose(smoothPose, { fade, dt });
+
+    const overrides = this.referee.getVisualOverrides({
+      left: [smoothPose.leftHandSocketPos.x, smoothPose.leftHandSocketPos.y, smoothPose.leftHandSocketPos.z],
+      right: [smoothPose.rightHandSocketPos.x, smoothPose.rightHandSocketPos.y, smoothPose.rightHandSocketPos.z],
+    });
+    this.lastRefereeOverrideCount = overrides.size;
+    if (overrides.size > 0) {
+      this.stage.balls.setVisualOverrides(overrides);
+    } else {
+      this.stage.balls.clearVisualOverrides();
+    }
+
+    if (shouldAvatarCastShadow(this.settings.quality)) {
+      const refSalt = this.stage.referee.getShadowSalt();
+      if (refSalt !== this.lastRefereeShadowSalt) {
+        const nowMs = performance.now();
+        if (this.phase.kind === 'stroke' || nowMs - this.lastRefereeShadowAt >= 120) {
+          this.lastRefereeShadowSalt = refSalt;
+          this.lastRefereeShadowAt = nowMs;
+          this.engine.markShadowsDirty();
+        }
+      }
+    } else {
+      this.lastRefereeShadowSalt = 0;
     }
   }
 }
