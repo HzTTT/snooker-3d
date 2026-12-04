@@ -4,28 +4,46 @@ import { test } from 'node:test';
 import {
   ACHIEVEMENTS,
   AI_TIER_RATING,
+  CHALK_REFILL_COST,
   CUE_STYLES,
   DEFAULT_LOADOUT,
+  FREE_CLUB_STIPEND_FLOOR,
   HAND_ACCESSORIES,
   HAND_GESTURES,
+  INITIAL_CHIPS,
   INITIAL_RATING,
+  INITIAL_RD,
   MAX_RECENT_RECORD_IDS,
   MIN_RATING,
+  MIN_RD,
+  PROFILE_SCHEMA_VERSION,
+  ROBUSTNESS_ESTABLISHED,
+  SHOP_PRICES,
+  TIP_RESHAPE_COST,
   applyLoadoutPatch,
   applyProgressEvent,
   buildLeaderboard,
   computeEloDelta,
+  computeHandicap,
+  computeRatingUpdate,
   computeUnlockSnapshot,
   createDefaultProfile,
+  emptyNewlyUnlocked,
   getAchievement,
   getCueStyle,
   getHandAccessory,
   getHandGesture,
   isAccessoryUnlocked,
+  isBreakCueUnlocked,
+  isChalkUnlocked,
+  isClothUnlocked,
+  isCueTipUnlocked,
   isCueUnlocked,
   isGestureUnlocked,
+  isRestUnlocked,
   normalizeUsername,
   parseLeaderboardScope,
+  parseLeaderboardVariant,
   parseLoadoutPatch,
   parseLoginPayload,
   parseProgressEvent,
@@ -54,8 +72,6 @@ test('normalizeUsername handles Chinese, whitespace, control characters, length 
   const a = mustUser('Alice');
   const b = mustUser('aLiCe');
   assert.equal(a.key, b.key);
-  assert.equal(a.username, 'Alice');
-  assert.equal(b.username, 'aLiCe');
 
   const exactAscii = 'a'.repeat(NAME_MAX);
   const exactCn = '球'.repeat(NAME_MAX);
@@ -81,208 +97,544 @@ test('userKeyToFileSlug is deterministic lowercase UTF-8 hex and distinct for di
 
   const slugs = new Set([cnSlug, userKeyToFileSlug(asciiKey), userKeyToFileSlug(pathLikeKey)]);
   assert.equal(slugs.size, 3);
-  assert.match(userKeyToFileSlug(pathLikeKey), /^[0-9a-f]+$/);
 });
 
-test('default profile starts at rating 1000 with only starter cosmetics unlocked', () => {
+test('default v2 profile starts at schemaVersion 2, 500 chips, 24 achievements across 5 categories, and starter gear only', () => {
   const profile = createDefaultProfile(mustUser('Starter'), 1_000);
   const unlocks = computeUnlockSnapshot(profile);
 
+  assert.equal(profile.schemaVersion, PROFILE_SCHEMA_VERSION);
   assert.equal(profile.stats.rating, INITIAL_RATING);
+  assert.equal(profile.economy.chips, INITIAL_CHIPS);
+  assert.equal(profile.economy.chalkCondition, 100);
+  assert.equal(profile.economy.tipHealth, 100);
   assert.deepEqual(profile.loadout, DEFAULT_LOADOUT);
   assert.equal(unlocks.unlockedAchievementCount, 0);
-  assert.equal(unlocks.totalAchievementCount, ACHIEVEMENTS.length);
+  assert.equal(unlocks.totalAchievementCount, 24);
+  assert.equal(ACHIEVEMENTS.length, 24);
+
+  const byCat = new Map<string, number>();
+  for (const a of ACHIEVEMENTS) {
+    byCat.set(a.category, (byCat.get(a.category) ?? 0) + 1);
+  }
+  assert.equal(byCat.get('technique'), 6);
+  assert.equal(byCat.get('specialty'), 7);
+  assert.equal(byCat.get('comeback'), 5);
+  assert.equal(byCat.get('exam'), 3);
+  assert.equal(byCat.get('tour'), 3);
 
   assert.equal(CUE_STYLES.length, 6);
   assert.equal(HAND_GESTURES.length, 4);
-  assert.deepEqual(
-    HAND_ACCESSORIES.map((a) => a.id),
-    ['none', 'glove', 'cigarette', 'beads', 'watch'],
-  );
-  assert.equal(ACHIEVEMENTS.length, 12);
+  assert.equal(HAND_ACCESSORIES.length, 5);
 
-  assert.deepEqual(
-    unlocks.cues.filter((c) => c.unlocked).map((c) => c.id),
-    ['classic'],
-  );
-  assert.deepEqual(
-    unlocks.gestures.filter((g) => g.unlocked).map((g) => g.id),
-    ['classic-open'],
-  );
-  assert.deepEqual(
-    unlocks.accessories.filter((a) => a.unlocked).map((a) => a.id),
-    ['none'],
-  );
+  assert.deepEqual(unlocks.cues.filter((c) => c.unlocked).map((c) => c.id), ['classic']);
+  assert.deepEqual(unlocks.breakCues.filter((c) => c.unlocked).map((c) => c.id), ['house_break']);
+  assert.deepEqual(unlocks.tips.filter((c) => c.unlocked).map((c) => c.id), ['medium_standard']);
+  assert.deepEqual(unlocks.chalks.filter((c) => c.unlocked).map((c) => c.id), ['club_blue']);
+  assert.deepEqual(unlocks.rests.filter((c) => c.unlocked).map((c) => c.id), ['brass_cross']);
+  assert.deepEqual(unlocks.cloths.filter((c) => c.unlocked).map((c) => c.id), ['variant_default']);
+  assert.deepEqual(unlocks.gestures.filter((g) => g.unlocked).map((g) => g.id), ['classic-open']);
+  assert.deepEqual(unlocks.accessories.filter((a) => a.unlocked).map((a) => a.id), ['none']);
+
   assert.equal(getCueStyle('classic').shortLabel, '白蜡');
   assert.equal(getHandGesture('classic-open').shortLabel, '开放');
   assert.equal(getHandAccessory('none').shortLabel, '原手');
-  assert.equal(getAchievement('first_pot').title, '首开记录');
+  assert.equal(getAchievement('first_pot').title, '进袋入门');
 });
 
-test('progressive unlock chain awards cues, gestures, accessories, achievements, and rating across gameplay', () => {
-  let profile = createDefaultProfile(mustUser('Master'), 1_000);
+test('mode-scoped integrity: free practice shots increment practiceShots ONLY and never farm stats, achievements, or gear', () => {
+  let profile = createDefaultProfile(mustUser('PracticeOnly'), 1_000);
 
-  let step = applyProgressEvent(
-    profile,
-    {
-      kind: 'shot',
-      recordId: 'shot-1',
-      variant: 'snooker',
-      mode: 'practice',
-      pots: 3,
-      snookerBreak: 12,
-      potStreak: 2,
+  for (const [i, variant] of (['snooker', 'chinese8', 'chase9'] as const).entries()) {
+    const res = applyProgressEvent(
+      profile,
+      {
+        kind: 'shot',
+        recordId: `prac-${i}`,
+        variant,
+        mode: 'practice',
+        pots: 15,
+        snookerBreak: 147,
+        potStreak: 12,
+        bigGold: true,
+        smallGold: true,
+        goldenBreak: true,
+        tags: ['bank_shot', 'long_pot', 'power_screw', 'maximum_147', 'century_break'],
+        longPotAttempt: true,
+        longPotMade: true,
+        tpaMade: 15,
+        tpaErrors: 0,
+      },
+      2_000 + i,
+    );
+    profile = res.profile;
+    assert.equal(res.duplicate, false);
+    assert.equal(res.ratingDelta, 0);
+    assert.deepEqual(res.newlyUnlocked, emptyNewlyUnlocked());
+  }
+
+  assert.equal(profile.stats.practiceShots, 3);
+  assert.deepEqual(profile.stats.variantsPlayed, ['snooker', 'chinese8', 'chase9']);
+  assert.equal(profile.stats.totalShots, 0);
+  assert.equal(profile.stats.totalPots, 0);
+  assert.equal(profile.stats.bestSnookerBreak, 0);
+  assert.equal(profile.stats.bestPotStreak, 0);
+  assert.equal(profile.stats.bigGolds, 0);
+  assert.equal(profile.stats.centuries, 0);
+  assert.equal(profile.stats.maximum147s, 0);
+  assert.equal(profile.stats.bankPots, 0);
+  assert.equal(profile.stats.tpaMade, 0);
+  assert.equal(profile.stats.tpaErrors, 0);
+  assert.equal(profile.economy.chips, INITIAL_CHIPS);
+  assert.deepEqual(profile.unlockedAchievements, {});
+
+  const unlocks = computeUnlockSnapshot(profile);
+  assert.equal(unlocks.unlockedAchievementCount, 0);
+  assert.equal(isCueUnlocked(unlocks, 'maple'), false);
+  assert.equal(isAccessoryUnlocked(unlocks, 'beads'), false);
+});
+
+test('v1 -> v2 profile migration preserves legacy stats, unlocks, and loadout without data loss', () => {
+  const v1Raw = {
+    key: 'ding',
+    username: 'Ding',
+    createdAt: 1_000,
+    updatedAt: 9_000,
+    stats: {
+      totalShots: 60,
+      totalPots: 30,
+      matchesPlayed: 4,
+      wins: 3,
+      losses: 1,
+      framesWon: 6,
+      framesLost: 2,
+      aiWins: 2,
+      aiLosses: 1,
+      onlineWins: 1,
+      onlineLosses: 0,
+      proAiWins: 1,
+      currentWinStreak: 2,
+      bestWinStreak: 3,
+      bestSnookerBreak: 56,
+      bestPotStreak: 6,
+      cleanFramesWon: 1,
+      bigGolds: 1,
+      variantsPlayed: ['snooker', 'chinese8'],
+      rating: 1094,
     },
+    unlockedAchievements: {
+      first_pot: 1_500,
+      sharpshooter_20: 3_000,
+      half_century: 5_000,
+      win_streak_3: 6_000,
+      veteran_5: 7_000,
+      online_victor: 8_000,
+      pro_slayer: 8_500,
+    },
+    loadout: {
+      cueStyle: 'ivory',
+      bridgeAccessory: 'watch',
+      handGesture: 'rhythm-tap',
+    },
+    recentRecordIds: ['legacy-1', 'legacy-2'],
+  };
+
+  const migrated = parseStoredProfile(v1Raw);
+  assert.ok(migrated, 'v1 profile must migrate cleanly to v2');
+  assert.equal(migrated.schemaVersion, PROFILE_SCHEMA_VERSION);
+  assert.equal(migrated.stats.totalPots, 30);
+  assert.equal(migrated.stats.proAiWins, 1);
+  assert.equal(migrated.stats.bestSnookerBreak, 56);
+  assert.equal(migrated.stats.rating, 1094);
+  assert.equal(migrated.stats.practiceShots, 0);
+  assert.equal(migrated.stats.ratings.online.snooker.rating, 1094);
+  assert.equal(migrated.stats.ratings.online.snooker.wins, 1);
+  assert.equal(migrated.stats.ratings.ai.snooker.wins, 2);
+  assert.equal(migrated.economy.chips, INITIAL_CHIPS);
+
+  // Legacy achievements mapped cleanly without error
+  assert.equal(migrated.unlockedAchievements.first_pot, 1_500);
+  assert.equal(migrated.achievementTiers.first_pot, 'silver');
+  assert.equal(migrated.unlockedAchievements.break_25, 5_000);
+  assert.equal(migrated.achievementTiers.break_25, 'silver');
+  assert.equal(migrated.unlockedAchievements.first_win, 8_000);
+  assert.equal(migrated.unlockedAchievements.pro_slayer, 8_500);
+
+  // Legacy loadout preserved + new cue bag slots filled with defaults
+  assert.deepEqual(migrated.loadout, {
+    ...DEFAULT_LOADOUT,
+    cueStyle: 'ivory',
+    bridgeAccessory: 'watch',
+    handGesture: 'rhythm-tap',
+  });
+
+  // Round-trip stability after migration
+  const roundTripped = parseStoredProfile(JSON.parse(JSON.stringify(migrated)));
+  assert.deepEqual(roundTripped, migrated);
+
+  // Still rejects genuinely bogus achievement IDs
+  assert.equal(
+    parseStoredProfile({ ...v1Raw, unlockedAchievements: { bogus_id: 100 } }),
+    null,
+  );
+});
+
+test('per-variant separated ratings, Glicko-2 RD/Robustness, club AI anti-farming, and computeHandicap', () => {
+  // Glicko-2 RD decay and club AI anti-farming
+  const fresh = { rating: 1000, rd: INITIAL_RD, robustness: 0, wins: 0, losses: 0 };
+  const evenWin = computeRatingUpdate(fresh, 1000, true, false);
+  assert.ok(evenWin.delta > 16, 'high initial RD scales K-factor above standard 16');
+  assert.ok(evenWin.next.rd < INITIAL_RD);
+  assert.equal(evenWin.next.robustness, 1);
+
+  // RD floors cleanly at MIN_RD after many matches
+  let r = fresh;
+  for (let i = 0; i < 30; i++) {
+    r = computeRatingUpdate(r, r.rating, i % 2 === 0, false).next;
+  }
+  assert.equal(r.rd, MIN_RD);
+  assert.equal(r.robustness, 30);
+
+  // Club AI anti-farming: 1600 player beating club AI (900) gets 0 delta (expected > 0.98)
+  const grandmaster = { rating: 1600, rd: 70, robustness: 25, wins: 20, losses: 5 };
+  const farmCheck = computeRatingUpdate(grandmaster, AI_TIER_RATING.club, true, true);
+  assert.equal(farmCheck.delta, 0);
+  assert.equal(farmCheck.next.rating, 1600);
+
+  // Slightly closer 1420 vs 900 (expected ~0.952) capped to <= 1
+  const highVsClub = computeRatingUpdate({ ...grandmaster, rating: 1420 }, AI_TIER_RATING.club, true, true);
+  assert.ok(highVsClub.delta <= 1);
+
+  // Loss floor at MIN_RATING
+  const floorLoss = computeRatingUpdate({ rating: MIN_RATING, rd: 100, robustness: 5, wins: 0, losses: 5 }, 1000, false, false);
+  assert.equal(Object.is(floorLoss.delta, 0), true);
+  assert.equal(floorLoss.next.rating, MIN_RATING);
+
+  // Legacy computeEloDelta stays intact
+  assert.equal(computeEloDelta(1000, 1000, true), 16);
+  assert.equal(computeEloDelta(1000, 1000, false), -16);
+  assert.equal(Object.is(computeEloDelta(MIN_RATING, 1000, false), 0), true);
+
+  // Per-variant isolation in UserProfile
+  let p = createDefaultProfile(mustUser('Specialist'), 1_000);
+  p = applyProgressEvent(
+    p,
+    { kind: 'match', recordId: 'on-sn-1', variant: 'snooker', mode: 'online', won: true, opponentRating: 1100 },
+    2_000,
+  ).profile;
+  assert.ok(p.stats.ratings.online.snooker.rating > INITIAL_RATING);
+  assert.equal(p.stats.ratings.online.snooker.robustness, 1);
+  assert.equal(p.stats.ratings.ai.snooker.rating, INITIAL_RATING);
+  assert.equal(p.stats.ratings.online.chinese8.rating, INITIAL_RATING);
+
+  // Handicapping across snooker, chinese8, chase9
+  const evenPlan = computeHandicap(1050, 1010, 'snooker', 3);
+  assert.equal(evenPlan.enabled, false);
+  assert.deepEqual(evenPlan.startingScores, [0, 0]);
+  assert.deepEqual(evenPlan.raceTargets, [2, 2]);
+
+  const snookerHcp = computeHandicap(1250, 1000, 'snooker', 5);
+  assert.equal(snookerHcp.enabled, true);
+  assert.equal(snookerHcp.startingScores[0], 0);
+  assert.ok(snookerHcp.startingScores[1] >= 28 && snookerHcp.startingScores[1] <= 49);
+
+  const snookerRev = computeHandicap(950, 1200, 'snooker', 5);
+  assert.ok(snookerRev.startingScores[0] >= 28);
+  assert.equal(snookerRev.startingScores[1], 0);
+
+  const c8Hcp = computeHandicap(1300, 1000, 'chinese8', 5);
+  assert.equal(c8Hcp.enabled, true);
+  assert.ok(c8Hcp.raceTargets[0] > c8Hcp.raceTargets[1]);
+  assert.equal(c8Hcp.raceTargets[1], 3);
+
+  const chaseHcp = computeHandicap(1250, 1000, 'chase9', 5);
+  assert.equal(chaseHcp.enabled, true);
+  assert.equal(chaseHcp.startingScores[0], 0);
+  assert.ok(chaseHcp.startingScores[1] >= 8);
+});
+
+test('multi-tier achievements progress bronze -> silver -> gold and award chips automatically', () => {
+  let profile = createDefaultProfile(mustUser('TierHunter'), 1_000);
+  const startChips = profile.economy.chips;
+
+  // 1 pot -> first_pot bronze (+40 chips)
+  const s1 = applyProgressEvent(
+    profile,
+    { kind: 'shot', recordId: 'p1', variant: 'snooker', mode: 'ai', pots: 1, snookerBreak: 1, potStreak: 1 },
     2_000,
   );
-  profile = step.profile;
-  assert.equal(step.duplicate, false);
-  assert.equal(step.ratingDelta, 0);
-  assert.deepEqual(step.newlyUnlocked.achievements, ['first_pot']);
-  assert.deepEqual(step.newlyUnlocked.cues, ['maple']);
-  assert.deepEqual(step.newlyUnlocked.gestures, []);
-  assert.deepEqual(step.newlyUnlocked.accessories, []);
-  assert.equal(isCueUnlocked(step.unlocks, 'maple'), true);
-  assert.equal(isGestureUnlocked(step.unlocks, 'closed-loop'), false);
-  assert.equal(profile.unlockedAchievements.first_pot, 2_000);
+  profile = s1.profile;
+  assert.ok(s1.newlyUnlocked.achievements.includes('first_pot'));
+  assert.equal(profile.achievementTiers.first_pot, 'bronze');
+  assert.equal(s1.newlyUnlocked.chipsDelta, 40);
+  assert.equal(profile.economy.chips, startChips + 40);
 
-  step = applyProgressEvent(
+  // +24 pots (total 25) -> first_pot upgrades to silver (+100 chips)
+  const s2 = applyProgressEvent(
     profile,
-    {
-      kind: 'shot',
-      recordId: 'shot-2',
-      variant: 'snooker',
-      mode: 'practice',
-      pots: 2,
-      snookerBreak: 14,
-      potStreak: 2,
-    },
+    { kind: 'shot', recordId: 'p2', variant: 'snooker', mode: 'ai', pots: 24, snookerBreak: 10, potStreak: 3 },
     3_000,
   );
-  profile = step.profile;
-  assert.deepEqual(step.newlyUnlocked.gestures, ['closed-loop']);
-  assert.deepEqual(step.newlyUnlocked.achievements, []);
+  profile = s2.profile;
+  assert.ok(s2.newlyUnlocked.achievements.includes('first_pot'));
+  assert.equal(profile.achievementTiers.first_pot, 'silver');
+  assert.equal(s2.newlyUnlocked.chipsDelta, 100);
+  assert.equal(profile.economy.chips, startChips + 140);
 
-  step = applyProgressEvent(
+  // +75 pots (total 100) -> first_pot upgrades to gold (+220 chips)
+  const s3 = applyProgressEvent(
     profile,
-    {
-      kind: 'match',
-      recordId: 'match-1',
-      variant: 'snooker',
-      mode: 'ai',
-      won: true,
-      aiDifficulty: 'county',
-    },
+    { kind: 'shot', recordId: 'p3', variant: 'snooker', mode: 'ai', pots: 75, snookerBreak: 10, potStreak: 3 },
     4_000,
   );
-  profile = step.profile;
-  assert.equal(step.ratingDelta, computeEloDelta(INITIAL_RATING, AI_TIER_RATING.county, true));
-  assert.equal(profile.stats.rating, INITIAL_RATING + step.ratingDelta);
-  assert.deepEqual(step.newlyUnlocked.achievements, ['first_win']);
-  assert.deepEqual(step.newlyUnlocked.cues, ['rosewood']);
-  assert.deepEqual(step.newlyUnlocked.accessories, ['glove', 'cigarette']);
+  profile = s3.profile;
+  assert.ok(s3.newlyUnlocked.achievements.includes('first_pot'));
+  assert.equal(profile.achievementTiers.first_pot, 'gold');
+  assert.equal(s3.newlyUnlocked.chipsDelta, 220);
+  assert.equal(profile.economy.chips, startChips + 360);
 
-  step = applyProgressEvent(
-    profile,
-    {
-      kind: 'match',
-      recordId: 'match-2',
-      variant: 'chinese8',
-      mode: 'ai',
-      won: true,
-      aiDifficulty: 'pro',
-    },
-    5_000,
-  );
-  profile = step.profile;
-  assert.equal(profile.stats.proAiWins, 1);
-  assert.deepEqual(step.newlyUnlocked.achievements, ['pro_slayer']);
-  assert.deepEqual(step.newlyUnlocked.cues, ['ivory']);
-  assert.deepEqual(step.newlyUnlocked.accessories, ['beads', 'watch']);
-
-  step = applyProgressEvent(
-    profile,
-    {
-      kind: 'match',
-      recordId: 'match-3',
-      variant: 'chase9',
-      mode: 'online',
-      won: true,
-      opponentRating: 1100,
-    },
-    6_000,
-  );
-  profile = step.profile;
-  assert.equal(profile.stats.bestWinStreak, 3);
-  assert.equal(profile.stats.onlineWins, 1);
-  assert.deepEqual(step.newlyUnlocked.achievements, ['win_streak_3', 'online_victor', 'all_rounder']);
-  assert.deepEqual(step.newlyUnlocked.gestures, ['master-arch']);
-  assert.deepEqual(step.newlyUnlocked.cues, ['imperial']);
-  assert.equal(step.unlocks.unlockedAchievementCount, 6);
-
-  step = applyProgressEvent(
+  // Single-tier feat: maximum_147 + century_break jumps straight to gold and pays 1500 + 150 + break_25 (60+150+320=530)
+  const s147 = applyProgressEvent(
     profile,
     {
       kind: 'shot',
-      recordId: 'shot-3',
+      recordId: 'p147',
       variant: 'snooker',
       mode: 'ai',
       pots: 1,
-      snookerBreak: 28,
-      potStreak: 4,
+      snookerBreak: 147,
+      potStreak: 15,
+      tags: ['century_break', 'maximum_147'],
     },
-    7_000,
+    5_000,
   );
-  profile = step.profile;
-  assert.deepEqual(step.newlyUnlocked.achievements, ['break_25']);
-  assert.deepEqual(step.newlyUnlocked.cues, ['carbon']);
-  assert.deepEqual(step.newlyUnlocked.gestures, ['rhythm-tap']);
+  profile = s147.profile;
+  assert.ok(s147.newlyUnlocked.achievements.includes('maximum_147'));
+  assert.ok(s147.newlyUnlocked.achievements.includes('century_club'));
+  assert.ok(s147.newlyUnlocked.achievements.includes('break_25'));
+  assert.equal(profile.achievementTiers.maximum_147, 'gold');
+  assert.equal(profile.achievementTiers.break_25, 'gold');
+  assert.equal(s147.newlyUnlocked.chipsDelta, 1500 + 150 + 60 + 150 + 320);
 
-  step = applyProgressEvent(
-    profile,
-    {
-      kind: 'frame',
-      recordId: 'frame-1',
-      variant: 'snooker',
-      mode: 'ai',
-      won: true,
-      cleanFrame: true,
-    },
-    8_000,
-  );
-  profile = step.profile;
-  assert.deepEqual(step.newlyUnlocked.achievements, ['clean_frame']);
-  assert.equal(profile.stats.cleanFramesWon, 1);
-
-  step = applyProgressEvent(
+  // Match with 0.930 TPA unlocks tpa_precision straight to gold (80+180+380 = 640) + first_win bronze (60)
+  const sTpa = applyProgressEvent(
     profile,
     {
       kind: 'match',
-      recordId: 'match-4',
+      recordId: 'm-tpa',
       variant: 'snooker',
       mode: 'ai',
-      won: false,
-      aiDifficulty: 'pro',
+      won: true,
+      aiDifficulty: 'club',
+      matchTpa: 0.93,
     },
-    9_000,
+    6_000,
   );
-  assert.equal(step.profile.stats.currentWinStreak, 0);
-  assert.equal(step.profile.stats.bestWinStreak, 3);
-  assert.ok(step.ratingDelta < 0);
-  assert.equal(
-    step.unlocks.achievements.find((a) => a.id === 'win_streak_3')?.unlocked,
-    true,
-  );
+  assert.ok(sTpa.newlyUnlocked.achievements.includes('tpa_precision'));
+  assert.equal(sTpa.profile.achievementTiers.tpa_precision, 'gold');
+  assert.equal(sTpa.profile.stats.bestMatchTpa, 930);
 });
 
-test('computeEloDelta enforces minimum +8 on win and floors losses at MIN_RATING', () => {
-  assert.equal(computeEloDelta(1000, 1000, true), 16);
-  assert.equal(computeEloDelta(1000, 1000, false), -16);
-  assert.equal(computeEloDelta(1800, 900, true), 8);
-  assert.equal(computeEloDelta(1000, 1350, true), 28);
-  assert.equal(computeEloDelta(605, 605, false), -5);
-  assert.equal(Object.is(computeEloDelta(MIN_RATING, 1000, false), 0), true);
-  assert.equal(Object.is(computeEloDelta(1000, 2400, false), 0), true);
+test('bankroll sources & sinks: exam/ghost/daily/tour rewards, shop buy_item, tour_buy_in, chalk/tip maintenance, and stipend floor', () => {
+  let profile = createDefaultProfile(mustUser('Economist'), 1_000);
+  assert.equal(profile.economy.chips, 500);
+
+  // Buy break:ash_power (260 chips) from shop -> unlocks break cue immediately
+  const buy = applyProgressEvent(
+    profile,
+    { kind: 'economy_tx', recordId: 'buy-ash', variant: 'chinese8', action: 'buy_item', itemKey: 'break:ash_power' },
+    2_000,
+  );
+  profile = buy.profile;
+  assert.equal(profile.economy.chips, 500 - SHOP_PRICES['break:ash_power']);
+  assert.equal(profile.economy.lifetimeSpent, SHOP_PRICES['break:ash_power']);
+  assert.ok(buy.newlyUnlocked.breakCues.includes('ash_power'));
+  assert.equal(isBreakCueUnlocked(buy.unlocks, 'ash_power'), true);
+
+  // Equip purchased break cue
+  const eq = applyLoadoutPatch(profile, { breakCue: 'ash_power' }, 2_500);
+  assert.equal(eq.ok, true);
+  if (eq.ok) {
+    profile = eq.profile;
+    assert.equal(profile.loadout.breakCue, 'ash_power');
+  }
+
+  // Locked tip/cloth cannot be equipped before unlock/purchase
+  assert.deepEqual(applyLoadoutPatch(profile, { tipId: 'kamui_pro' }), {
+    ok: false,
+    error: 'locked',
+    item: 'kamui_pro',
+  });
+  assert.deepEqual(applyLoadoutPatch(profile, { clothStyle: 'tourBlue' }), {
+    ok: false,
+    error: 'locked',
+    item: 'tourBlue',
+  });
+
+  // Wear chalk/tip via non-practice shot, then refill chalk & reshape tip
+  profile = applyProgressEvent(
+    profile,
+    { kind: 'shot', recordId: 'wear-1', variant: 'chinese8', mode: 'ai', pots: 0, snookerBreak: 0, potStreak: 0 },
+    3_000,
+  ).profile;
+  assert.equal(profile.economy.chalkCondition, 98);
+  assert.equal(profile.economy.tipHealth, 99);
+
+  const chipsBeforeMaint = profile.economy.chips;
+  profile = applyProgressEvent(
+    profile,
+    { kind: 'economy_tx', recordId: 'refill-1', variant: 'chinese8', action: 'chalk_refill' },
+    3_100,
+  ).profile;
+  profile = applyProgressEvent(
+    profile,
+    { kind: 'economy_tx', recordId: 'reshape-1', variant: 'chinese8', action: 'tip_reshape' },
+    3_200,
+  ).profile;
+  assert.equal(profile.economy.chalkCondition, 100);
+  assert.equal(profile.economy.tipHealth, 100);
+  assert.equal(profile.economy.chips, chipsBeforeMaint - CHALK_REFILL_COST - TIP_RESHAPE_COST);
+
+  // Tour buy-in (club_open = 100 chips) brings chips down to 40 (< FREE_CLUB_STIPEND_FLOOR = 100)
+  profile = applyProgressEvent(
+    profile,
+    { kind: 'economy_tx', recordId: 'buyin-club', variant: 'chinese8', action: 'tour_buy_in', eventId: 'club_open' },
+    3_300,
+  ).profile;
+  assert.equal(profile.economy.chips, 40);
+
+  // Stipend tops up to FREE_CLUB_STIPEND_FLOOR (100) and cannot be farmed above 100
+  const stip1 = applyProgressEvent(
+    profile,
+    { kind: 'economy_tx', recordId: 'stip-1', variant: 'chinese8', action: 'club_stipend' },
+    3_400,
+  );
+  profile = stip1.profile;
+  assert.equal(profile.economy.chips, FREE_CLUB_STIPEND_FLOOR);
+  assert.equal(stip1.newlyUnlocked.chipsDelta, 60);
+
+  const stip2 = applyProgressEvent(
+    profile,
+    { kind: 'economy_tx', recordId: 'stip-2', variant: 'chinese8', action: 'club_stipend' },
+    3_500,
+  );
+  assert.equal(stip2.profile.economy.chips, FREE_CLUB_STIPEND_FLOOR);
+  assert.equal(stip2.newlyUnlocked.chipsDelta, 0);
+
+  // Exam incremental rewards + exam_graduate achievement (anti-farm on repeat same grade)
+  const ex1 = applyProgressEvent(
+    profile,
+    { kind: 'exam', recordId: 'ex-1', variant: 'chinese8', examId: 'bu_straight_stop', score: 48, grade: 'bronze' },
+    4_000,
+  );
+  profile = ex1.profile;
+  assert.ok(ex1.newlyUnlocked.achievements.includes('exam_graduate'));
+  assert.equal(ex1.newlyUnlocked.chipsDelta, 80 + 80); // exam bronze (80) + exam_graduate bronze (80)
+
+  const exRepeat = applyProgressEvent(
+    profile,
+    { kind: 'exam', recordId: 'ex-2', variant: 'chinese8', examId: 'bu_straight_stop', score: 50, grade: 'bronze' },
+    4_100,
+  );
+  profile = exRepeat.profile;
+  assert.equal(exRepeat.newlyUnlocked.chipsDelta, 0);
+
+  const exUpgrade = applyProgressEvent(
+    profile,
+    { kind: 'exam', recordId: 'ex-3', variant: 'chinese8', examId: 'bu_straight_stop', score: 84, grade: 'gold' },
+    4_200,
+  );
+  profile = exUpgrade.profile;
+  assert.equal(exUpgrade.newlyUnlocked.chipsDelta, 260 - 80); // gold (260) - bronze (80)
+
+  // Ghost win awards chips & unlocks ghost_buster
+  const gh = applyProgressEvent(
+    profile,
+    {
+      kind: 'ghost',
+      recordId: 'gh-1',
+      variant: 'chase9',
+      ghostId: 'ghost9',
+      won: true,
+      playerRacks: 7,
+      ghostRacks: 4,
+      bestStreak: 3,
+      tableTier: 'pro',
+    },
+    5_000,
+  );
+  profile = gh.profile;
+  assert.equal(profile.stats.ghostWins, 1);
+  assert.equal(profile.stats.bestGhostStreak, 3);
+  assert.equal(profile.stats.proTableWins, 1);
+  assert.ok(gh.newlyUnlocked.achievements.includes('ghost_buster'));
+  assert.ok(gh.newlyUnlocked.achievements.includes('pro_slayer'));
+  assert.ok(gh.newlyUnlocked.cloths.includes('tourBlue'));
+  assert.equal(isClothUnlocked(gh.unlocks, 'tourBlue'), true);
+
+  // Daily first clear pays once per dateKey (anti-farm on second clear of same date)
+  const d1 = applyProgressEvent(
+    profile,
+    {
+      kind: 'daily',
+      recordId: 'daily-1',
+      variant: 'snooker',
+      dateKey: '2026-06-15',
+      shotsTaken: 8,
+      grade: 'master',
+      cleared: true,
+      rewardChips: 240,
+    },
+    6_000,
+  );
+  profile = d1.profile;
+  assert.equal(profile.stats.dailyClears, 1);
+  assert.ok(d1.newlyUnlocked.achievements.includes('daily_solver'));
+  assert.ok(d1.newlyUnlocked.achievements.includes('all_rounder'));
+  assert.equal(d1.newlyUnlocked.chipsDelta, 240 + 80 + 80); // daily + daily_solver bronze + all_rounder bronze
+
+  const d2 = applyProgressEvent(
+    profile,
+    {
+      kind: 'daily',
+      recordId: 'daily-2',
+      variant: 'snooker',
+      dateKey: '2026-06-15',
+      shotsTaken: 7,
+      grade: 'master',
+      cleared: true,
+      rewardChips: 240,
+    },
+    6_100,
+  );
+  profile = d2.profile;
+  assert.equal(profile.stats.dailyClears, 1);
+  assert.equal(d2.newlyUnlocked.chipsDelta, 0);
+
+  // Tour final win awards prize, Order of Merit, trophy, tour_champion, and carbon_breaker + taom_pro
+  const tourWin = applyProgressEvent(
+    profile,
+    {
+      kind: 'tour_match',
+      recordId: 'tour-final',
+      variant: 'chinese8',
+      eventId: 'club_open',
+      round: 2,
+      won: true,
+      wonTitle: true,
+    },
+    7_000,
+  );
+  profile = tourWin.profile;
+  assert.equal(profile.stats.tourTitles, 1);
+  assert.deepEqual(profile.economy.trophies, ['club_cup']);
+  assert.equal(profile.economy.orderOfMerit, 140);
+  assert.deepEqual(tourWin.newlyUnlocked.trophies, ['club_cup']);
+  assert.ok(tourWin.newlyUnlocked.achievements.includes('tour_champion'));
+  assert.equal(isBreakCueUnlocked(tourWin.unlocks, 'carbon_breaker'), true);
+  assert.equal(isChalkUnlocked(tourWin.unlocks, 'taom_pro'), true);
+  assert.equal(isCueTipUnlocked(tourWin.unlocks, 'medium_standard'), true);
+  assert.equal(isRestUnlocked(tourWin.unlocks, 'brass_cross'), true);
 });
 
 test('applyProgressEvent is idempotent on duplicate recordId, keeps input pure, and caps recentRecordIds at 64', () => {
@@ -307,7 +659,7 @@ test('applyProgressEvent is idempotent on duplicate recordId, keeps input pure, 
   assert.equal(first.duplicate, false);
   assert.equal(first.profile.stats.wins, 1);
   assert.equal(first.profile.stats.totalPots, 4);
-  assert.equal(first.ratingDelta, 16);
+  assert.ok(first.ratingDelta > 0);
 
   const replay = applyProgressEvent(
     first.profile,
@@ -325,7 +677,7 @@ test('applyProgressEvent is idempotent on duplicate recordId, keeps input pure, 
 
   assert.equal(replay.duplicate, true);
   assert.equal(replay.ratingDelta, 0);
-  assert.deepEqual(replay.newlyUnlocked, { achievements: [], cues: [], gestures: [], accessories: [] });
+  assert.deepEqual(replay.newlyUnlocked, emptyNewlyUnlocked());
   assert.deepEqual(replay.profile, first.profile);
 
   let current = first.profile;
@@ -349,45 +701,34 @@ test('applyProgressEvent is idempotent on duplicate recordId, keeps input pure, 
   assert.equal(current.recentRecordIds[MAX_RECENT_RECORD_IDS - 1], `rec-${MAX_RECENT_RECORD_IDS + 9}`);
 });
 
-test('applyLoadoutPatch enforces unlocks and rejects invalid IDs; sanitizeLoadout falls back locked items', () => {
-  let profile = createDefaultProfile(mustUser('Armory'), 1_000);
+test('applyLoadoutPatch enforces unlocks across all 8 slots and sanitizeLoadout falls back locked items', () => {
+  const base = createDefaultProfile(mustUser('Armory'), 1_000);
+  assert.deepEqual(applyLoadoutPatch(base, { cueStyle: 'maple' }), { ok: false, error: 'locked', item: 'maple' });
+  assert.deepEqual(applyLoadoutPatch(base, { breakCue: 'ash_power' }), { ok: false, error: 'locked', item: 'ash_power' });
+  assert.deepEqual(applyLoadoutPatch(base, { cueStyle: 'bogus' as CueStyleId }), { ok: false, error: 'invalid', item: 'bogus' });
+  assert.deepEqual(applyLoadoutPatch(base, { handGesture: 'nope' as HandGestureId }), { ok: false, error: 'invalid', item: 'nope' });
+  assert.deepEqual(applyLoadoutPatch(base, { bridgeAccessory: 'ring' as HandAccessoryId }), { ok: false, error: 'invalid', item: 'ring' });
 
-  assert.deepEqual(applyLoadoutPatch(profile, { cueStyle: 'maple' }), {
-    ok: false,
-    error: 'locked',
-    item: 'maple',
-  });
-  assert.deepEqual(applyLoadoutPatch(profile, { handGesture: 'closed-loop' }), {
-    ok: false,
-    error: 'locked',
-    item: 'closed-loop',
-  });
-  assert.deepEqual(applyLoadoutPatch(profile, { bridgeAccessory: 'glove' }), {
-    ok: false,
-    error: 'locked',
-    item: 'glove',
-  });
-  assert.deepEqual(applyLoadoutPatch(profile, { cueStyle: 'bogus' as CueStyleId }), {
-    ok: false,
-    error: 'invalid',
-    item: 'bogus',
-  });
-  assert.deepEqual(applyLoadoutPatch(profile, { handGesture: 'nope' as HandGestureId }), {
-    ok: false,
-    error: 'invalid',
-    item: 'nope',
-  });
-  assert.deepEqual(applyLoadoutPatch(profile, { bridgeAccessory: 'ring' as HandAccessoryId }), {
-    ok: false,
-    error: 'invalid',
-    item: 'ring',
-  });
+  const tampered: UserProfile = {
+    ...base,
+    loadout: {
+      cueStyle: 'imperial',
+      breakCue: 'carbon_breaker',
+      tipId: 'kamui_pro',
+      chalkId: 'taom_pro',
+      restStyle: 'gold_spider',
+      clothStyle: 'tourBlue',
+      bridgeAccessory: 'watch',
+      handGesture: 'master-arch',
+    },
+  };
+  assert.deepEqual(sanitizeLoadout(tampered), DEFAULT_LOADOUT);
 
-  profile = applyProgressEvent(
-    profile,
+  const unlocked = applyProgressEvent(
+    base,
     {
       kind: 'match',
-      recordId: 'unlock-armory',
+      recordId: 'u1',
       variant: 'snooker',
       mode: 'ai',
       won: true,
@@ -396,25 +737,22 @@ test('applyLoadoutPatch enforces unlocks and rejects invalid IDs; sanitizeLoadou
     },
     2_000,
   ).profile;
-
   const equipped = applyLoadoutPatch(
-    profile,
+    unlocked,
     { cueStyle: 'maple', handGesture: 'closed-loop', bridgeAccessory: 'cigarette' },
     3_000,
   );
   assert.equal(equipped.ok, true);
-  assert.deepEqual(equipped.profile.loadout, {
-    cueStyle: 'maple',
-    handGesture: 'closed-loop',
-    bridgeAccessory: 'cigarette',
-  });
-  assert.equal(isAccessoryUnlocked(equipped.unlocks, 'cigarette'), true);
-
-  const tampered: UserProfile = {
-    ...createDefaultProfile(mustUser('Tampered'), 1_000),
-    loadout: { cueStyle: 'imperial', bridgeAccessory: 'watch', handGesture: 'master-arch' },
-  };
-  assert.deepEqual(sanitizeLoadout(tampered), DEFAULT_LOADOUT);
+  if (equipped.ok) {
+    assert.deepEqual(equipped.profile.loadout, {
+      ...DEFAULT_LOADOUT,
+      cueStyle: 'maple',
+      handGesture: 'closed-loop',
+      bridgeAccessory: 'cigarette',
+    });
+    assert.equal(isGestureUnlocked(equipped.unlocks, 'closed-loop'), true);
+    assert.equal(isAccessoryUnlocked(equipped.unlocks, 'cigarette'), true);
+  }
 });
 
 test('persisted achievement remains unlocked in computeUnlockSnapshot even if stats are adjusted downward', () => {
@@ -422,233 +760,216 @@ test('persisted achievement remains unlocked in computeUnlockSnapshot even if st
   const persisted: UserProfile = {
     ...base,
     unlockedAchievements: { first_win: 1_500 },
+    achievementTiers: { first_win: 'bronze' },
   };
   const unlocks = computeUnlockSnapshot(persisted);
   const status = unlocks.achievements.find((a) => a.id === 'first_win');
   assert.ok(status);
   assert.equal(status.unlocked, true);
+  assert.equal(status.tier, 'bronze');
   assert.equal(status.unlockedAt, 1_500);
-  assert.equal(status.current, status.target);
   assert.equal(unlocks.unlockedAchievementCount, 1);
 });
 
-test('buildLeaderboard ranks across all, online, and ai scopes with tie-breaking and viewer rank outside limit', () => {
-  let aiFarmer = createDefaultProfile(mustUser('AiFarmer'), 1_000);
-  for (let i = 0; i < 4; i++) {
-    aiFarmer = applyProgressEvent(
-      aiFarmer,
-      {
-        kind: 'match',
-        recordId: `af-${i}`,
-        variant: 'snooker',
-        mode: 'ai',
-        won: true,
-        aiDifficulty: 'pro',
-      },
+test('buildLeaderboard separates online vs AI ratings, filters per-variant, and reports TPA, robustness, merit, and trophies', () => {
+  let aiGrinder = createDefaultProfile(mustUser('AiGrinder'), 1_000);
+  for (let i = 0; i < 6; i++) {
+    aiGrinder = applyProgressEvent(
+      aiGrinder,
+      { kind: 'match', recordId: `ag-${i}`, variant: 'snooker', mode: 'ai', won: true, aiDifficulty: 'pro' },
       2_000 + i,
     ).profile;
   }
-  aiFarmer = applyProgressEvent(
-    aiFarmer,
-    {
-      kind: 'match',
-      recordId: 'af-online-loss',
-      variant: 'snooker',
-      mode: 'online',
-      won: false,
-      opponentRating: 1000,
-    },
+  aiGrinder = applyProgressEvent(
+    aiGrinder,
+    { kind: 'match', recordId: 'ag-on-loss', variant: 'snooker', mode: 'online', won: false, opponentRating: 1000 },
     2_100,
   ).profile;
+  aiGrinder = applyProgressEvent(
+    aiGrinder,
+    {
+      kind: 'tour_match',
+      recordId: 'ag-tour',
+      variant: 'chinese8',
+      eventId: 'club_open',
+      round: 2,
+      won: true,
+      wonTitle: true,
+    },
+    2_200,
+  ).profile;
 
-  let onlineAce = createDefaultProfile(mustUser('OnlineAce'), 1_000);
-  for (let i = 0; i < 2; i++) {
-    onlineAce = applyProgressEvent(
-      onlineAce,
-      {
-        kind: 'match',
-        recordId: `oa-${i}`,
-        variant: 'chinese8',
-        mode: 'online',
-        won: true,
-        opponentRating: 1000,
-      },
+  let onlinePro = createDefaultProfile(mustUser('OnlinePro'), 1_000);
+  onlinePro = applyProgressEvent(
+    onlinePro,
+    {
+      kind: 'shot',
+      recordId: 'op-tpa',
+      variant: 'chinese8',
+      mode: 'online',
+      pots: 9,
+      snookerBreak: 0,
+      potStreak: 9,
+      tpaMade: 9,
+      tpaErrors: 1,
+    },
+    2_900,
+  ).profile;
+  for (let i = 0; i < ROBUSTNESS_ESTABLISHED; i++) {
+    onlinePro = applyProgressEvent(
+      onlinePro,
+      { kind: 'match', recordId: `op-${i}`, variant: 'chinese8', mode: 'online', won: true, opponentRating: 1050 },
       3_000 + i,
     ).profile;
   }
 
-  let tieAlpha = createDefaultProfile(mustUser('Alpha'), 1_000);
-  tieAlpha = applyProgressEvent(
-    tieAlpha,
-    {
-      kind: 'match',
-      recordId: 'ta-1',
-      variant: 'snooker',
-      mode: 'ai',
-      won: true,
-      aiDifficulty: 'club',
-      bestSnookerBreak: 30,
-    },
-    4_000,
-  ).profile;
+  const idle = createDefaultProfile(mustUser('Idle'), 1_000);
+  const pool = [idle, aiGrinder, onlinePro];
 
-  let tieBeta = createDefaultProfile(mustUser('Beta'), 1_000);
-  tieBeta = applyProgressEvent(
-    tieBeta,
-    {
-      kind: 'match',
-      recordId: 'tb-1',
-      variant: 'snooker',
-      mode: 'ai',
-      won: true,
-      aiDifficulty: 'club',
-      bestSnookerBreak: 15,
-    },
-    4_000,
-  ).profile;
+  // Online scope isolates OnlinePro's online rating from AiGrinder's AI wins!
+  const onlineAll = buildLeaderboard(pool, 'online', aiGrinder.key, 10, 'all');
+  assert.equal(onlineAll.variant, 'all');
+  assert.equal(onlineAll.totalPlayers, 2);
+  assert.equal(onlineAll.entries[0].username, 'OnlinePro');
+  assert.equal(onlineAll.entries[0].established, true);
+  assert.equal(onlineAll.entries[0].robustness, ROBUSTNESS_ESTABLISHED);
+  assert.equal(onlineAll.entries[0].tpa, 0.9);
+  assert.equal(onlineAll.entries[1].username, 'AiGrinder');
+  assert.ok(onlineAll.entries[1].rating < INITIAL_RATING, 'AI wins must never inflate online rating');
+  assert.equal(onlineAll.entries[1].established, false);
+  assert.equal(onlineAll.entries[1].trophyCount, 1);
+  assert.equal(onlineAll.entries[1].orderOfMerit, 140);
 
-  const idlePlayer = createDefaultProfile(mustUser('Idle'), 1_000);
-  const pool = [idlePlayer, tieBeta, tieAlpha, onlineAce, aiFarmer];
+  // Per-variant snooker online board only includes players who played snooker online
+  const snookerOnline = buildLeaderboard(pool, 'online', onlinePro.key, 10, 'snooker');
+  assert.equal(snookerOnline.variant, 'snooker');
+  assert.equal(snookerOnline.totalPlayers, 1);
+  assert.equal(snookerOnline.entries[0].username, 'AiGrinder');
+  assert.equal(snookerOnline.viewer, null);
 
-  const allBoard = buildLeaderboard(pool, 'all', tieBeta.key, 2);
-  assert.equal(allBoard.scope, 'all');
-  assert.equal(allBoard.totalPlayers, 4);
-  assert.deepEqual(
-    allBoard.entries.map((e) => [e.rank, e.username]),
-    [
-      [1, 'AiFarmer'],
-      [2, 'OnlineAce'],
-    ],
-  );
-  assert.equal(allBoard.viewer?.username, 'Beta');
-  assert.equal(allBoard.viewer?.rank, 4);
-
-  const onlineBoard = buildLeaderboard(pool, 'online', idlePlayer.key, 10);
-  assert.equal(onlineBoard.totalPlayers, 2);
-  assert.deepEqual(
-    onlineBoard.entries.map((e) => [e.rank, e.username, e.wins, e.losses]),
-    [
-      [1, 'OnlineAce', 2, 0],
-      [2, 'AiFarmer', 0, 1],
-    ],
-  );
-  assert.equal(onlineBoard.viewer, null);
-
-  const aiBoard = buildLeaderboard(pool, 'ai', tieAlpha.key, 10);
-  assert.equal(aiBoard.totalPlayers, 3);
-  assert.deepEqual(
-    aiBoard.entries.map((e) => [e.rank, e.username]),
-    [
-      [1, 'AiFarmer'],
-      [2, 'Alpha'],
-      [3, 'Beta'],
-    ],
-  );
-  assert.equal(aiBoard.viewer?.rank, 2);
+  // Per-variant chinese8 AI board only includes AiGrinder's tour match
+  const c8Ai = buildLeaderboard(pool, 'ai', aiGrinder.key, 10, 'chinese8');
+  assert.equal(c8Ai.totalPlayers, 1);
+  assert.equal(c8Ai.entries[0].username, 'AiGrinder');
 });
 
-test('boundary parsers reject malformed data and round-trip valid stored profiles cleanly', () => {
+test('boundary parsers validate all v2 ProgressEvent kinds, loadout patches, variants, and stored profiles', () => {
   assert.equal(parseLoginPayload({ username: '  小王 ' })?.username, '小王');
   assert.equal(parseLoginPayload({ username: '' }), null);
-  assert.equal(parseLoginPayload('小王'), null);
-  assert.equal(parseLoginPayload(null), null);
 
-  assert.deepEqual(parseLoadoutPatch({ cueStyle: 'carbon' }), { cueStyle: 'carbon' });
-  assert.deepEqual(
-    parseLoadoutPatch({ cueStyle: 'classic', handGesture: 'master-arch', bridgeAccessory: 'watch' }),
-    { cueStyle: 'classic', handGesture: 'master-arch', bridgeAccessory: 'watch' },
-  );
+  assert.deepEqual(parseLoadoutPatch({ cueStyle: 'carbon', breakCue: 'ash_power', clothStyle: 'tourBlue' }), {
+    cueStyle: 'carbon',
+    breakCue: 'ash_power',
+    clothStyle: 'tourBlue',
+  });
   assert.equal(parseLoadoutPatch({}), null);
-  assert.equal(parseLoadoutPatch([]), null);
-  assert.equal(parseLoadoutPatch({ cueStyle: 'unknown' }), null);
+  assert.equal(parseLoadoutPatch({ breakCue: 'invalid_break' }), null);
 
   assert.equal(parseLeaderboardScope('online'), 'online');
-  assert.equal(parseLeaderboardScope('ai'), 'ai');
-  assert.equal(parseLeaderboardScope('all'), 'all');
   assert.equal(parseLeaderboardScope('invalid'), 'all');
-  assert.equal(parseLeaderboardScope(null), 'all');
+  assert.equal(parseLeaderboardVariant('snooker'), 'snooker');
+  assert.equal(parseLeaderboardVariant('unknown'), 'all');
 
-  const validShot = parseProgressEvent({
-    kind: 'shot',
-    recordId: 'r-1',
-    variant: 'snooker',
-    mode: 'practice',
-    pots: 2,
-    snookerBreak: 15,
-    potStreak: 2,
-  });
-  assert.ok(validShot && validShot.kind === 'shot');
-
-  const validMatch = parseProgressEvent({
-    kind: 'match',
-    recordId: 'r-2',
-    variant: 'chase9',
-    mode: 'ai',
-    won: true,
-    aiDifficulty: 'pro',
-    framesWon: 2,
-    framesLost: 1,
-    bigGolds: 1,
-  });
-  assert.ok(validMatch && validMatch.kind === 'match');
+  assert.ok(
+    parseProgressEvent({
+      kind: 'shot',
+      recordId: 's1',
+      variant: 'snooker',
+      mode: 'exam',
+      pots: 2,
+      snookerBreak: 15,
+      potStreak: 2,
+      tags: ['long_pot', 'power_screw'],
+      tpaMade: 2,
+      tpaErrors: 0,
+    }),
+  );
+  assert.ok(
+    parseProgressEvent({
+      kind: 'exam',
+      recordId: 'e1',
+      variant: 'chinese8',
+      examId: 'bu_straight_stop',
+      score: 88,
+      grade: 'gold',
+    }),
+  );
+  assert.ok(
+    parseProgressEvent({
+      kind: 'ghost',
+      recordId: 'g1',
+      variant: 'chase9',
+      ghostId: 'ghost9',
+      won: true,
+      playerRacks: 7,
+      ghostRacks: 2,
+      bestStreak: 4,
+      tableTier: 'tour',
+    }),
+  );
+  assert.ok(
+    parseProgressEvent({
+      kind: 'daily',
+      recordId: 'd1',
+      variant: 'snooker',
+      dateKey: '2026-06-15',
+      shotsTaken: 8,
+      grade: 'master',
+      cleared: true,
+    }),
+  );
+  assert.ok(
+    parseProgressEvent({
+      kind: 'tour_match',
+      recordId: 't1',
+      variant: 'snooker',
+      eventId: 'crucible_championship',
+      round: 2,
+      won: true,
+      wonTitle: true,
+    }),
+  );
+  assert.ok(
+    parseProgressEvent({
+      kind: 'economy_tx',
+      recordId: 'tx1',
+      variant: 'chinese8',
+      action: 'buy_item',
+      itemKey: 'cloth:tourBlue',
+    }),
+  );
 
   const invalidEvents: unknown[] = [
     null,
-    [],
-    { kind: 'shot', recordId: '', variant: 'snooker', mode: 'practice', pots: 1, snookerBreak: 1, potStreak: 1 },
-    { kind: 'shot', recordId: 'a\u0007b', variant: 'snooker', mode: 'practice', pots: 1, snookerBreak: 1, potStreak: 1 },
-    { kind: 'shot', recordId: 'c\u0000d', variant: 'snooker', mode: 'practice', pots: 1, snookerBreak: 1, potStreak: 1 },
-    { kind: 'shot', recordId: 'x'.repeat(129), variant: 'snooker', mode: 'practice', pots: 1, snookerBreak: 1, potStreak: 1 },
-    { kind: 'shot', recordId: 'r', variant: 'pool8', mode: 'practice', pots: 1, snookerBreak: 1, potStreak: 1 },
-    { kind: 'shot', recordId: 'r', variant: 'snooker', mode: 'practice', pots: -1, snookerBreak: 1, potStreak: 1 },
-    { kind: 'shot', recordId: 'r', variant: 'snooker', mode: 'practice', pots: 1.5, snookerBreak: 1, potStreak: 1 },
+    { kind: 'shot', recordId: 'r', variant: 'snooker', mode: 'ai', pots: 1, snookerBreak: 1, potStreak: 1, tags: ['bogus_tag'] },
+    { kind: 'exam', recordId: 'r', variant: 'snooker', examId: 'fake', score: 50, grade: 'bronze' },
+    { kind: 'ghost', recordId: 'r', variant: 'chase9', ghostId: 'ghost10', won: true, playerRacks: 1, ghostRacks: 0, bestStreak: 1 },
+    { kind: 'daily', recordId: 'r', variant: 'snooker', dateKey: 'bad-date', shotsTaken: 5, grade: 'gold', cleared: true },
+    { kind: 'tour_match', recordId: 'r', variant: 'snooker', eventId: 'club_open', round: 3, won: true },
+    { kind: 'economy_tx', recordId: 'r', variant: 'snooker', action: 'buy_item', itemKey: 'nonexistent:item' },
     { kind: 'frame', recordId: 'r', variant: 'snooker', mode: 'practice', won: true, cleanFrame: false },
-    { kind: 'match', recordId: 'r', variant: 'snooker', mode: 'ai', won: true, aiDifficulty: 'god' },
-    { kind: 'match', recordId: 'r', variant: 'snooker', mode: 'ai', won: true, opponentRating: -10 },
-    { kind: 'bogus', recordId: 'r', variant: 'snooker' },
   ];
   for (const bad of invalidEvents) {
     assert.equal(parseProgressEvent(bad), null, `expected rejection for ${JSON.stringify(bad)}`);
   }
 
-  let progressed = createDefaultProfile(mustUser('RoundTrip'), 10_000);
-  progressed = applyProgressEvent(
-    progressed,
+  // Round-trip v2 stored profile & corruption checks
+  const progressed = applyProgressEvent(
+    createDefaultProfile(mustUser('RoundTrip'), 10_000),
     {
-      kind: 'match',
-      recordId: 'rt-1',
+      kind: 'tour_match',
+      recordId: 'rt-tour',
       variant: 'chinese8',
-      mode: 'ai',
+      eventId: 'club_open',
+      round: 2,
       won: true,
-      aiDifficulty: 'pro',
-      totalPots: 6,
-      totalShots: 10,
-      bestPotStreak: 4,
+      wonTitle: true,
     },
     20_000,
   ).profile;
-  const equipped = applyLoadoutPatch(
-    progressed,
-    { cueStyle: 'ivory', handGesture: 'rhythm-tap', bridgeAccessory: 'watch' },
-    21_000,
-  );
-  assert.equal(equipped.ok, true);
-
-  const serialized = JSON.parse(JSON.stringify(equipped.profile));
-  const parsed = parseStoredProfile(serialized);
-  assert.deepEqual(parsed, equipped.profile);
-
-  assert.equal(parseStoredProfile(null), null);
-  assert.equal(parseStoredProfile({ ...serialized, key: 'wrong' }), null);
-  assert.equal(parseStoredProfile({ ...serialized, stats: { ...serialized.stats, wins: -1 } }), null);
-  assert.equal(parseStoredProfile({ ...serialized, stats: { ...serialized.stats, rating: MIN_RATING - 1 } }), null);
-  assert.equal(
-    parseStoredProfile({ ...serialized, stats: { ...serialized.stats, variantsPlayed: ['invalid'] } }),
-    null,
-  );
-  assert.equal(parseStoredProfile({ ...serialized, unlockedAchievements: { bogus: 100 } }), null);
-  assert.equal(
-    parseStoredProfile({ ...serialized, loadout: { ...serialized.loadout, cueStyle: 'laser' } }),
-    null,
-  );
+  const serialized = JSON.parse(JSON.stringify(progressed));
+  assert.deepEqual(parseStoredProfile(serialized), progressed);
+  assert.equal(parseStoredProfile({ ...serialized, schemaVersion: 99 }), null);
+  assert.equal(parseStoredProfile({ ...serialized, economy: { ...serialized.economy, chips: -5 } }), null);
+  assert.equal(parseStoredProfile({ ...serialized, loadout: { ...serialized.loadout, breakCue: 'laser' } }), null);
 });

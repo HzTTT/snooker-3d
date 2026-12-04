@@ -260,7 +260,7 @@ test('progressive unlock flow gates locked loadouts and triggers unlock notices'
     kind: 'shot',
     recordId: 'judd:s1',
     variant: 'snooker',
-    mode: 'practice',
+    mode: 'ai',
     pots: 3,
     snookerBreak: 10,
     potStreak: 3,
@@ -271,7 +271,7 @@ test('progressive unlock flow gates locked loadouts and triggers unlock notices'
   assert.ok(unlockEvents[0].cues.includes('maple'));
 
   const notices = formatUnlockNotices(unlockEvents[0]);
-  assert.ok(notices.some((n) => n.kind === 'achievement' && n.title === '首开记录'));
+  assert.ok(notices.some((n) => n.kind === 'achievement' && n.title === '进袋入门'));
   assert.ok(notices.some((n) => n.kind === 'cue' && n.title === '北美枫木杆'));
 
   const equipMaple = await manager.updateLoadout({ cueStyle: 'maple' });
@@ -298,7 +298,7 @@ test('recordLocalProgress recovers from server 404 by re-logging in once and ret
     kind: 'shot',
     recordId: 'ding:s1',
     variant: 'snooker',
-    mode: 'practice',
+    mode: 'ai',
     pots: 2,
     snookerBreak: 8,
     potStreak: 2,
@@ -343,7 +343,6 @@ test('refreshProfile diffs server unlocks and ratingDelta after online match win
   assert.equal(refreshed.ratingDelta, afterMatch.ratingDelta);
   assert.ok(refreshed.ratingDelta > 0);
   assert.ok(refreshed.newlyUnlocked.achievements.includes('first_win'));
-  assert.ok(refreshed.newlyUnlocked.achievements.includes('online_victor'));
   assert.ok(refreshed.newlyUnlocked.cues.includes('rosewood'));
   assert.ok(refreshed.newlyUnlocked.accessories.includes('glove'));
   assert.ok(refreshed.newlyUnlocked.accessories.includes('cigarette'));
@@ -361,7 +360,7 @@ test('logout clears active user, keeps recent users, resets guest unlocks, and i
     kind: 'shot',
     recordId: 'higgins:s1',
     variant: 'snooker',
-    mode: 'practice',
+    mode: 'ai',
     pots: 5,
     snookerBreak: 25,
     potStreak: 5,

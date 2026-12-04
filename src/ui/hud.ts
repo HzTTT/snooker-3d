@@ -62,10 +62,11 @@ const CHASE_KIND_ZH: Record<ChaseOutcomeKind, string> = {
 };
 
 const ACHIEVEMENT_CATEGORY_ZH: Record<AchievementCategory, string> = {
-  skill: '球技',
-  break: '单杆',
-  versus: '对战',
-  mastery: '大师',
+  technique: '球技',
+  specialty: '专项',
+  comeback: '逆转',
+  exam: '考级',
+  tour: '巡回',
 };
 
 const UNLOCK_KIND_META: Record<UnlockNotice['kind'], { eyebrow: string; tag: string }> = {

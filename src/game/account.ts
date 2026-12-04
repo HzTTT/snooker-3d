@@ -1,4 +1,20 @@
 import {
+  isBreakCueId,
+  isChalkBrandId,
+  isClothStyleId,
+  isCueTipId,
+  isRestStyleId,
+} from '../../shared/equipment.ts';
+import type {
+  BreakCueId,
+  ChalkBrandId,
+  ClothStyleId,
+  CueTipId,
+  RestStyleId,
+} from '../../shared/equipment.ts';
+import { isTrophyId } from '../../shared/modes.ts';
+import type { TrophyId } from '../../shared/modes.ts';
+import {
   applyLoadoutPatch,
   applyProgressEvent,
   buildLeaderboard,
@@ -16,6 +32,7 @@ import {
   isHandGestureId,
   normalizeUsername,
   parseLeaderboardScope,
+  parseLeaderboardVariant,
   parseStoredProfile,
   sanitizeLoadout,
 } from '../../shared/progression.ts';
@@ -89,8 +106,14 @@ export function hasNewlyUnlocked(newly: NewlyUnlocked): boolean {
   return (
     newly.achievements.length > 0 ||
     newly.cues.length > 0 ||
+    newly.breakCues.length > 0 ||
+    newly.tips.length > 0 ||
+    newly.chalks.length > 0 ||
+    newly.rests.length > 0 ||
+    newly.cloths.length > 0 ||
     newly.gestures.length > 0 ||
-    newly.accessories.length > 0
+    newly.accessories.length > 0 ||
+    newly.trophies.length > 0
   );
 }
 
@@ -106,8 +129,15 @@ export function mergeNewlyUnlocked(a: NewlyUnlocked, b: NewlyUnlocked): NewlyUnl
   return {
     achievements: mergeUnique(a.achievements, b.achievements),
     cues: mergeUnique(a.cues, b.cues),
+    breakCues: mergeUnique(a.breakCues, b.breakCues),
+    tips: mergeUnique(a.tips, b.tips),
+    chalks: mergeUnique(a.chalks, b.chalks),
+    rests: mergeUnique(a.rests, b.rests),
+    cloths: mergeUnique(a.cloths, b.cloths),
     gestures: mergeUnique(a.gestures, b.gestures),
     accessories: mergeUnique(a.accessories, b.accessories),
+    trophies: mergeUnique(a.trophies, b.trophies),
+    chipsDelta: a.chipsDelta + b.chipsDelta,
   };
 }
 
@@ -168,8 +198,18 @@ function parseProgressApplyResponse(raw: unknown): ProgressApplyResult | null {
     ? {
         achievements: parseTypedIdArray<AchievementId>(newlyRaw.achievements, isAchievementId),
         cues: parseTypedIdArray<CueStyleId>(newlyRaw.cues, isCueStyleId),
+        breakCues: parseTypedIdArray<BreakCueId>(newlyRaw.breakCues, isBreakCueId),
+        tips: parseTypedIdArray<CueTipId>(newlyRaw.tips, isCueTipId),
+        chalks: parseTypedIdArray<ChalkBrandId>(newlyRaw.chalks, isChalkBrandId),
+        rests: parseTypedIdArray<RestStyleId>(newlyRaw.rests, isRestStyleId),
+        cloths: parseTypedIdArray<ClothStyleId>(newlyRaw.cloths, isClothStyleId),
         gestures: parseTypedIdArray<HandGestureId>(newlyRaw.gestures, isHandGestureId),
         accessories: parseTypedIdArray<HandAccessoryId>(newlyRaw.accessories, isHandAccessoryId),
+        trophies: parseTypedIdArray<TrophyId>(newlyRaw.trophies, isTrophyId),
+        chipsDelta:
+          typeof newlyRaw.chipsDelta === 'number' && Number.isFinite(newlyRaw.chipsDelta)
+            ? newlyRaw.chipsDelta
+            : 0,
       }
     : emptyNewlyUnlocked();
   const ratingDelta = typeof raw.ratingDelta === 'number' && Number.isFinite(raw.ratingDelta) ? raw.ratingDelta : 0;
@@ -212,6 +252,11 @@ function parseLeaderboardEntry(raw: unknown): LeaderboardEntry | null {
     wins: raw.wins,
     losses: raw.losses,
     winRate: raw.winRate,
+    tpa: typeof raw.tpa === 'number' && Number.isFinite(raw.tpa) ? raw.tpa : 0,
+    robustness: typeof raw.robustness === 'number' && Number.isFinite(raw.robustness) ? raw.robustness : raw.matchesPlayed,
+    established: raw.established === true,
+    orderOfMerit: typeof raw.orderOfMerit === 'number' && Number.isFinite(raw.orderOfMerit) ? raw.orderOfMerit : 0,
+    trophyCount: typeof raw.trophyCount === 'number' && Number.isFinite(raw.trophyCount) ? raw.trophyCount : 0,
     bestSnookerBreak: raw.bestSnookerBreak,
     bestPotStreak: raw.bestPotStreak,
     bestWinStreak: raw.bestWinStreak,
@@ -234,6 +279,7 @@ function parseLeaderboardResponse(raw: unknown, fallbackScope: LeaderboardScope)
   const viewer = raw.viewer === null || raw.viewer === undefined ? null : parseLeaderboardEntry(raw.viewer);
   return {
     scope: parseLeaderboardScope(raw.scope ?? fallbackScope),
+    variant: parseLeaderboardVariant(raw.variant),
     totalPlayers: raw.totalPlayers,
     entries,
     viewer,
@@ -413,6 +459,11 @@ export class AccountManager {
   async updateLoadout(patch: Partial<UserLoadout>): Promise<UpdateLoadoutResult> {
     if (
       patch.cueStyle === undefined &&
+      patch.breakCue === undefined &&
+      patch.tipId === undefined &&
+      patch.chalkId === undefined &&
+      patch.restStyle === undefined &&
+      patch.clothStyle === undefined &&
       patch.handGesture === undefined &&
       patch.bridgeAccessory === undefined
     ) {
@@ -425,6 +476,11 @@ export class AccountManager {
       if (applied.error === 'locked') {
         const item =
           unlocks.cues.find((c) => c.id === applied.item) ??
+          unlocks.breakCues.find((c) => c.id === applied.item) ??
+          unlocks.tips.find((c) => c.id === applied.item) ??
+          unlocks.chalks.find((c) => c.id === applied.item) ??
+          unlocks.rests.find((c) => c.id === applied.item) ??
+          unlocks.cloths.find((c) => c.id === applied.item) ??
           unlocks.gestures.find((g) => g.id === applied.item) ??
           unlocks.accessories.find((a) => a.id === applied.item);
         return {

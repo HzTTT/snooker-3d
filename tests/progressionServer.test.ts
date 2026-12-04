@@ -14,6 +14,7 @@ import { BAULK_X } from '../shared/constants.ts';
 import { minElevation } from '../shared/cue.ts';
 import type { ShotCmd } from '../shared/match.ts';
 import {
+  DEFAULT_LOADOUT,
   INITIAL_RATING,
   normalizeUsername,
   userKeyToFileSlug,
@@ -165,6 +166,7 @@ test('ProfileStore persists separate per-user files across restarts and ignores 
     assert.equal(reloadedAlice.profile.stats.proAiWins, 1);
     assert.equal(reloadedAlice.profile.stats.rating, matchRes.result.profile.stats.rating);
     assert.deepEqual(reloadedAlice.profile.loadout, {
+      ...DEFAULT_LOADOUT,
       cueStyle: 'maple',
       bridgeAccessory: 'glove',
       handGesture: 'rhythm-tap',
@@ -265,7 +267,7 @@ test('HTTP API supports login, loadout unlock gating, idempotent progress, valid
       kind: 'shot',
       recordId: 'alice-shot-1',
       variant: 'snooker',
-      mode: 'practice',
+      mode: 'ai',
       pots: 5,
       snookerBreak: 25,
       potStreak: 5,
