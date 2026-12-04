@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { EMOTE_COOLDOWN_MS, parseSeatPresence } from '../shared/avatar.ts';
+import type { EmoteEvent, SeatPresence } from '../shared/avatar.ts';
 import { minElevation } from '../shared/cue.ts';
-import { defaultCuePlacement } from '../shared/rules.ts';
+import { ballsOn, defaultCuePlacement } from '../shared/rules.ts';
 import type { GameState } from '../shared/rules.ts';
 import { getVariant } from '../shared/variants.ts';
 import { LocalSession } from '../src/game/session.ts';
@@ -229,5 +231,93 @@ test('LocalSession supports 3-player chase9 AI mode where both AI seats 1 and 2 
     0,
     '3P chase9 scores must stay zero-sum',
   );
+  session.dispose();
+});
+
+test('LocalSession emits AI presence with distinct cueStyles and enforces local loadout/emote parity', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] });
+
+  let latest: GameState | null = null;
+  const aiPresences: Array<{ seat: number; p: SeatPresence }> = [];
+  const emotes: EmoteEvent[] = [];
+  let latestPlayers: RoomSnapshot['players'] = [];
+
+  const session = new LocalSession(
+    'ai',
+    'Hero',
+    1,
+    'pro',
+    'standard',
+    {
+      onRoom: (r) => {
+        latest = r.state;
+        latestPlayers = r.players;
+      },
+      onPlayers: (players) => {
+        latestPlayers = players;
+      },
+      onFrame: (s) => {
+        latest = s;
+      },
+      onShot: (_seat, _cmd, res) => {
+        latest = res.state;
+      },
+      onUpdate: (s) => {
+        latest = s;
+      },
+      onPose: () => {},
+      onPresence: (seat, p) => {
+        assert.deepEqual(parseSeatPresence(p), p);
+        aiPresences.push({ seat, p });
+      },
+      onEmote: (ev) => {
+        emotes.push(ev);
+      },
+      onReject: () => assert.fail('unexpected reject'),
+      onError: () => assert.fail('unexpected error'),
+    },
+    { variant: 'snooker', localCueStyle: 'rosewood' },
+  );
+
+  assert.equal(latestPlayers[0].cueStyle, 'rosewood');
+  assert.equal(latestPlayers[1].cueStyle, 'ivory');
+
+  session.sendLoadout('carbon');
+  assert.equal(latestPlayers[0].cueStyle, 'carbon');
+
+  session.sendEmote('shrug');
+  session.sendEmote('taunt');
+  assert.equal(emotes.length, 1);
+  assert.equal(emotes[0].emote, 'shrug');
+  t.mock.timers.tick(EMOTE_COOLDOWN_MS);
+  session.sendEmote('taunt');
+  assert.equal(emotes.length, 2);
+  assert.equal(emotes[1].emote, 'taunt');
+
+  assert.ok(latest !== null);
+  const s0: GameState = latest;
+  const cue = defaultCuePlacement(s0);
+  const target = ballsOn(s0)[0] ?? 1;
+  const rawDx = s0.xz[target * 2] - cue[0];
+  const rawDz = s0.xz[target * 2 + 1] - cue[1];
+  const len = Math.hypot(rawDx, rawDz) || 1;
+  const dx = rawDx / len;
+  const dz = rawDz / len;
+  const xz = s0.xz.slice();
+  xz[0] = cue[0];
+  xz[1] = cue[1];
+  const el = minElevation(xz, s0.on, dx, dz, 0, 0) + 0.01;
+  session.shoot({
+    shot: { dx, dz, ec: Math.cos(el), es: Math.sin(el), oa: 0, ob: 0, speed: 0.72 },
+    nominated: -1,
+    cue,
+  });
+  assert.equal(session.state.turn, 1, 'gentle pack touch must pass turn cleanly to AI seat 1');
+  session.onShotPlaybackDone();
+  t.mock.timers.tick(500);
+  for (let i = 0; i < 14; i++) t.mock.timers.tick(65);
+
+  assert.ok(aiPresences.some((e) => e.seat === 1 && e.p.m === 'feathering'));
+  assert.ok(aiPresences.some((e) => e.seat === 1 && e.p.m === 'aiming'));
   session.dispose();
 });

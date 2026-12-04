@@ -123,6 +123,10 @@ function loadSettings(): Settings {
       volume: typeof parsed.volume === 'number' ? THREE.MathUtils.clamp(parsed.volume, 0, 1) : DEFAULT_SETTINGS.volume,
       ambience: typeof parsed.ambience === 'boolean' ? parsed.ambience : DEFAULT_SETTINGS.ambience,
       autoChalk: typeof parsed.autoChalk === 'boolean' ? parsed.autoChalk : DEFAULT_SETTINGS.autoChalk,
+      muteOpponentEmotes:
+        typeof parsed.muteOpponentEmotes === 'boolean'
+          ? parsed.muteOpponentEmotes
+          : DEFAULT_SETTINGS.muteOpponentEmotes,
       sensitivity: typeof parsed.sensitivity === 'number' ? THREE.MathUtils.clamp(parsed.sensitivity, 0.4, 2) : DEFAULT_SETTINGS.sensitivity,
     };
   } catch {

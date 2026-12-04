@@ -1,7 +1,10 @@
 import { randomBytes, randomInt } from 'node:crypto';
 
+import { EMOTE_COOLDOWN_MS, isEmoteId, parseSeatPresence } from '../shared/avatar.ts';
+import type { SeatPresence } from '../shared/avatar.ts';
 import { Match, isShotCmd } from '../shared/match.ts';
-import { summarizeShotTelemetry } from '../shared/progression.ts';
+import { isCueStyleId, summarizeShotTelemetry } from '../shared/progression.ts';
+import type { CueStyleId } from '../shared/progression.ts';
 import { BEST_OF, NAME_MAX, PROTOCOL } from '../shared/protocol.ts';
 import type { PlayerInfo, Pose, RoomError, ServerMsg } from '../shared/protocol.ts';
 import type { GameState } from '../shared/rules.ts';
@@ -57,6 +60,8 @@ interface Seat {
   token: string;
   conn: Conn | null;
   ready: boolean;
+  cueStyle?: CueStyleId;
+  lastEmoteAt: number;
 }
 
 interface Room {
@@ -65,6 +70,7 @@ interface Room {
   variant: GameVariant;
   playerCount: number;
   seats: (Seat | null)[];
+  presences: (SeatPresence | null)[];
   match: Match | null;
   emptySince: number | null;
   busyUntil: number;
@@ -163,6 +169,40 @@ export class Lobby {
       }
       return;
     }
+    if (msg.t === 'presence') {
+      const p = parseSeatPresence(msg.p);
+      if (p) {
+        room.presences[seat] = p;
+        for (let i = 0; i < room.seats.length; i++) {
+          if (i !== seat) room.seats[i]?.conn?.send({ t: 'presence', seat, p });
+        }
+      }
+      return;
+    }
+    if (msg.t === 'emote') {
+      if (!isEmoteId(msg.emote)) {
+        this.fail(conn, 'bad');
+        return;
+      }
+      const me = room.seats[seat];
+      if (!me) return;
+      const now = this.now();
+      if (now - me.lastEmoteAt < EMOTE_COOLDOWN_MS) return;
+      me.lastEmoteAt = now;
+      this.broadcast(room, { t: 'emote', seat, emote: msg.emote, ts: now });
+      return;
+    }
+    if (msg.t === 'loadout') {
+      if (!isCueStyleId(msg.cueStyle)) {
+        this.fail(conn, 'bad');
+        return;
+      }
+      const me = room.seats[seat];
+      if (!me) return;
+      me.cueStyle = msg.cueStyle;
+      this.broadcast(room, { t: 'players', players: this.players(room) });
+      return;
+    }
     const match = room.match;
     if (!match) {
       conn.send({ t: 'reject', state: null });
@@ -258,6 +298,7 @@ export class Lobby {
             }
             room.potStreak.fill(0);
             room.frameFouls.fill(0);
+            room.presences.fill(null);
             this.broadcast(room, { t: 'frame', state });
           }
         }
@@ -346,12 +387,17 @@ export class Lobby {
   }
 
   private players(room: Room): PlayerInfo[] {
-    return room.seats.map((s) => ({ name: s?.name ?? '', online: Boolean(s?.conn), ready: s?.ready ?? false }));
+    return room.seats.map((s) => {
+      const info: PlayerInfo = { name: s?.name ?? '', online: Boolean(s?.conn), ready: s?.ready ?? false };
+      if (s?.cueStyle !== undefined) info.cueStyle = s.cueStyle;
+      return info;
+    });
   }
 
   private sendRoom(room: Room, seat: number): void {
     const s = room.seats[seat];
-    s?.conn?.send({
+    if (!s?.conn) return;
+    const msg: Extract<ServerMsg, { t: 'room' }> = {
       t: 'room',
       code: room.code,
       seat,
@@ -361,7 +407,11 @@ export class Lobby {
       playerCount: room.playerCount,
       players: this.players(room),
       state: room.match?.state ?? null,
-    });
+    };
+    if (room.presences.some((p) => p !== null)) {
+      msg.presences = room.presences.slice();
+    }
+    s.conn.send(msg);
   }
 
   private seatConn(conn: Conn, room: Room, seat: number): void {
@@ -420,13 +470,21 @@ export class Lobby {
       for (let i = 0; i < CODE_LENGTH; i++) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
     } while (this.rooms.has(code));
     const seats = new Array<Seat | null>(playerCount).fill(null);
-    seats[0] = { name: cleanName(msg.name, 0), token: randomBytes(16).toString('hex'), conn: null, ready: false };
+    seats[0] = {
+      name: cleanName(msg.name, 0),
+      token: randomBytes(16).toString('hex'),
+      conn: null,
+      ready: false,
+      lastEmoteAt: -Infinity,
+      ...(isCueStyleId(msg.cueStyle) ? { cueStyle: msg.cueStyle } : {}),
+    };
     const room: Room = {
       code,
       bestOf,
       variant,
       playerCount,
       seats,
+      presences: new Array<SeatPresence | null>(playerCount).fill(null),
       match: null,
       emptySince: null,
       busyUntil: 0,
@@ -456,7 +514,14 @@ export class Lobby {
       this.fail(conn, 'full');
       return;
     }
-    room.seats[slot] = { name: cleanName(msg.name, slot), token: randomBytes(16).toString('hex'), conn: null, ready: false };
+    room.seats[slot] = {
+      name: cleanName(msg.name, slot),
+      token: randomBytes(16).toString('hex'),
+      conn: null,
+      ready: false,
+      lastEmoteAt: -Infinity,
+      ...(isCueStyleId(msg.cueStyle) ? { cueStyle: msg.cueStyle } : {}),
+    };
     this.seatConn(conn, room, slot);
     if (room.seats.every((s) => s !== null)) {
       room.match = new Match(room.bestOf, randomInt(2 ** 32), { variant: room.variant, playerCount: room.playerCount });

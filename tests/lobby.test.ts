@@ -3,6 +3,8 @@ import { test } from 'node:test';
 
 import { Lobby, ROOM_TTL_MS } from '../server/lobby.ts';
 import type { Conn } from '../server/lobby.ts';
+import { EMOTE_COOLDOWN_MS } from '../shared/avatar.ts';
+import type { SeatPresence } from '../shared/avatar.ts';
 import { BAULK_X } from '../shared/constants.ts';
 import { minElevation } from '../shared/cue.ts';
 import type { ShotCmd } from '../shared/match.ts';
@@ -219,4 +221,48 @@ test('rooms nobody is connected to are forgotten after a while', () => {
   const late = new Peer();
   say(lobby, late, { t: 'rejoin', v: PROTOCOL, code, token: tokens[0] });
   assert.deepEqual(late.take('error'), { t: 'error', code: 'noRoom' });
+});
+
+test('presence caching, loadout sync, and emote cooldown work alongside legacy pose messages', () => {
+  const { lobby, clock, a, b, code, tokens } = table();
+  const p: SeatPresence = {
+    m: 'seated',
+    x: -1.8,
+    z: 0.9,
+    yaw: 0.2,
+    ey: 1.25,
+    cx: -0.8,
+    cz: 0,
+    dx: 1,
+    dz: 0,
+    el: 0.04,
+    oa: 0,
+    ob: 0,
+    pull: 0,
+    slot: 'seat_0',
+    seq: 1,
+  };
+  say(lobby, a, { t: 'presence', p });
+  assert.deepEqual(b.take('presence'), { t: 'presence', seat: 0, p });
+  assert.equal(a.inbox.length, 0);
+
+  say(lobby, b, { t: 'loadout', cueStyle: 'maple' });
+  assert.equal(a.take('players').players[1].cueStyle, 'maple');
+  assert.equal(b.take('players').players[1].cueStyle, 'maple');
+
+  say(lobby, a, { t: 'emote', emote: 'applaud' });
+  assert.deepEqual(a.take('emote'), { t: 'emote', seat: 0, emote: 'applaud', ts: clock.now });
+  assert.deepEqual(b.take('emote'), { t: 'emote', seat: 0, emote: 'applaud', ts: clock.now });
+
+  say(lobby, a, { t: 'emote', emote: 'hurry' });
+  assert.equal(a.inbox.length, 0);
+  clock.now += EMOTE_COOLDOWN_MS;
+  say(lobby, a, { t: 'emote', emote: 'hurry' });
+  assert.equal(b.take('emote').emote, 'hurry');
+
+  const b2 = new Peer();
+  say(lobby, b2, { t: 'rejoin', v: PROTOCOL, code, token: tokens[1] });
+  const rejoined = b2.take('room');
+  assert.deepEqual(rejoined.presences, [p, null]);
+  assert.equal(rejoined.players[1].cueStyle, 'maple');
 });
