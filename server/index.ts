@@ -210,6 +210,15 @@ function createProgressionHooks(store: ProfileStore): LobbyHooks {
     onOnlineMatch(event) {
       store.recordOnlineMatch(event.seats, event.variant, event.recordId, event.tableTier);
     },
+    onOnlineEtiquette(event) {
+      return store.recordEtiquetteOutcome(
+        event.playerName,
+        event.variant,
+        event.recordId,
+        event.outcome,
+        event.reason,
+      );
+    },
   };
 }
 
@@ -501,9 +510,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
   const sweepTimer = setInterval(() => lobby.sweep(), 60_000);
   sweepTimer.unref();
+  const etiquetteTickTimer = setInterval(() => lobby.tick(), 350);
+  etiquetteTickTimer.unref();
 
   async function close(): Promise<void> {
     clearInterval(sweepTimer);
+    clearInterval(etiquetteTickTimer);
     for (const ws of wss.clients) ws.close(1001, 'server shutting down');
     await new Promise<void>((resolveWss) => {
       wss.close(() => resolveWss());

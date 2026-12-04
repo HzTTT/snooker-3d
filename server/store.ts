@@ -7,6 +7,7 @@ import type { CueBagSpec, CueMaintenanceState, TableTierId } from '../shared/equ
 import {
   applyEtiquetteOutcome,
   createDefaultSportsmanship,
+  sportsmanshipRewardMultiplier,
 } from '../shared/etiquette.ts';
 import type {
   EtiquetteResolutionKind,
@@ -232,7 +233,7 @@ export class ProfileStore {
       return {
         sanctionLevel: expected.sanctionLevel,
         srDelta: 0,
-        rewardMultiplier: before.rating >= 70 ? 1.0 : before.rating >= 55 ? 0.9 : before.rating >= 35 ? 0.8 : 0.7,
+        rewardMultiplier: sportsmanshipRewardMultiplier(before),
       };
     }
     return {

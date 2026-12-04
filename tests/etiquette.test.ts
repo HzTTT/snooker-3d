@@ -5,7 +5,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { Lobby } from '../server/lobby.ts';
+import type { Conn } from '../server/lobby.ts';
 import { ProfileStore } from '../server/store.ts';
+import type { EmoteEvent } from '../shared/avatar.ts';
 import { createInitialCardState } from '../shared/cards.ts';
 import { BALL_R, BLACK, CUE, HL, HW, SPOTS, YELLOW } from '../shared/constants.ts';
 import { minElevation } from '../shared/cue.ts';
@@ -25,6 +28,7 @@ import {
   sportsmanshipRewardMultiplier,
   sportsmanshipTierForRating,
 } from '../shared/etiquette.ts';
+import type { EtiquetteResolutionEvent, PendingFlukeAck } from '../shared/etiquette.ts';
 import { MAX_SHOT_SECONDS, Match, startShot } from '../shared/match.ts';
 import type { ShotCmd } from '../shared/match.ts';
 import { World } from '../shared/physics.ts';
@@ -35,10 +39,13 @@ import {
   parseProgressEvent,
   parseStoredProfile,
 } from '../shared/progression.ts';
+import { PROTOCOL } from '../shared/protocol.ts';
+import type { ClientMsg, ServerMsg } from '../shared/protocol.ts';
 import { applyShot, newFrame } from '../shared/rules.ts';
 import type { GameState } from '../shared/rules.ts';
 import { classifyShotTelemetry, observeShot } from '../shared/telemetry.ts';
 import { getVariant } from '../shared/variants.ts';
+import { LocalSession } from '../src/game/session.ts';
 
 function strokeFor(
   s: GameState,
@@ -527,5 +534,227 @@ test('ProfileStore persists etiquette outcomes and forwards hadFlukeSnub on onli
     assert.equal(afterMatch.cleanMatchStreak, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+class MockConn implements Conn {
+  readonly inbox: ServerMsg[] = [];
+  sent = 0;
+
+  send(msg: ServerMsg): void {
+    this.sent++;
+    this.inbox.push(JSON.parse(JSON.stringify(msg)));
+  }
+
+  close(): void {}
+
+  take<T extends ServerMsg['t']>(t: T): Extract<ServerMsg, { t: T }> {
+    while (this.inbox.length > 0) {
+      const m = this.inbox.shift();
+      if (m?.t === t) return m as Extract<ServerMsg, { t: T }>;
+    }
+    throw new Error(`missing message ${t}`);
+  }
+
+  drain(): ServerMsg[] {
+    return this.inbox.splice(0, this.inbox.length);
+  }
+}
+
+function sendClient(lobby: Lobby, conn: Conn, msg: ClientMsg): void {
+  lobby.handle(conn, JSON.stringify(msg));
+}
+
+function findMiscueFlukeSetup(lobby: Lobby): { code: string; seat0: MockConn; seat1: MockConn; roomToken0: string } {
+  const seat0 = new MockConn();
+  const seat1 = new MockConn();
+  sendClient(lobby, seat0, { t: 'create', v: PROTOCOL, name: 'Alice', bestOf: 1, variant: 'snooker' });
+  const r0 = seat0.take('room');
+  sendClient(lobby, seat1, { t: 'join', v: PROTOCOL, name: 'Bob', code: r0.code });
+  const r0Started = seat0.take('room');
+  seat1.take('room');
+  return { code: r0.code, seat0, seat1, roomToken0: r0Started.role === 'player' ? r0Started.token : '' };
+}
+
+test('Lobby fluke window opens on fluke, bypasses emote cooldown on apologize, handles timeout/rejoin/frameOver, and graduates sanctions', () => {
+  let now = 10_000;
+  const lobby = new Lobby(() => now);
+  const { code, seat0, seat1, roomToken0 } = findMiscueFlukeSetup(lobby);
+
+  const internalRoom = (lobby as unknown as { rooms: Map<string, { match: Match; busyUntil: number }> }).rooms.get(code)!;
+  const match = internalRoom.match;
+  const miscueState = sparseSnooker([
+    [CUE, 0, HW - 0.16],
+    [1, 0, HW - 0.05],
+    [BLACK, -0.8, -0.5],
+  ]);
+  miscueState.chalk = [0, 0];
+  miscueState.turn = 0;
+  match.state = miscueState;
+
+  sendClient(lobby, seat0, { t: 'emote', emote: 'applaud' });
+  seat0.take('emote');
+  seat1.take('emote');
+
+  now += 500;
+  sendClient(lobby, seat0, { t: 'shoot', cmd: strokeFor(miscueState, 0, 1, 2.0, 0, -0.45) });
+  const shotMsg = seat0.take('shot');
+  seat1.take('shot');
+  assert.ok(shotMsg.pendingFluke, 'fluke shot opens authoritative pendingFluke');
+  assert.equal(shotMsg.pendingFluke?.reason, 'miscue_pot');
+  assert.equal(shotMsg.pendingFluke?.seat, 0);
+
+  sendClient(lobby, seat0, { t: 'emote', emote: 'apologize' });
+  const apolEmote = seat0.take('emote');
+  assert.equal(apolEmote.emote, 'apologize');
+  const etAck = seat0.take('etiquette');
+  assert.equal(etAck.event.kind, 'acknowledged');
+  assert.equal(etAck.event.sanctionLevel, 0);
+  assert.equal(seat1.take('etiquette').event.kind, 'acknowledged');
+
+  const s2 = sparseSnooker([
+    [CUE, 0, HW - 0.16],
+    [1, 0, HW - 0.05],
+    [BLACK, -0.8, -0.5],
+  ]);
+  s2.chalk = [0, 0];
+  s2.turn = 0;
+  match.state = s2;
+  internalRoom.busyUntil = 0;
+  now += 5000;
+  sendClient(lobby, seat0, { t: 'shoot', cmd: strokeFor(s2, 0, 1, 2.0, 0, -0.45) });
+  const shot2 = seat0.take('shot');
+  seat1.take('shot');
+  assert.ok(shot2.pendingFluke);
+  now = shot2.pendingFluke!.deadlineAt + 10;
+  lobby.tick();
+  const snub1 = seat0.take('etiquette');
+  assert.equal(snub1.event.kind, 'snubbed');
+  assert.equal(snub1.event.sanctionLevel, 1);
+  assert.equal(snub1.event.srDelta, 0);
+
+  const s3 = sparseSnooker([
+    [CUE, 0, HW - 0.16],
+    [1, 0, HW - 0.05],
+    [BLACK, -0.8, -0.5],
+  ]);
+  s3.chalk = [0, 0];
+  s3.turn = 0;
+  match.state = s3;
+  internalRoom.busyUntil = 0;
+  now += 1000;
+  sendClient(lobby, seat0, { t: 'shoot', cmd: strokeFor(s3, 0, 1, 2.0, 0, -0.45) });
+  const shot3 = seat0.take('shot');
+  assert.ok(shot3.pendingFluke);
+
+  const rejoined0 = new MockConn();
+  now = shot3.pendingFluke!.openedAt + 500;
+  sendClient(lobby, rejoined0, { t: 'rejoin', v: PROTOCOL, code, token: roomToken0 });
+  const rejoinRoom = rejoined0.take('room');
+  assert.ok(rejoinRoom.pendingFluke, 'rejoin restores active pendingFluke');
+  assert.equal(rejoinRoom.pendingFluke?.id, shot3.pendingFluke?.id);
+
+  const s4 = sparseSnooker([
+    [CUE, 0, HW - 0.16],
+    [1, 0, HW - 0.05],
+    [BLACK, -0.8, -0.5],
+  ]);
+  s4.chalk = [0, 0];
+  s4.turn = 0;
+  match.state = s4;
+  internalRoom.busyUntil = 0;
+  now = shot3.pendingFluke!.deadlineAt + 10;
+  sendClient(lobby, rejoined0, { t: 'shoot', cmd: strokeFor(s4, 0, 1, 2.0, 0, -0.45) });
+  const snub2 = rejoined0.take('etiquette');
+  assert.equal(snub2.event.kind, 'snubbed');
+  assert.equal(snub2.event.sanctionLevel, 2);
+  assert.equal(snub2.event.srDelta, -6);
+  rejoined0.take('shot');
+
+  const frameEndState = sparseSnooker([
+    [CUE, 0, HW - 0.16],
+    [BLACK, 0, HW - 0.05],
+  ]);
+  frameEndState.phase = 'respot';
+  frameEndState.nextColour = BLACK;
+  frameEndState.scores = [50, 50];
+  frameEndState.chalk = [0, 0];
+  frameEndState.turn = 0;
+  match.state = frameEndState;
+  internalRoom.busyUntil = 0;
+  now += 5000;
+  sendClient(lobby, rejoined0, { t: 'shoot', cmd: strokeFor(frameEndState, 0, 1, 2.0, 0, -0.45) });
+  const shotFrameOver = rejoined0.take('shot');
+  assert.ok(shotFrameOver.pendingFluke);
+  assert.equal(shotFrameOver.pendingFluke?.frameOver, true);
+  sendClient(lobby, rejoined0, { t: 'next' });
+  const snub3 = rejoined0.take('etiquette');
+  assert.equal(snub3.event.kind, 'snubbed');
+  assert.equal(snub3.event.sanctionLevel, 3);
+  assert.equal(snub3.event.srDelta, -12);
+});
+
+test('LocalSession VS AI mirrors AI apologize on AI fluke and resolves human fluke via apologize or next shot', async () => {
+  const emotes: EmoteEvent[] = [];
+  const pendingList: (PendingFlukeAck | null)[] = [];
+  const resolutions: EtiquetteResolutionEvent[] = [];
+
+  const initial = sparseSnooker([
+    [CUE, 0, HW - 0.16],
+    [1, 0, HW - 0.05],
+    [BLACK, -0.8, -0.5],
+  ]);
+  initial.chalk = [0, 0];
+  initial.turn = 0;
+
+  const session = new LocalSession('ai', 'Alice', 1, 'club', 'lineup', {
+    onRoom: () => {},
+    onPlayers: () => {},
+    onFrame: () => {},
+    onShot: () => {},
+    onUpdate: () => {},
+    onPose: () => {},
+    onEmote: (ev) => emotes.push(ev),
+    onFlukePending: (p) => pendingList.push(p),
+    onEtiquette: (e) => resolutions.push(e),
+    onReject: () => {},
+    onError: () => {},
+  }, { initialState: initial });
+
+  try {
+    session.sendEmote('applaud');
+    assert.equal(emotes.length, 1);
+
+    session.shoot(strokeFor(initial, 0, 1, 2.0, 0, -0.45));
+    assert.ok(pendingList.at(-1), 'human miscue pot opens pendingFluke');
+    session.onShotPlaybackDone();
+
+    session.sendEmote('apologize');
+    assert.equal(emotes.at(-1)?.emote, 'apologize');
+    assert.equal(resolutions.length, 1);
+    assert.equal(resolutions[0].kind, 'acknowledged');
+    assert.equal(pendingList.at(-1), null);
+
+    const aiState = sparseSnooker([
+      [CUE, 0, HW - 0.16],
+      [1, 0, HW - 0.05],
+      [BLACK, -0.8, -0.5],
+    ]);
+    aiState.chalk = [0, 0];
+    aiState.turn = 1;
+    session.replaceState(aiState);
+    const matchObj = (session as unknown as { match: Match }).match;
+    const aiRes = matchObj.shoot(1, strokeFor(aiState, 0, 1, 2.0, 0, -0.45));
+    assert.ok(aiRes?.telemetry.fluke);
+    (session as unknown as { pendingAiApologySeat: number | null }).pendingAiApologySeat = 1;
+    (session as unknown as { state: GameState }).state = aiRes!.state;
+    matchObj.state.turn = 0;
+    (session as unknown as { state: GameState }).state.turn = 0;
+    session.onShotPlaybackDone();
+
+    await new Promise((r) => setTimeout(r, 520));
+    assert.ok(emotes.some((e) => e.seat === 1 && e.emote === 'apologize'), 'AI auto-waves apologize on AI fluke');
+  } finally {
+    session.dispose();
   }
 });

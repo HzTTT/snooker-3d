@@ -1,11 +1,12 @@
 import type { AvatarActivity, EmoteEvent, EmoteId, SeatPresence } from './avatar.ts';
 import type { CueBagSpec, CueMaintenanceState, SetupMode, TableTierId } from './equipment.ts';
+import type { EtiquetteResolutionEvent, PendingFlukeAck } from './etiquette.ts';
 import type { ShotCmd, ShotResult } from './match.ts';
 import type { CueStyleId, HandicapPlan } from './progression.ts';
 import type { Call, GameState } from './rules.ts';
 import type { GameVariant } from './variants.ts';
 
-export type { AvatarActivity, EmoteEvent, EmoteId, SeatPresence };
+export type { AvatarActivity, EmoteEvent, EmoteId, EtiquetteResolutionEvent, PendingFlukeAck, SeatPresence };
 
 export const PROTOCOL = 1;
 export const BEST_OF = [1, 3, 5, 7, 9] as const;
@@ -81,6 +82,8 @@ export type RoomMsg = {
   spectators: SpectatorInfo[];
   state: GameState | null;
   presences?: (SeatPresence | null)[];
+  pendingFluke?: PendingFlukeAck | null;
+  serverNow?: number;
 } & (
   | { role: 'player'; seat: number; token: string }
   | { role: 'spectator'; seat: null; token: null }
@@ -98,12 +101,15 @@ export type ServerMsg =
       result: ShotResult;
       shotMaintenance?: CueMaintenanceState;
       seatMaintenance?: CueMaintenanceState[];
+      pendingFluke?: PendingFlukeAck | null;
+      serverNow?: number;
     }
   | { t: 'update'; state: GameState; calls: Call[] }
   | { t: 'reject'; state: GameState | null }
   | { t: 'pose'; seat: number; p: Pose }
   | { t: 'presence'; seat: number; p: SeatPresence }
   | { t: 'emote'; seat: number; emote: EmoteId; ts: number }
+  | { t: 'etiquette'; event: EtiquetteResolutionEvent }
   | { t: 'chalk'; seat: number; chalk: number }
   | { t: 'card_played'; seat: number; cardId: string; state: GameState }
   | { t: 'error'; code: RoomError }
