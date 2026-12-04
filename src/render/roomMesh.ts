@@ -317,7 +317,7 @@ function buildTrophySilverware(): TrophySilverwareRig {
 
   const makeMesh = (geo: THREE.BufferGeometry, material: THREE.Material): THREE.Mesh => {
     const m = new THREE.Mesh(geo, material);
-    m.castShadow = true;
+    m.castShadow = false;
     m.receiveShadow = true;
     return m;
   };
@@ -865,10 +865,10 @@ export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Roo
       cueHolder.rotation.z = -0.035;
 
       const shaftMesh = new THREE.Mesh(rackShaftGeo, shaftMat);
-      shaftMesh.castShadow = true;
+      shaftMesh.castShadow = false;
       shaftMesh.receiveShadow = true;
       const ferruleMesh = new THREE.Mesh(rackFerruleGeo, ferruleMat);
-      ferruleMesh.castShadow = true;
+      ferruleMesh.castShadow = false;
       const tipMesh = new THREE.Mesh(rackTipGeo, tipMat);
 
       cueHolder.add(shaftMesh, ferruleMesh, tipMesh);

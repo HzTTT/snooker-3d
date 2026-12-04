@@ -648,7 +648,7 @@ function buildRailChalkCube(spec: TableSpec, chalkColor: number): THREE.Mesh {
     spec.hw * 0.62,
   );
   cube.rotation.y = 0.28;
-  cube.castShadow = true;
+  cube.castShadow = false;
   cube.receiveShadow = true;
   return cube;
 }
