@@ -93,6 +93,7 @@ function makeTelemetry(overrides: Partial<ShotTelemetry> = {}): ShotTelemetry {
     goldenBreak: false,
     respotBlackWin: false,
     totalClearance: false,
+    fluke: null,
     ...overrides,
   };
 }
