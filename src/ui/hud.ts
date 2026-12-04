@@ -3,6 +3,7 @@ import type { EmoteId } from '../../shared/avatar.ts';
 import { canPlayCard, getCardDef } from '../../shared/cards.ts';
 import type { CardCategory, CardRarity, CardState } from '../../shared/cards.ts';
 import { BALL_COLOR, BALL_VALUE, BLACK, PHYS, YELLOW } from '../../shared/constants.ts';
+import { isHonorBadgeVisible } from '../../shared/etiquette.ts';
 import {
   BREAK_CUE_IDS,
   CHALK_BRAND_IDS,
@@ -95,6 +96,7 @@ import type { AuthState, UnlockNotice } from '../game/account.ts';
 import { getBridgePostureMeta } from '../game/bridge.ts';
 import type { BridgeAccessoryId, BridgePosture, RestPreference } from '../game/bridge.ts';
 import type { CameraMode } from '../game/camera.ts';
+import type { FlukePromptView } from '../game/flukeApology.ts';
 import type {
   ActiveDailyState,
   ActiveExamState,
@@ -111,6 +113,8 @@ import type {
   Settings,
   TableStance,
 } from '../game/types.ts';
+import { formatSportsmanshipBadgeHtml, mountFlukeBanner } from './flukeBanner.ts';
+import type { FlukeBannerController } from './flukeBanner.ts';
 import type { ViewportProfile } from './viewport.ts';
 
 const BALL_LABEL_ZH: Record<number, string> = {
@@ -630,6 +634,7 @@ export interface HudState {
   lastMatchSummary: MatchEndSummary | null;
   cuePreviews: Readonly<Partial<Record<CueStyleId, string>>>;
   emoteCooldownUntil: number;
+  flukePrompt: FlukePromptView | null;
 }
 
 export class Hud {
@@ -663,6 +668,7 @@ export class Hud {
   private readonly authGateEl: HTMLElement;
   private readonly unlockStackEl: HTMLElement;
   private readonly toastEl: HTMLElement;
+  private readonly flukeBanner: FlukeBannerController;
   private readonly nodes: HudNodes;
 
   private hubTab: DrawerTab | null = null;
@@ -1067,6 +1073,11 @@ export class Hud {
     this.bindSpinPad();
     this.bindPowerBar();
     this.bindGlobalClicks();
+    this.flukeBanner = mountFlukeBanner(this.hudEl, () => this.actions.onTriggerEmote('apologize'));
+  }
+
+  syncFlukePrompt(view: FlukePromptView | null): void {
+    this.flukeBanner.update(view);
   }
 
   private q(sel: string): HTMLElement {
@@ -1552,6 +1563,8 @@ export class Hud {
       user?.key ?? '',
       user?.username ?? '',
       user?.stats.rating ?? 0,
+      user?.sportsmanship.rating ?? 0,
+      user?.sportsmanship.recentSnubStreak ?? 0,
       user?.stats.wins ?? 0,
       user?.stats.losses ?? 0,
       user?.economy.chips ?? 0,
@@ -1581,7 +1594,7 @@ export class Hud {
       ? `<button class="ui-ghost menu-corner-btn" data-act="open-drawer" data-drawer="account">
            <span class="corner-avatar">${escapeHtml(Array.from(user.username)[0]?.toUpperCase() ?? 'P')}</span>
            <span class="corner-label">${escapeHtml(user.username)}</span>
-           <span class="corner-meta">${user.stats.rating} · 💰${user.economy.chips}</span>
+           <span class="corner-meta">${user.stats.rating} · ${formatSportsmanshipBadgeHtml(user.sportsmanship)} · 💰${user.economy.chips}</span>
          </button>`
       : '';
 
@@ -2312,13 +2325,17 @@ export class Hud {
     n.emoteBar.classList.toggle('hidden', !showEmoteBar);
     if (showEmoteBar) {
       const onCooldown = performance.now() < st.emoteCooldownUntil;
-      for (const btn of n.emoteBtns.values()) {
-        btn.disabled = onCooldown;
+      const flukePending = Boolean(st.flukePrompt?.activeForLocal);
+      for (const [id, btn] of n.emoteBtns.entries()) {
+        const isApolPending = id === 'apologize' && flukePending;
+        btn.disabled = onCooldown && !isApolPending;
+        btn.classList.toggle('is-active', isApolPending);
       }
       const muted = st.settings.muteOpponentEmotes;
       n.btnMuteEmotes.classList.toggle('is-active', muted);
       n.btnMuteEmotes.textContent = muted ? '已屏蔽' : '屏蔽';
     }
+    this.syncFlukePrompt(st.flukePrompt);
 
     const showPracticeUtils = st.mode === 'practice';
     const hasAnyUtil = st.canReplay || showPracticeUtils || isChallengeMode;
@@ -2953,6 +2970,7 @@ export class Hud {
       ? `<div class="drawer-user-badge">
            <span>${escapeHtml(user.username)}</span>
            <span class="drawer-user-rating">${user.stats.rating}</span>
+           ${formatSportsmanshipBadgeHtml(user.sportsmanship)}
          </div>`
       : '';
 
@@ -3008,6 +3026,8 @@ export class Hud {
         user?.key ?? '',
         user?.username ?? '',
         user?.stats.rating ?? 0,
+        user?.sportsmanship.rating ?? 0,
+        user?.sportsmanship.recentSnubStreak ?? 0,
         user?.stats.wins ?? 0,
         user?.stats.losses ?? 0,
         user?.stats.totalPots ?? 0,
@@ -3078,6 +3098,7 @@ export class Hud {
         </div>
         <div class="account-stats-grid">
           <div class="stat-tile"><span>对战积分</span><strong>${user.stats.rating}</strong></div>
+          <div class="stat-tile"><span>体育精神</span><strong>${user.sportsmanship.tier} · ${user.sportsmanship.rating}${isHonorBadgeVisible(user.sportsmanship) ? ' ★' : ''}</strong></div>
           <div class="stat-tile"><span>筹码</span><strong>${user.economy.chips}</strong></div>
           <div class="stat-tile"><span>奖金积分</span><strong>${user.economy.orderOfMerit}</strong></div>
           <div class="stat-tile"><span>胜 / 负</span><strong>${user.stats.wins} / ${user.stats.losses}</strong></div>
