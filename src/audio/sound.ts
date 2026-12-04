@@ -331,6 +331,40 @@ export class SoundEngine {
     }
   }
 
+  playCrowdSigh(level: 1 | 2 | 3): void {
+    if (!this.isReady() || !this.noiseBuf || !this.wetBus || !this.dryBus) return;
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    const voices = level === 1 ? 6 : level === 2 ? 10 : 14;
+    const span = level === 1 ? 0.55 : level === 2 ? 0.78 : 0.95;
+    const peakGain = level === 1 ? 0.022 : level === 2 ? 0.036 : 0.05;
+    for (let i = 0; i < voices; i++) {
+      const t = now + this.rng() * 0.12;
+      const dur = span * (0.75 + this.rng() * 0.35);
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      const fStart = 480 + this.rng() * 90;
+      const fEnd = 270 + this.rng() * 50;
+      bp.frequency.setValueAtTime(fStart, t);
+      bp.frequency.exponentialRampToValueAtTime(fEnd, t + dur);
+      bp.Q.value = 2.4;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(peakGain * (0.7 + 0.5 * this.rng()), t + dur * 0.22);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      const pan = ctx.createStereoPanner();
+      pan.pan.value = (this.rng() - 0.5) * 1.2;
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(pan);
+      pan.connect(this.dryBus);
+      pan.connect(this.wetBus);
+      src.start(t, this.rng() * 0.8, dur + 0.04);
+    }
+  }
+
   playChalkSwipe(intensity: number, swipeIndex: number, pan = 0): void {
     if (!this.isReady() || !this.noiseBuf) return;
     const ctx = this.ctx!;

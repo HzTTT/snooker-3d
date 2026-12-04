@@ -85,14 +85,16 @@ test('EMOTE_DEFS, type guards, and poseToSeatPresence preserve schema contracts'
   assert.equal(EMOTE_COOLDOWN_MS, 3200);
   assert.deepEqual(
     EMOTE_DEFS.map((d) => d.id),
-    ['hurry', 'taunt', 'applaud', 'shrug'],
+    ['hurry', 'taunt', 'applaud', 'shrug', 'apologize'],
   );
   assert.equal(getEmoteDef('hurry').labelZh, '催促出杆');
   assert.equal(getEmoteDef('taunt').shortLabelZh, '嘲讽');
   assert.equal(getEmoteDef('applaud').gazeTarget, 'ball');
   assert.equal(getEmoteDef('shrug').durationSec, 1.9);
+  assert.equal(getEmoteDef('apologize').gazeTarget, 'opponent');
+  assert.equal(getEmoteDef('apologize').etiquette, true);
 
-  for (const id of ['hurry', 'taunt', 'applaud', 'shrug'] as const) {
+  for (const id of ['hurry', 'taunt', 'applaud', 'shrug', 'apologize'] as const) {
     assert.equal(isEmoteId(id), true);
   }
   for (const bad of ['', 'wave', 'HURRY', null, 42, {}]) {

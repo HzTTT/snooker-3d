@@ -300,6 +300,23 @@ test('AvatarMotionController handles muteOpponentEmotes, turn-start emote interr
   assert.equal(muted[2].activeEmote, null, 'opponent emote suppressed when muted');
   assert.deepEqual(muted[1].gazeTarget, ballFocus, 'muted opponent falls back to ballFocus');
 
+  ctrl.triggerEmote(1, 'apologize');
+  const apolMuted = ctrl.step({
+    dt: 0.15,
+    nowSec: 1.2,
+    playerCount: 3,
+    activeSeat: 0,
+    localSeat: 0,
+    spec,
+    activeSight: sight,
+    ballFocus,
+    shooterEye,
+    muteOpponentEmotes: true,
+  });
+  assert.equal(apolMuted[1].activeEmote?.emote, 'apologize', 'etiquette emote bypasses muteOpponentEmotes');
+  assert.ok(Math.abs(apolMuted[1].gazeTarget[0] - apolMuted[2].x) < 1e-6, 'apologize gazes at opponent seat');
+  assert.ok(Math.abs(apolMuted[1].gazeTarget[2] - apolMuted[2].z) < 1e-6);
+
   ctrl.triggerEmote(1, 'taunt');
   const turnSwitch = ctrl.step({
     dt: 0.05,

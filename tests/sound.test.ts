@@ -497,6 +497,12 @@ test('SoundEngine handles break-cluster staggering, pocket energy memory, dry-ti
   eng.playEvent(makeEvent(EV_BALL, Number.NaN), Number.NaN, { chalkLevel: Number.NaN });
   eng.playStrike(Number.POSITIVE_INFINITY, -10, { oa: 99, ob: -99, el: 99, chalkLevel: -5 });
   assert.ok(gainPeaks.every((g) => Number.isFinite(g) && g >= 0));
+  const beforeSighSources = gainPeaks.length;
+  eng.playCrowdSigh(1);
+  const afterSigh1 = gainPeaks.length;
+  assert.ok(afterSigh1 > beforeSighSources, 'playCrowdSigh(1) schedules gain envelope');
+  eng.playCrowdSigh(3);
+  assert.ok(gainPeaks.length - afterSigh1 > afterSigh1 - beforeSighSources, 'playCrowdSigh(3) schedules denser voices than level 1');
 });
 
 test('physics event metadata preserves bit-identical worldHash across snooker, chinese8, draw, and pocket shots', () => {
