@@ -277,9 +277,6 @@ export class Stage {
     }
 
     this.disruption.applyQuality(q.materialTier);
-    const pr = this.engine.renderer?.getPixelRatio?.() ?? q.pixelRatio;
-    this.disruption.setPixelRatio(pr);
-    this.effects.setPixelRatio(pr);
     this.avatars.applyQuality(q.materialTier, q.textureScale, inferQualityName(q));
     this.balls.setContactShadowsVisible(q.materialTier !== 'physical');
     this.collectEnvMaterials();
@@ -306,6 +303,9 @@ export class Stage {
     }
 
     this.engine.setup(this.scene, this.camera);
+    const pr = this.engine.renderer?.getPixelRatio?.() ?? q.pixelRatio;
+    this.disruption.setPixelRatio(pr);
+    this.effects.setPixelRatio(pr);
     this.engine.markShadowsDirty();
   }
 

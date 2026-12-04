@@ -3296,17 +3296,16 @@ input {
 
 #ui[data-layout="phone-landscape"] .disrupt-bar,
 #ui[data-layout="phone-landscape"] .disrupt-bar.with-emote {
-  position: static;
-  grid-area: stage-center;
-  justify-self: start;
-  align-self: end;
-  bottom: auto;
-  left: auto;
-  max-width: 100%;
+  position: fixed;
+  left: max(var(--sp-3), var(--sal));
+  bottom: calc(max(var(--sp-2), var(--sab)) + 62px);
+  padding: 2px var(--sp-1);
   flex-wrap: nowrap;
 }
 
 #ui[data-layout="phone-landscape"] .disrupt-bar .ui-seg {
+  min-height: 36px;
+  padding: 2px 7px;
   font-size: 12px;
   white-space: nowrap;
 }
