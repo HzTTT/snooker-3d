@@ -2,12 +2,63 @@ import * as THREE from 'three';
 
 import { BLACK, CUE, PHYS, RED_FIRST, YELLOW, isColour } from '../../shared/constants.ts';
 import { MAX_ELEVATION, minElevation } from '../../shared/cue.ts';
+import {
+  DEFAULT_CUE_BAG,
+  computeTableTdf,
+  getBreakCue,
+  getChalkBrand,
+  getClothStyle,
+  getCueTip,
+  getRestStyle,
+  isBreakCueId,
+  isChalkBrandId,
+  isClothStyleId,
+  isCueTipId,
+  isRestStyleId,
+  isSetupMode,
+  isTableTierId,
+  resolveShotPhysics,
+  resolveTableSpec,
+} from '../../shared/equipment.ts';
+import type {
+  BreakCueId,
+  ChalkBrandId,
+  ClothStyleId,
+  CuePhysicsProfile,
+  CueTipId,
+  RestStyleId,
+  SetupMode,
+  TableTierId,
+} from '../../shared/equipment.ts';
 import { MAX_SHOT_SECONDS, MIN_CUE_SPEED, startShot } from '../../shared/match.ts';
 import type { ShotCmd, ShotResult } from '../../shared/match.ts';
 import {
+  EXAM_GRADE_RANK,
+  EXAM_IDS,
+  advanceTourRun,
+  applyGhostShotResult,
+  createDailyChallenge,
+  createExamStep,
+  createGhostMatch,
+  createTourRun,
+  getExamDef,
+  getGhostDef,
+  getTourEvent,
+  gradeDailyChallenge,
+  gradeExamScore,
+  scoreExamShot,
+  todayUtcDateKey,
+} from '../../shared/modes.ts';
+import type { ExamGrade, ExamId, GhostId, TourEventId } from '../../shared/modes.ts';
+import {
+  CHALK_REFILL_COST,
   CUE_STYLES,
   DEFAULT_LOADOUT,
+  FREE_CLUB_STIPEND_FLOOR,
   HAND_ACCESSORIES,
+  SHOP_PRICES,
+  TIP_RESHAPE_COST,
+  emptyNewlyUnlocked,
   getCueStyle,
   getHandAccessory,
   isAccessoryUnlocked,
@@ -15,12 +66,13 @@ import {
   isCueUnlocked,
   isHandGestureId,
   sanitizeLoadout,
-  summarizeShotTelemetry,
 } from '../../shared/progression.ts';
 import type {
   CueStyleId,
   HandGestureId,
+  HandicapPlan,
   LeaderboardScope,
+  LeaderboardVariant,
   NewlyUnlocked,
   ProgressEvent,
 } from '../../shared/progression.ts';
@@ -28,12 +80,15 @@ import type { PlayerInfo, Pose, RoomError } from '../../shared/protocol.ts';
 import { EV_MISCUE, EV_POT, ST_MOVE, World } from '../../shared/physics.ts';
 import { ballsOn, defaultCuePlacement, newFrame, pointsRemaining, validCuePlacement } from '../../shared/rules.ts';
 import type { Call, ChaseOutcomeKind, FoulReason, GameState } from '../../shared/rules.ts';
+import { SHOT_TAG_LABELS_ZH, computeTpa } from '../../shared/telemetry.ts';
+import type { ShotTag, ShotTelemetry } from '../../shared/telemetry.ts';
 import { VARIANTS, getVariant } from '../../shared/variants.ts';
-import type { GameVariant, InHandZone, VariantSpec } from '../../shared/variants.ts';
+import type { GameVariant, InHandZone, TableSpec, VariantSpec } from '../../shared/variants.ts';
 import { SoundEngine } from '../audio/sound.ts';
 import { Engine, QUALITY, detectRecommendedQuality } from '../render/engine.ts';
 import type { QualityName } from '../render/engine.ts';
 import { Stage } from '../render/stage.ts';
+import type { TrophyRoomState } from '../render/stage.ts';
 import { Hud } from '../ui/hud.ts';
 import { readViewportProfile } from '../ui/viewport.ts';
 import type { ViewportProfile } from '../ui/viewport.ts';
@@ -61,7 +116,21 @@ import { CanvasGestureController } from './touchInput.ts';
 import type { GestureAction, PointerContext, PointerSample } from './touchInput.ts';
 import { DEFAULT_SETTINGS } from './types.ts';
 import type {
-  AiDifficulty, AimState, GameMode, MatchEndSummary, PlayPhase, PracticeDrill, ScreenState, Settings, ShotRecord, Stance,
+  ActiveDailyState,
+  ActiveExamState,
+  ActiveGhostState,
+  ActiveTourState,
+  AiDifficulty,
+  AimState,
+  GameMode,
+  MatchEndSummary,
+  MatchTelemetrySummary,
+  PlayPhase,
+  PracticeDrill,
+  ScreenState,
+  Settings,
+  ShotRecord,
+  Stance,
 } from './types.ts';
 
 const SETTINGS_KEY = 'snooker_settings_v1';
@@ -104,6 +173,32 @@ const ERROR_TEXT_ZH: Record<RoomError | 'disconnected', string> = {
   disconnected: '联机连接已断开',
 };
 
+const EXAM_GRADE_ZH: Record<ExamGrade, string> = {
+  none: '未通过',
+  bronze: '铜牌认证',
+  silver: '银牌认证',
+  gold: '金牌认证',
+  master: '大师认证',
+};
+
+const TAG_CALLOUT_PRIORITY: readonly ShotTag[] = [
+  'maximum_147',
+  'century_break',
+  'golden_break',
+  'big_gold',
+  'small_gold',
+  'respot_black_win',
+  'comeback_snookers',
+  'bank_shot',
+  'plant_combo',
+  'kick_escape',
+  'snooker_laid',
+  'power_screw',
+  'thin_cut',
+  'long_pot',
+  'free_ball_pot',
+];
+
 function loadSettings(): Settings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
@@ -114,6 +209,13 @@ function loadSettings(): Settings {
       qualityManual: parsed.qualityManual === true ? true : undefined,
       bridgeAccessory: parseBridgeAccessory(parsed.bridgeAccessory, DEFAULT_SETTINGS.bridgeAccessory),
       cueStyle: isCueStyleId(parsed.cueStyle) ? parsed.cueStyle : DEFAULT_SETTINGS.cueStyle,
+      breakCue: isBreakCueId(parsed.breakCue) ? parsed.breakCue : DEFAULT_SETTINGS.breakCue,
+      tipId: isCueTipId(parsed.tipId) ? parsed.tipId : DEFAULT_SETTINGS.tipId,
+      chalkId: isChalkBrandId(parsed.chalkId) ? parsed.chalkId : DEFAULT_SETTINGS.chalkId,
+      restStyle: isRestStyleId(parsed.restStyle) ? parsed.restStyle : DEFAULT_SETTINGS.restStyle,
+      clothStyle: isClothStyleId(parsed.clothStyle) ? parsed.clothStyle : DEFAULT_SETTINGS.clothStyle,
+      tableTier: isTableTierId(parsed.tableTier) ? parsed.tableTier : DEFAULT_SETTINGS.tableTier,
+      setupMode: isSetupMode(parsed.setupMode) ? parsed.setupMode : DEFAULT_SETTINGS.setupMode,
       handGesture: isHandGestureId(parsed.handGesture) ? parsed.handGesture : DEFAULT_SETTINGS.handGesture,
       volume: typeof parsed.volume === 'number' ? THREE.MathUtils.clamp(parsed.volume, 0, 1) : DEFAULT_SETTINGS.volume,
       ambience: typeof parsed.ambience === 'boolean' ? parsed.ambience : DEFAULT_SETTINGS.ambience,
@@ -151,6 +253,9 @@ export class SnookerApp {
   private settings: Settings;
   private variant: GameVariant = 'snooker';
   private playerCount = 2;
+  private activeTableTier: TableTierId = 'club';
+  private activeSetupMode: SetupMode = 'fixed';
+  private activeHandicapPlan: HandicapPlan | null = null;
   private screen: ScreenState = 'menu';
   private mode: GameMode = 'ai';
   private aiDifficulty: AiDifficulty = 'club';
@@ -165,14 +270,35 @@ export class SnookerApp {
   private connection: 'connected' | 'connecting' | 'offline' = 'offline';
   private rttMs = 0;
 
+  private activeExam: ActiveExamState | null = null;
+  private activeExamSeed = 1;
+  private activeGhost: ActiveGhostState | null = null;
+  private pendingGhostNextGame: GameState | null = null;
+  private activeDaily: ActiveDailyState | null = null;
+  private activeTour: ActiveTourState | null = null;
+  private activeTourSetupMode: SetupMode = 'fixed';
+
   private localSessionId = '';
   private localSessionSeq = 0;
   private localMatchSeq = 1;
+  private localShotSeq = 0;
   private localPotStreak = 0;
   private localFrameFouls = 0;
   private readonly recordedLocalFrames = new Set<string>();
   private readonly recordedLocalMatches = new Set<number>();
   private lastMatchSummary: MatchEndSummary | null = null;
+
+  private matchShots = 0;
+  private matchPots = 0;
+  private matchTpaMade = 0;
+  private matchTpaErrors = 0;
+  private matchLongAttempts = 0;
+  private matchLongMade = 0;
+  private matchSafetyAttempts = 0;
+  private matchSafetySuccesses = 0;
+  private matchHighlights: ShotTag[] = [];
+  private matchChipsDelta = 0;
+  private lastShotTags: ShotTag[] = [];
 
   private aim: AimState = {
     yaw: 0,
@@ -249,12 +375,16 @@ export class SnookerApp {
     this.settings = {
       ...this.settings,
       cueStyle: DEFAULT_LOADOUT.cueStyle,
+      breakCue: DEFAULT_LOADOUT.breakCue,
+      tipId: DEFAULT_LOADOUT.tipId,
+      chalkId: DEFAULT_LOADOUT.chalkId,
+      restStyle: DEFAULT_LOADOUT.restStyle,
+      clothStyle: DEFAULT_LOADOUT.clothStyle,
       handGesture: DEFAULT_LOADOUT.handGesture,
       bridgeAccessory: DEFAULT_LOADOUT.bridgeAccessory,
     };
-    this.stage.setCueStyle(this.settings.cueStyle);
-    this.stage.setHandGesture(this.settings.handGesture);
-    this.stage.bridgeHand.setAccessory(this.settings.bridgeAccessory);
+    this.activeTableTier = this.settings.tableTier;
+    this.activeSetupMode = this.settings.setupMode;
     this.uiRoot.classList.toggle('low-fx', !this.engine.quality.backdropBlur);
     this.cameraRig = new CameraRig(this.stage);
     this.applyViewportProfile(false);
@@ -270,12 +400,18 @@ export class SnookerApp {
       onUnlocks: (newly) => this.handleAccountUnlocks(newly),
     });
 
+    this.applyLoadoutToStage();
+    if (this.activeTableTier !== 'club') {
+      this.world = World.forVariant(this.variant, this.activeTableTier);
+      this.cameraRig.setTableSpec(this.currentTableSpec());
+    }
+
     const initialJoinCode = (params.get('room') ?? '').trim().toUpperCase().slice(0, 5);
     this.hud = new Hud(
       uiRoot,
       {
         onSelectVariant: (variant, playerCount) => {
-          this.setActiveVariant(variant, playerCount);
+          this.setActiveVariant(variant, playerCount, this.settings.tableTier);
           if (this.screen === 'menu') {
             this.setupShowcaseRack();
             this.syncHud();
@@ -295,17 +431,45 @@ export class SnookerApp {
           this.hud.showToast('已切换为游客模式', 1800);
         },
         onSelectCueStyle: (id) => this.selectCueStyle(id),
+        onSelectBreakCue: (id) => this.selectBreakCue(id),
+        onSelectCueTip: (id) => this.selectCueTip(id),
+        onSelectChalkBrand: (id) => this.selectChalkBrand(id),
+        onSelectRestStyle: (id) => this.selectRestStyle(id),
+        onSelectClothStyle: (id) => this.selectClothStyle(id),
         onSelectHandGesture: (id) => this.selectHandGesture(id),
         onSelectBridgeAccessory: (id) => this.selectBridgeAccessory(id),
         onCycleCueStyle: () => this.cycleCueStyle(),
-        onFetchLeaderboard: (scope: LeaderboardScope) => this.account.fetchLeaderboard(scope),
-        onStartAi: (name, bestOf, diff, variant, playerCount) =>
-          this.startLocal('ai', name, bestOf, diff, 'standard', variant, playerCount),
-        onStartPractice: (name, drill, variant, playerCount) =>
-          this.startLocal('practice', name, 1, 'club', drill, variant, playerCount),
-        onCreateOnline: (name, bestOf, variant, playerCount) =>
-          this.startOnline({ kind: 'create', name, bestOf, variant, playerCount }),
-        onJoinOnline: (name, code) => this.startOnline({ kind: 'join', name, code }),
+        onBuyShopItem: (itemKey) => this.buyShopItem(itemKey),
+        onClaimStipend: () => this.claimClubStipend(),
+        onRefillChalk: () => this.refillChalk(),
+        onReshapeTip: () => this.reshapeTip(),
+        onStartExam: (examId) => this.startExam(examId),
+        onStartGhost: (ghostId, raceTo, tableTier, setupMode) =>
+          this.startGhost(ghostId, raceTo, tableTier, setupMode),
+        onStartDaily: () => this.startDailyChallenge(),
+        onStartTour: (eventId, setupMode) => this.startTourEvent(eventId, setupMode),
+        onAdvanceTourRound: () => this.advanceTourRound(),
+        onRetryChallenge: () => this.retryChallenge(),
+        onFetchLeaderboard: (scope: LeaderboardScope, variant: LeaderboardVariant = 'all') =>
+          this.account.fetchLeaderboard(scope, variant),
+        onStartAi: (name, bestOf, diff, variant, playerCount, tableTier, setupMode) =>
+          this.startLocal('ai', name, bestOf, diff, 'standard', variant, playerCount, tableTier, setupMode),
+        onStartPractice: (name, drill, variant, playerCount, tableTier, setupMode) =>
+          this.startLocal('practice', name, 1, 'club', drill, variant, playerCount, tableTier, setupMode),
+        onCreateOnline: (name, bestOf, variant, playerCount, tableTier, setupMode, handicap) =>
+          this.startOnline({
+            kind: 'create',
+            name,
+            bestOf,
+            variant,
+            playerCount,
+            tableTier,
+            setupMode,
+            handicap,
+            cueBag: this.account.getCueBag(),
+          }),
+        onJoinOnline: (name, code) =>
+          this.startOnline({ kind: 'join', name, code, cueBag: this.account.getCueBag() }),
         onRejoinOnline: () => {
           const saved = loadSavedOnlineSeat();
           if (saved) this.startOnline({ kind: 'rejoin', code: saved.code, token: saved.token, name: saved.name });
@@ -336,14 +500,7 @@ export class SnookerApp {
           this.syncHud();
           this.session?.concede();
         },
-        onNextFrame: () => {
-          if (this.mode === 'ai' && this.phase.kind === 'frameOver' && this.phase.matchWinner >= 0) {
-            this.localMatchSeq += 1;
-            this.recordedLocalFrames.clear();
-          }
-          this.lastMatchSummary = null;
-          this.session?.next();
-        },
+        onNextFrame: () => this.handleNextFrame(),
         onUpdateSettings: (patch) => this.updateSettings(patch),
         onCycleRestPreference: () => this.cycleRestPreference(),
         onCycleBridgeAccessory: () => this.cycleBridgeAccessory(),
@@ -373,12 +530,61 @@ export class SnookerApp {
   getDiagnostics(): Record<string, unknown> {
     const user = this.account.getUser();
     const unlocks = this.account.getUnlocks();
+    let activeModeDetail: Record<string, unknown> | null = null;
+    if (this.mode === 'exam' && this.activeExam) {
+      activeModeDetail = {
+        kind: 'exam',
+        examId: this.activeExam.examId,
+        stepIndex: this.activeExam.stepIndex,
+        totalSteps: this.activeExam.totalSteps,
+        score: this.activeExam.score,
+        grade: this.activeExam.grade,
+        finished: this.activeExam.finished,
+      };
+    } else if (this.mode === 'ghost' && this.activeGhost) {
+      activeModeDetail = {
+        kind: 'ghost',
+        ghostId: this.activeGhost.ghost.ghostId,
+        raceTo: this.activeGhost.ghost.raceTo,
+        playerRacks: this.activeGhost.ghost.playerRacks,
+        ghostRacks: this.activeGhost.ghost.ghostRacks,
+        currentStreak: this.activeGhost.ghost.currentStreak,
+        bestStreak: this.activeGhost.ghost.bestStreak,
+        over: this.activeGhost.ghost.over,
+      };
+    } else if (this.mode === 'daily' && this.activeDaily) {
+      activeModeDetail = {
+        kind: 'daily',
+        dateKey: this.activeDaily.spec.dateKey,
+        shotsTaken: this.activeDaily.shotsTaken,
+        parShots: this.activeDaily.spec.parShots,
+        cleared: this.activeDaily.cleared,
+        grade: this.activeDaily.grade,
+        finished: this.activeDaily.finished,
+      };
+    } else if (this.mode === 'tour' && this.activeTour) {
+      activeModeDetail = {
+        kind: 'tour',
+        eventId: this.activeTour.run.eventId,
+        round: this.activeTour.run.round,
+        completed: this.activeTour.run.completed,
+        wonTitle: this.activeTour.run.wonTitle,
+        totalPrizeEarned: this.activeTour.run.totalPrizeEarned,
+      };
+    }
+
     return {
       frames: this.frames,
       screen: this.screen,
       mode: this.mode,
       variant: this.variant,
       playerCount: this.playerCount,
+      tableTier: this.activeTableTier,
+      setupMode: this.activeSetupMode,
+      clothStyle: this.settings.clothStyle,
+      chalkId: this.settings.chalkId,
+      restStyle: this.settings.restStyle,
+      tdf: Number(computeTableTdf(this.currentTableSpec()).toFixed(3)),
       roomCode: this.roomCode,
       seat: this.seat,
       phase: this.phase.kind,
@@ -397,7 +603,14 @@ export class SnookerApp {
       materialTier: this.engine.quality.materialTier,
       user: user?.username ?? null,
       rating: user?.stats.rating ?? null,
+      chips: user?.economy.chips ?? 0,
+      orderOfMerit: user?.economy.orderOfMerit ?? 0,
+      trophyCount: user?.economy.trophies.length ?? 0,
+      activeModeDetail,
+      lastShotTags: this.lastShotTags,
       cueStyle: this.settings.cueStyle,
+      breakCue: this.settings.breakCue,
+      tipId: this.settings.tipId,
       handGesture: this.settings.handGesture,
       bridgeAccessory: this.settings.bridgeAccessory,
       unlockedCues: unlocks.cues.filter((c) => c.unlocked).map((c) => c.id),
@@ -434,26 +647,131 @@ export class SnookerApp {
     return getVariant(this.variant);
   }
 
+  private currentTableSpec(): TableSpec {
+    return resolveTableSpec(this.variant, this.activeTableTier);
+  }
+
   private currentInHandZone(): InHandZone {
     const spec = this.currentSpec();
     return this.game?.inHandZone ?? (spec.table.marking === 'baulkD' ? 'd' : 'kitchen');
   }
 
-  private setActiveVariant(variant: GameVariant, playerCount?: number): void {
+  private resolvePhysicsForShot(state: GameState, seat: number): CuePhysicsProfile {
+    const setupMode = this.session?.setupMode ?? this.activeSetupMode;
+    const bag =
+      this.session?.seatBags[seat] ?? (seat === this.seat ? this.account.getCueBag() : DEFAULT_CUE_BAG);
+    const isBreakShot = state.shotNo === 0 && getVariant(state.variant).family !== 'snooker';
+    return resolveShotPhysics(setupMode, bag, isBreakShot);
+  }
+
+  private maxActiveCueSpeed(): number {
+    const baseMax = this.currentTableSpec().maxCueSpeed;
+    if (!this.game) return baseMax;
+    const physics = this.resolvePhysicsForShot(this.game, this.seat);
+    return physics.maxCueSpeedScale === 1 ? baseMax : baseMax * physics.maxCueSpeedScale;
+  }
+
+  private setActiveVariant(variant: GameVariant, playerCount?: number, tableTier?: TableTierId): void {
     const spec = getVariant(variant);
     const count =
       playerCount !== undefined && spec.supportedPlayers.includes(playerCount)
         ? playerCount
         : spec.defaultPlayers;
-    const changed = variant !== this.variant;
+    const nextTier = tableTier ?? this.activeTableTier;
+    const changed = variant !== this.variant || nextTier !== this.activeTableTier;
     this.variant = variant;
     this.playerCount = count;
+    this.activeTableTier = nextTier;
     if (changed) {
-      this.world = World.forVariant(variant);
-      this.bedPlane.constant = -spec.table.ballR;
-      this.stage.setVariant(variant);
-      this.cameraRig.setTableSpec(spec.table);
+      const tableSpec = resolveTableSpec(variant, nextTier);
+      this.world = World.forVariant(variant, nextTier);
+      this.bedPlane.constant = -tableSpec.ballR;
+      this.stage.setTableConfig(variant, nextTier, this.settings.clothStyle);
+      this.cameraRig.setTableSpec(tableSpec);
     }
+  }
+
+  private buildTrophyRoomState(): TrophyRoomState {
+    const user = this.account.getUser();
+    const unlocks = this.account.getUnlocks();
+    const unlockedCues = unlocks.cues.filter((c) => c.unlocked).map((c) => c.id);
+    let passedExams = 0;
+    let bestExamGrade: ExamGrade = 'none';
+    if (user) {
+      for (const id of EXAM_IDS) {
+        const rec = user.economy.examBest[id];
+        if (rec && EXAM_GRADE_RANK[rec.bestGrade] >= EXAM_GRADE_RANK.bronze) {
+          passedExams += 1;
+          if (EXAM_GRADE_RANK[rec.bestGrade] > EXAM_GRADE_RANK[bestExamGrade]) {
+            bestExamGrade = rec.bestGrade;
+          }
+        }
+      }
+    }
+    return {
+      unlockedCues,
+      trophies: user ? user.economy.trophies : [],
+      bestSnookerBreak: user?.stats.bestSnookerBreak ?? 0,
+      centuries: user?.stats.centuries ?? 0,
+      maximum147s: user?.stats.maximum147s ?? 0,
+      bigGolds: user?.stats.bigGolds ?? 0,
+      passedExams,
+      bestExamGrade,
+      orderOfMerit: user?.economy.orderOfMerit ?? 0,
+      username: user?.username ?? 'CLUB HOUSE',
+    };
+  }
+
+  private syncExamTargetZone(): void {
+    const z =
+      this.mode === 'exam' && this.activeExam && !this.activeExam.finished
+        ? this.activeExam.step.targetZone
+        : undefined;
+    if (z) {
+      this.stage.effects.setTargetZone(true, z.x, z.z, z.r);
+    } else {
+      this.stage.effects.setTargetZone(false, 0, 0, 0);
+    }
+  }
+
+  private clearModeStates(): void {
+    this.activeExam = null;
+    this.activeGhost = null;
+    this.pendingGhostNextGame = null;
+    this.activeDaily = null;
+    this.activeTour = null;
+    this.activeHandicapPlan = null;
+    this.stage.effects.setTargetZone(false, 0, 0, 0);
+  }
+
+  private resetMatchTelemetry(): void {
+    this.matchShots = 0;
+    this.matchPots = 0;
+    this.matchTpaMade = 0;
+    this.matchTpaErrors = 0;
+    this.matchLongAttempts = 0;
+    this.matchLongMade = 0;
+    this.matchSafetyAttempts = 0;
+    this.matchSafetySuccesses = 0;
+    this.matchHighlights = [];
+    this.matchChipsDelta = 0;
+    this.lastShotTags = [];
+  }
+
+  private buildMatchTelemetrySummary(): MatchTelemetrySummary {
+    return {
+      pots: this.matchPots,
+      shots: this.matchShots,
+      tpa: computeTpa(this.matchTpaMade, this.matchTpaErrors),
+      tpaMade: this.matchTpaMade,
+      tpaErrors: this.matchTpaErrors,
+      longPotMade: this.matchLongMade,
+      longPotAttempts: this.matchLongAttempts,
+      safetySuccesses: this.matchSafetySuccesses,
+      safetyAttempts: this.matchSafetyAttempts,
+      highlights: this.matchHighlights.slice(0, 6),
+      chipsDelta: this.matchChipsDelta,
+    };
   }
 
   private setupShowcaseRack(): void {
@@ -477,10 +795,13 @@ export class SnookerApp {
     this.stage.cue.hide();
     this.stage.rivalCue.hide();
     this.stage.setCueStyle(this.settings.cueStyle);
+    this.stage.setChalkBrand(this.settings.chalkId);
+    this.stage.setRestStyle(this.settings.restStyle);
     this.stage.setHandGesture(this.settings.handGesture);
     this.stage.bridgeHand.setAccessory(this.settings.bridgeAccessory);
     this.stage.bridgeHand.hide();
     this.stage.effects.setPlacement(false, 0, 0, true);
+    this.stage.effects.setTargetZone(false, 0, 0, 0);
     this.stage.effects.clearHighlights();
     this.stage.room.scoreboard.draw(null, getVariant(this.variant).shortNameEn);
     this.cameraRig.mode = 'menu';
@@ -545,12 +866,22 @@ export class SnookerApp {
     const nextLoadout = user ? sanitizeLoadout(user) : DEFAULT_LOADOUT;
     const changed =
       this.settings.cueStyle !== nextLoadout.cueStyle ||
+      this.settings.breakCue !== nextLoadout.breakCue ||
+      this.settings.tipId !== nextLoadout.tipId ||
+      this.settings.chalkId !== nextLoadout.chalkId ||
+      this.settings.restStyle !== nextLoadout.restStyle ||
+      this.settings.clothStyle !== nextLoadout.clothStyle ||
       this.settings.handGesture !== nextLoadout.handGesture ||
       this.settings.bridgeAccessory !== nextLoadout.bridgeAccessory;
     if (changed) {
       this.settings = {
         ...this.settings,
         cueStyle: nextLoadout.cueStyle,
+        breakCue: nextLoadout.breakCue,
+        tipId: nextLoadout.tipId,
+        chalkId: nextLoadout.chalkId,
+        restStyle: nextLoadout.restStyle,
+        clothStyle: nextLoadout.clothStyle,
         handGesture: nextLoadout.handGesture,
         bridgeAccessory: nextLoadout.bridgeAccessory,
       };
@@ -571,11 +902,30 @@ export class SnookerApp {
 
   private applyLoadoutToStage(): void {
     this.stage.setCueStyle(this.settings.cueStyle);
+    this.stage.setChalkBrand(this.settings.chalkId);
+    this.stage.setRestStyle(this.settings.restStyle);
+    this.stage.setTableConfig(this.variant, this.activeTableTier, this.settings.clothStyle);
     if (this.phase.kind !== 'stroke' || this.phase.seat === this.seat) {
       this.stage.setHandGesture(this.settings.handGesture);
       this.stage.bridgeHand.setAccessory(this.settings.bridgeAccessory);
     }
+    this.stage.syncTrophyRoom(this.buildTrophyRoomState());
     this.engine.markShadowsDirty();
+  }
+
+  private initLocalTracking(): void {
+    this.localSessionSeq += 1;
+    this.localSessionId = `local-${Date.now().toString(36)}-${this.localSessionSeq}`;
+    this.localMatchSeq = 1;
+    this.localShotSeq = 0;
+    this.localPotStreak = 0;
+    this.localFrameFouls = 0;
+    this.recordedLocalFrames.clear();
+    this.recordedLocalMatches.clear();
+    this.lastMatchSummary = null;
+    this.lastShot = null;
+    this.paused = false;
+    this.resetMatchTelemetry();
   }
 
   private startLocal(
@@ -586,25 +936,23 @@ export class SnookerApp {
     drill: PracticeDrill,
     variant: GameVariant = this.variant,
     playerCount: number = this.playerCount,
+    tableTier: TableTierId = this.settings.tableTier,
+    setupMode: SetupMode = this.settings.setupMode,
   ): void {
     this.sound.unlock();
     this.sound.playUiTick();
+    this.clearModeStates();
     this.disposeSession();
     this.resetTransientState();
-    this.setActiveVariant(variant, playerCount);
+    this.initLocalTracking();
+    this.activeSetupMode = setupMode;
+    this.setActiveVariant(variant, playerCount, tableTier);
     this.mode = mode;
     this.aiDifficulty = difficulty;
-    this.localSessionSeq += 1;
-    this.localSessionId = `local-${Date.now().toString(36)}-${this.localSessionSeq}`;
-    this.localMatchSeq = 1;
-    this.localPotStreak = 0;
-    this.localFrameFouls = 0;
-    this.recordedLocalFrames.clear();
-    this.recordedLocalMatches.clear();
-    this.lastMatchSummary = null;
-    this.lastShot = null;
-    this.paused = false;
     const activeName = this.account.getUser()?.username ?? playerName;
+    const seatBags = Array.from({ length: this.playerCount }, (_, i) =>
+      i === 0 ? this.account.getCueBag() : { ...DEFAULT_CUE_BAG },
+    );
     this.session = new LocalSession(
       mode,
       activeName,
@@ -612,17 +960,312 @@ export class SnookerApp {
       difficulty,
       drill,
       this.sessionCallbacks(),
-      { variant: this.variant, playerCount: this.playerCount },
+      {
+        variant: this.variant,
+        playerCount: this.playerCount,
+        tableTier: this.activeTableTier,
+        setupMode: this.activeSetupMode,
+        seatBags,
+      },
     );
+  }
+
+  private startExam(examId: ExamId): void {
+    const def = getExamDef(examId);
+    const seed = (Math.floor(Math.random() * 0xffffffff) >>> 0) || 1;
+    const step = createExamStep(examId, 0, seed);
+    this.sound.unlock();
+    this.sound.playUiTick();
+    this.clearModeStates();
+    this.disposeSession();
+    this.resetTransientState();
+    this.initLocalTracking();
+    this.activeSetupMode = this.settings.setupMode;
+    this.setActiveVariant(def.variant, 2, def.tableTier);
+    this.mode = 'exam';
+    this.activeExamSeed = seed;
+    this.activeExam = {
+      examId,
+      stepIndex: 0,
+      totalSteps: def.totalSteps,
+      score: 0,
+      step,
+      lastFeedback: '',
+      finished: false,
+      grade: 'none',
+    };
+    const activeName = this.account.getUser()?.username ?? '考生';
+    this.session = new LocalSession(
+      'practice',
+      activeName,
+      1,
+      'club',
+      'standard',
+      this.sessionCallbacks(),
+      {
+        variant: def.variant,
+        tableTier: def.tableTier,
+        setupMode: this.activeSetupMode,
+        seatBags: [this.account.getCueBag(), { ...DEFAULT_CUE_BAG }],
+        initialState: step.state,
+        customModeTag: 'exam',
+        opponentNames: ['考官'],
+      },
+    );
+    this.syncExamTargetZone();
+    this.hud.showCallout({ title: def.title, subtitle: step.goalText, tone: 'gold' }, 2600);
+  }
+
+  private startGhost(
+    ghostId: GhostId,
+    raceTo: number,
+    tableTier: TableTierId,
+    setupMode: SetupMode,
+  ): void {
+    const def = getGhostDef(ghostId);
+    const seed = (Math.floor(Math.random() * 0xffffffff) >>> 0) || 1;
+    const { ghost, game } = createGhostMatch(ghostId, raceTo, tableTier, seed);
+    this.sound.unlock();
+    this.sound.playUiTick();
+    this.clearModeStates();
+    this.disposeSession();
+    this.resetTransientState();
+    this.initLocalTracking();
+    this.activeSetupMode = setupMode;
+    this.setActiveVariant(def.variant, 2, tableTier);
+    this.mode = 'ghost';
+    this.activeGhost = {
+      ghost,
+      lastFeedback: '开球后获得全场自由球，一杆清台即胜本盘！',
+    };
+    this.pendingGhostNextGame = null;
+    const activeName = this.account.getUser()?.username ?? '挑战者';
+    this.session = new LocalSession(
+      'practice',
+      activeName,
+      ghost.raceTo * 2 - 1,
+      'club',
+      'standard',
+      this.sessionCallbacks(),
+      {
+        variant: def.variant,
+        tableTier,
+        setupMode,
+        seatBags: [this.account.getCueBag(), { ...DEFAULT_CUE_BAG }],
+        initialState: game,
+        customModeTag: 'ghost',
+        opponentNames: ['幽灵 (Ghost)'],
+      },
+    );
+    this.hud.showCallout(
+      { title: def.title, subtitle: `抢 ${ghost.raceTo} 盘 · 开球后全场自由球一杆清台`, tone: 'gold' },
+      2500,
+    );
+  }
+
+  private startDailyChallenge(): void {
+    const spec = createDailyChallenge(todayUtcDateKey());
+    this.sound.unlock();
+    this.sound.playUiTick();
+    this.clearModeStates();
+    this.disposeSession();
+    this.resetTransientState();
+    this.initLocalTracking();
+    this.activeSetupMode = this.settings.setupMode;
+    this.setActiveVariant(spec.variant, 2, spec.tableTier);
+    this.mode = 'daily';
+    this.activeDaily = {
+      spec,
+      shotsTaken: 0,
+      hadFoul: false,
+      finished: false,
+      cleared: false,
+      grade: 'none',
+    };
+    const activeName = this.account.getUser()?.username ?? '挑战者';
+    this.session = new LocalSession(
+      'practice',
+      activeName,
+      1,
+      'club',
+      'standard',
+      this.sessionCallbacks(),
+      {
+        variant: spec.variant,
+        tableTier: spec.tableTier,
+        setupMode: this.activeSetupMode,
+        seatBags: [this.account.getCueBag(), { ...DEFAULT_CUE_BAG }],
+        initialState: spec.state,
+        customModeTag: 'daily',
+        opponentNames: ['每日标准'],
+      },
+    );
+    this.hud.showCallout({ title: spec.title, subtitle: spec.subtitle, tone: 'gold' }, 2600);
+  }
+
+  private startTourEvent(eventId: TourEventId, setupMode: SetupMode): void {
+    const ev = getTourEvent(eventId);
+    const user = this.account.getUser();
+    if (user) {
+      if (user.economy.orderOfMerit < ev.minOrderOfMerit) {
+        this.hud.showToast(`需要 ${ev.minOrderOfMerit} 奖金积分方可报名「${ev.title}」`, 2800);
+        return;
+      }
+      if (ev.buyIn > 0 && user.economy.chips < ev.buyIn) {
+        this.hud.showToast(
+          `筹码不足（报名费 ${ev.buyIn} 筹码），可通过考级/幽灵赛/每日残局赚取或领取免费补贴`,
+          3200,
+        );
+        return;
+      }
+      if (ev.buyIn > 0) {
+        void this.account.recordLocalProgress({
+          kind: 'economy_tx',
+          recordId: `tour:buyin:${eventId}:${Date.now().toString(36)}`,
+          variant: ev.variant,
+          action: 'tour_buy_in',
+          eventId,
+          amount: ev.buyIn,
+        });
+      }
+    } else if (ev.minOrderOfMerit > 0) {
+      this.hud.showToast(`请先登录账号并累计 ${ev.minOrderOfMerit} 奖金积分后报名「${ev.title}」`, 2800);
+      return;
+    }
+
+    const run = createTourRun(eventId);
+    this.activeTourSetupMode = setupMode;
+    this.launchTourRound(run, setupMode);
+  }
+
+  private launchTourRound(run: ActiveTourState['run'], setupMode: SetupMode): void {
+    const ev = getTourEvent(run.eventId);
+    const opp = ev.opponents[run.round];
+    this.sound.unlock();
+    this.sound.playUiTick();
+    this.clearModeStates();
+    this.disposeSession();
+    this.resetTransientState();
+    this.initLocalTracking();
+    this.activeSetupMode = setupMode;
+    this.setActiveVariant(ev.variant, 2, ev.tableTier);
+    this.mode = 'tour';
+    this.aiDifficulty = opp.difficulty;
+    this.activeTour = { run };
+    const activeName = this.account.getUser()?.username ?? '职业球手';
+    this.session = new LocalSession(
+      'ai',
+      activeName,
+      ev.bestOf,
+      opp.difficulty,
+      'standard',
+      this.sessionCallbacks(),
+      {
+        variant: ev.variant,
+        tableTier: ev.tableTier,
+        setupMode,
+        seatBags: [this.account.getCueBag(), { ...DEFAULT_CUE_BAG }],
+        opponentNames: [opp.name],
+      },
+    );
+    const roundTitle = run.round === 0 ? '1/4 决赛' : run.round === 1 ? '半决赛' : '冠军决赛';
+    this.hud.showCallout(
+      { title: `${ev.title} · ${roundTitle}`, subtitle: `对阵 ${opp.name} (${opp.styleTag})`, tone: 'gold' },
+      2600,
+    );
+  }
+
+  private advanceTourRound(): void {
+    if (this.mode !== 'tour' || !this.activeTour || this.activeTour.run.completed) return;
+    this.launchTourRound(this.activeTour.run, this.activeTourSetupMode);
+  }
+
+  private retryChallenge(): void {
+    if (this.mode === 'exam' && this.activeExam) {
+      this.startExam(this.activeExam.examId);
+    } else if (this.mode === 'ghost' && this.activeGhost) {
+      this.startGhost(
+        this.activeGhost.ghost.ghostId,
+        this.activeGhost.ghost.raceTo,
+        this.activeGhost.ghost.tableTier,
+        this.activeSetupMode,
+      );
+    } else if (this.mode === 'daily') {
+      this.startDailyChallenge();
+    } else if (this.mode === 'tour' && this.activeTour) {
+      this.startTourEvent(this.activeTour.run.eventId, this.activeTourSetupMode);
+    }
+  }
+
+  private handleNextFrame(): void {
+    if (this.mode === 'ghost' && this.activeGhost) {
+      if (this.activeGhost.ghost.over) {
+        this.retryChallenge();
+        return;
+      }
+      this.lastMatchSummary = null;
+      const g = this.activeGhost.ghost;
+      let nextGame = this.pendingGhostNextGame;
+      this.pendingGhostNextGame = null;
+      if (!nextGame) {
+        const seed = (Math.floor(Math.random() * 0xffffffff) >>> 0) || 1;
+        nextGame = newFrame(seed, 0, [g.playerRacks, g.ghostRacks], g.rackNo, {
+          variant: getGhostDef(g.ghostId).variant,
+          playerCount: 2,
+        });
+      }
+      this.session?.replaceState?.(nextGame);
+      this.hud.showCallout(
+        {
+          title: `幽灵赛 第 ${g.rackNo} 盘`,
+          subtitle: `比分 你 ${g.playerRacks} : ${g.ghostRacks} 幽灵 (抢 ${g.raceTo})`,
+          tone: 'gold',
+        },
+        1900,
+      );
+      return;
+    }
+
+    if (this.mode === 'tour' && this.activeTour) {
+      if (this.phase.kind === 'frameOver' && this.phase.matchWinner >= 0) {
+        if (!this.activeTour.run.completed) {
+          this.advanceTourRound();
+        } else {
+          this.startTourEvent(this.activeTour.run.eventId, this.activeTourSetupMode);
+        }
+        return;
+      }
+      this.lastMatchSummary = null;
+      this.session?.next();
+      return;
+    }
+
+    if (this.mode === 'exam' || this.mode === 'daily') {
+      this.retryChallenge();
+      return;
+    }
+
+    if (this.mode === 'ai' && this.phase.kind === 'frameOver' && this.phase.matchWinner >= 0) {
+      this.localMatchSeq += 1;
+      this.recordedLocalFrames.clear();
+      this.resetMatchTelemetry();
+    } else if (this.mode === 'online' && this.phase.kind === 'frameOver' && this.phase.matchWinner >= 0) {
+      this.resetMatchTelemetry();
+    }
+    this.lastMatchSummary = null;
+    this.session?.next();
   }
 
   private startOnline(action: OnlineConnectAction): void {
     this.sound.unlock();
     this.sound.playUiTick();
+    this.clearModeStates();
     this.disposeSession();
     this.resetTransientState();
+    this.resetMatchTelemetry();
     if (action.kind === 'create' && action.variant) {
-      this.setActiveVariant(action.variant, action.playerCount);
+      this.setActiveVariant(action.variant, action.playerCount, action.tableTier ?? this.settings.tableTier);
+      this.activeSetupMode = action.setupMode ?? this.settings.setupMode;
     }
     this.mode = 'online';
     this.lastMatchSummary = null;
@@ -639,8 +1282,11 @@ export class SnookerApp {
   private returnToMenu(): void {
     this.sound.playUiTick();
     if (this.mode === 'online') clearSavedOnlineSeat();
+    this.clearModeStates();
     this.disposeSession();
     this.resetTransientState();
+    this.activeSetupMode = this.settings.setupMode;
+    this.setActiveVariant(this.variant, this.playerCount, this.settings.tableTier);
     this.screen = 'menu';
     this.game = null;
     this.paused = false;
@@ -668,7 +1314,9 @@ export class SnookerApp {
   private sessionCallbacks() {
     return {
       onRoom: (room: RoomSnapshot) => {
-        this.setActiveVariant(room.variant, room.playerCount);
+        this.activeSetupMode = room.setupMode;
+        this.activeHandicapPlan = room.handicapPlan;
+        this.setActiveVariant(room.variant, room.playerCount, room.tableTier);
         this.roomCode = room.code;
         this.seat = room.seat;
         this.bestOf = room.bestOf;
@@ -693,13 +1341,16 @@ export class SnookerApp {
         this.syncHud();
       },
       onFrame: (state: GameState) => {
-        this.setActiveVariant(state.variant, state.playerCount);
+        this.setActiveVariant(state.variant, state.playerCount, this.activeTableTier);
         this.screen = 'table';
         this.rivalPose = null;
         this.localPotStreak = 0;
         this.localFrameFouls = 0;
         this.lastMatchSummary = null;
         this.applyAuthoritativeState(state, true);
+        if (this.mode === 'exam' || this.mode === 'ghost' || this.mode === 'daily') {
+          return;
+        }
         const spec = this.currentSpec();
         this.hud.showCallout(
           {
@@ -725,12 +1376,20 @@ export class SnookerApp {
         if (state.phase === 'over') {
           const matchWinner = this.computeMatchWinner(state, this.currentSpec());
           if (this.mode === 'online') {
+            if (matchWinner >= 0) {
+              this.lastMatchSummary = mergeMatchSummary(this.lastMatchSummary, {
+                ratingDelta: 0,
+                newRating: null,
+                newlyUnlocked: emptyNewlyUnlocked(),
+                telemetry: this.buildMatchTelemetrySummary(),
+              });
+              this.syncHud();
+            }
             void this.syncOnlineProfileAfterEvent(true, matchWinner >= 0);
-          } else if (this.mode === 'ai' && this.account.isLoggedIn()) {
-            this.recordLocalFrameAndMatch(prevFrameNo, state, matchWinner, {
-              conceded: true,
-              bigGold: false,
-            });
+          } else if (this.mode === 'tour') {
+            this.finishTourOrAiFrame(prevFrameNo, state, matchWinner, true);
+          } else if (this.mode === 'ai') {
+            this.finishTourOrAiFrame(prevFrameNo, state, matchWinner, true);
           }
         }
       },
@@ -777,8 +1436,10 @@ export class SnookerApp {
       }
       return tied ? -1 : leader;
     }
-    const need = Math.floor(this.bestOf / 2) + 1;
+    const defaultNeed = Math.floor(this.bestOf / 2) + 1;
+    const raceTargets = this.activeHandicapPlan?.enabled ? this.activeHandicapPlan.raceTargets : null;
     for (let i = 0; i < state.playerCount; i++) {
+      const need = raceTargets?.[i] ?? defaultNeed;
       if ((state.frames[i] ?? 0) >= need) return i;
     }
     return -1;
@@ -786,9 +1447,10 @@ export class SnookerApp {
 
   private applyAuthoritativeState(state: GameState, resetCamera: boolean): void {
     if (state.variant !== this.variant || state.playerCount !== this.playerCount) {
-      this.setActiveVariant(state.variant, state.playerCount);
+      this.setActiveVariant(state.variant, state.playerCount, this.activeTableTier);
     }
     const spec = this.currentSpec();
+    const tableSpec = this.currentTableSpec();
     this.game = state;
     this.placedCue = null;
     this.feather.stop();
@@ -803,11 +1465,14 @@ export class SnookerApp {
     this.stage.cue.hide();
     this.stage.rivalCue.hide();
     this.stage.setCueStyle(this.settings.cueStyle);
+    this.stage.setChalkBrand(this.settings.chalkId);
+    this.stage.setRestStyle(this.settings.restStyle);
     this.stage.setHandGesture(this.settings.handGesture);
     this.stage.bridgeHand.setAccessory(this.settings.bridgeAccessory);
     this.stage.bridgeHand.hide();
     this.stage.effects.setPlacement(false, 0, 0, true);
     this.stage.effects.clearHighlights();
+    this.syncExamTargetZone();
     this.sound.updateRoll(0);
     this.updateWallScoreboard();
     this.engine.markShadowsDirty();
@@ -825,10 +1490,14 @@ export class SnookerApp {
       if (this.players[state.turn]?.name) {
         this.stage.setRivalName(this.players[state.turn].name);
       }
-      this.phase = { kind: 'wait', stance: 'walk', aiThinking: this.mode === 'ai' };
+      this.phase = {
+        kind: 'wait',
+        stance: 'walk',
+        aiThinking: this.mode === 'ai' || this.mode === 'tour',
+      };
       if (resetCamera) {
         this.cameraRig.standBehind(
-          state.on[CUE] ? state.xz[0] : spec.table.lineX,
+          state.on[CUE] ? state.xz[0] : tableSpec.lineX,
           state.on[CUE] ? state.xz[1] : 0,
           0,
         );
@@ -838,7 +1507,13 @@ export class SnookerApp {
       return;
     }
 
-    if (state.canPutBack && this.mode !== 'practice') {
+    if (
+      state.canPutBack &&
+      this.mode !== 'practice' &&
+      this.mode !== 'exam' &&
+      this.mode !== 'ghost' &&
+      this.mode !== 'daily'
+    ) {
       this.phase = { kind: 'decide', canPutBack: state.canPutBack, missed: state.missed };
       this.cameraRig.mode = 'overhead';
       this.syncHud();
@@ -863,6 +1538,7 @@ export class SnookerApp {
 
   private enterAimPhase(state: GameState): void {
     const spec = this.currentSpec();
+    const maxSpeed = this.maxActiveCueSpeed();
     const [cx, cz] = this.activeCueXZ();
     this.aim.oa = 0;
     this.aim.ob = 0;
@@ -871,7 +1547,7 @@ export class SnookerApp {
       state.shotNo === 0
         ? spec.family === 'snooker'
           ? 2.5
-          : Math.min(spec.table.maxCueSpeed * 0.72, 5.2)
+          : Math.min(maxSpeed * 0.72, 5.4)
         : 1.9;
     this.aim.yaw = this.pickSmartInitialYaw(state, cx, cz);
     this.recomputeMinElevation();
@@ -914,7 +1590,7 @@ export class SnookerApp {
     }
     if (this.placedCue) return this.placedCue;
     if (this.game && this.game.on[CUE]) return [this.game.xz[0], this.game.xz[1]];
-    const t = this.currentSpec().table;
+    const t = this.currentTableSpec();
     return [t.lineX - 0.12, t.marking === 'baulkD' ? 0.14 : 0];
   }
 
@@ -936,7 +1612,7 @@ export class SnookerApp {
     const dx = Math.cos(this.aim.yaw);
     const dz = Math.sin(this.aim.yaw);
     const prevEl = this.aim.el;
-    this.aim.minEl = minElevation(layout.xz, layout.on, dx, dz, this.aim.oa, this.aim.ob, this.currentSpec().table);
+    this.aim.minEl = minElevation(layout.xz, layout.on, dx, dz, this.aim.oa, this.aim.ob, this.currentTableSpec());
     this.aim.el = THREE.MathUtils.clamp(Math.max(this.aim.el, this.aim.minEl + 0.006), 0.02, MAX_ELEVATION);
     if (Math.abs(this.aim.el - prevEl) > 0.008) this.syncHud();
   }
@@ -1014,6 +1690,97 @@ export class SnookerApp {
     }
   }
 
+  private selectBreakCue(id: BreakCueId): void {
+    const unlocks = this.account.getUnlocks();
+    const status = unlocks.breakCues.find((item) => item.id === id);
+    if (!status?.unlocked) {
+      this.hud.showToast(status ? formatLockedHint(status) : '该冲球杆尚未解锁', 2600);
+      return;
+    }
+    this.sound.playUiTick();
+    this.settings = { ...this.settings, breakCue: id };
+    saveSettings(this.settings);
+    this.syncHud();
+    if (this.account.isLoggedIn()) {
+      void this.account.updateLoadout({ breakCue: id });
+    }
+    this.hud.showToast(`冲球杆: ${getBreakCue(id).label}`, 1400);
+  }
+
+  private selectCueTip(id: CueTipId): void {
+    const unlocks = this.account.getUnlocks();
+    const status = unlocks.tips.find((item) => item.id === id);
+    if (!status?.unlocked) {
+      this.hud.showToast(status ? formatLockedHint(status) : '该皮头尚未解锁', 2600);
+      return;
+    }
+    this.sound.playUiTick();
+    this.settings = { ...this.settings, tipId: id };
+    saveSettings(this.settings);
+    this.syncHud();
+    if (this.account.isLoggedIn()) {
+      void this.account.updateLoadout({ tipId: id });
+    }
+    this.hud.showToast(`球杆皮头: ${getCueTip(id).label}`, 1400);
+  }
+
+  private selectChalkBrand(id: ChalkBrandId): void {
+    const unlocks = this.account.getUnlocks();
+    const status = unlocks.chalks.find((item) => item.id === id);
+    if (!status?.unlocked) {
+      this.hud.showToast(status ? formatLockedHint(status) : '该巧克品牌尚未解锁', 2600);
+      return;
+    }
+    this.sound.playUiTick();
+    this.settings = { ...this.settings, chalkId: id };
+    saveSettings(this.settings);
+    this.stage.setChalkBrand(id);
+    this.engine.markShadowsDirty();
+    this.syncHud();
+    if (this.account.isLoggedIn()) {
+      void this.account.updateLoadout({ chalkId: id });
+    }
+    this.hud.showToast(`巧克品牌: ${getChalkBrand(id).label}`, 1400);
+  }
+
+  private selectRestStyle(id: RestStyleId): void {
+    const unlocks = this.account.getUnlocks();
+    const status = unlocks.rests.find((item) => item.id === id);
+    if (!status?.unlocked) {
+      this.hud.showToast(status ? formatLockedHint(status) : '该架杆器尚未解锁', 2600);
+      return;
+    }
+    this.sound.playUiTick();
+    this.settings = { ...this.settings, restStyle: id };
+    saveSettings(this.settings);
+    this.stage.setRestStyle(id);
+    this.engine.markShadowsDirty();
+    this.syncHud();
+    if (this.account.isLoggedIn()) {
+      void this.account.updateLoadout({ restStyle: id });
+    }
+    this.hud.showToast(`架杆器: ${getRestStyle(id).label}`, 1400);
+  }
+
+  private selectClothStyle(id: ClothStyleId): void {
+    const unlocks = this.account.getUnlocks();
+    const status = unlocks.cloths.find((item) => item.id === id);
+    if (!status?.unlocked) {
+      this.hud.showToast(status ? formatLockedHint(status) : '该台呢主题尚未解锁', 2600);
+      return;
+    }
+    this.sound.playUiTick();
+    this.settings = { ...this.settings, clothStyle: id };
+    saveSettings(this.settings);
+    this.stage.setTableConfig(this.variant, this.activeTableTier, id);
+    this.engine.markShadowsDirty();
+    this.syncHud();
+    if (this.account.isLoggedIn()) {
+      void this.account.updateLoadout({ clothStyle: id });
+    }
+    this.hud.showToast(`台呢主题: ${getClothStyle(id).label}`, 1400);
+  }
+
   private selectHandGesture(id: HandGestureId): void {
     const unlocks = this.account.getUnlocks();
     const status = unlocks.gestures.find((item) => item.id === id);
@@ -1054,6 +1821,84 @@ export class SnookerApp {
     }
   }
 
+  private async buyShopItem(itemKey: string): Promise<void> {
+    const user = this.account.getUser();
+    if (!user) {
+      this.hud.showToast('请先登录账号再使用筹码购买装备', 2400);
+      return;
+    }
+    const price = SHOP_PRICES[itemKey];
+    if (price === undefined) return;
+    if (user.economy.ownedItems.includes(itemKey)) {
+      this.hud.showToast('你已拥有该装备', 1800);
+      return;
+    }
+    if (user.economy.chips < price) {
+      this.hud.showToast(`筹码不足（需 ${price}，当前 ${user.economy.chips}），完成考级/幽灵赛/对战可赚取筹码`, 2800);
+      return;
+    }
+    const res = await this.account.buyShopItem(itemKey, this.variant);
+    if (res && !res.duplicate) {
+      this.sound.playUiTick();
+      this.hud.showToast(`购买成功！已花费 ${price} 筹码解锁装备`, 2200);
+      this.syncHud();
+    }
+  }
+
+  private async claimClubStipend(): Promise<void> {
+    const user = this.account.getUser();
+    if (!user) {
+      this.hud.showToast('请先登录账号', 2000);
+      return;
+    }
+    if (user.economy.chips >= FREE_CLUB_STIPEND_FLOOR) {
+      this.hud.showToast(`当前筹码充足（高于 ${FREE_CLUB_STIPEND_FLOOR} 时无需补贴）`, 2200);
+      return;
+    }
+    const res = await this.account.claimClubStipend(this.variant);
+    if (res) {
+      this.sound.playUiTick();
+      this.hud.showToast(`已领取免费补贴，筹码补足至 ${FREE_CLUB_STIPEND_FLOOR}`, 2200);
+      this.syncHud();
+    }
+  }
+
+  private async refillChalk(): Promise<void> {
+    const user = this.account.getUser();
+    if (!user) {
+      this.hud.showToast('请先登录账号', 2000);
+      return;
+    }
+    if (user.economy.chips < CHALK_REFILL_COST) {
+      this.hud.showToast(`筹码不足（补充巧粉需要 ${CHALK_REFILL_COST} 筹码）`, 2200);
+      return;
+    }
+    const res = await this.account.refillChalk(this.variant);
+    if (res) {
+      this.sound.playUiTick();
+      this.hud.showToast('巧克已补充至 100%', 1800);
+      this.syncHud();
+    }
+  }
+
+  private async reshapeTip(): Promise<void> {
+    const user = this.account.getUser();
+    if (!user) {
+      this.hud.showToast('请先登录账号', 2000);
+      return;
+    }
+    if (user.economy.chips < TIP_RESHAPE_COST) {
+      this.hud.showToast(`筹码不足（修整皮头需要 ${TIP_RESHAPE_COST} 筹码）`, 2200);
+      return;
+    }
+    const res = await this.account.reshapeTip(this.variant);
+    if (res) {
+      this.sound.playUiTick();
+      this.hud.showToast('皮头已修整至 100%', 1800);
+      this.syncHud();
+    }
+  }
+
   private cycleCueStyle(): void {
     const unlocks = this.account.getUnlocks();
     const unlocked = CUE_STYLES.filter((item) => isCueUnlocked(unlocks, item.id));
@@ -1083,6 +1928,9 @@ export class SnookerApp {
   private async syncOnlineProfileAfterEvent(_frameEnded: boolean, matchEnded: boolean): Promise<void> {
     if (!this.account.isLoggedIn()) return;
     const { view, newlyUnlocked, ratingDelta } = await this.account.refreshProfile();
+    if (newlyUnlocked.chipsDelta !== 0) {
+      this.matchChipsDelta += newlyUnlocked.chipsDelta;
+    }
     if (
       matchEnded &&
       view &&
@@ -1094,6 +1942,7 @@ export class SnookerApp {
         ratingDelta,
         newRating: view.profile.stats.rating,
         newlyUnlocked,
+        telemetry: this.buildMatchTelemetrySummary(),
       });
       this.syncHud();
     }
@@ -1102,27 +1951,115 @@ export class SnookerApp {
   private async recordLocalEvent(event: ProgressEvent, captureMatchSummary = false): Promise<void> {
     const res = await this.account.recordLocalProgress(event);
     if (!res || res.duplicate) return;
+    if (res.newlyUnlocked.chipsDelta !== 0) {
+      this.matchChipsDelta += res.newlyUnlocked.chipsDelta;
+    }
     if (
       this.screen === 'table' &&
       this.phase.kind === 'frameOver' &&
       this.phase.matchWinner >= 0 &&
-      (captureMatchSummary || hasNewlyUnlocked(res.newlyUnlocked))
+      (captureMatchSummary || hasNewlyUnlocked(res.newlyUnlocked) || res.newlyUnlocked.chipsDelta !== 0)
     ) {
+      const isRatedEvent = event.kind === 'match' || event.kind === 'tour_match';
       this.lastMatchSummary = mergeMatchSummary(this.lastMatchSummary, {
-        ratingDelta: captureMatchSummary ? res.ratingDelta : 0,
-        newRating: res.profile.stats.rating,
+        ratingDelta: captureMatchSummary && isRatedEvent ? res.ratingDelta : 0,
+        newRating: captureMatchSummary && isRatedEvent ? res.profile.stats.rating : null,
         newlyUnlocked: res.newlyUnlocked,
+        telemetry: this.buildMatchTelemetrySummary(),
       });
       this.syncHud();
     }
   }
 
-  private recordLocalFrameAndMatch(
+  private finishTourOrAiFrame(
     frameNo: number,
     state: GameState,
     matchWinner: number,
-    options: { conceded: boolean; bigGold: boolean },
+    conceded: boolean,
   ): void {
+    const telemetrySummary = this.buildMatchTelemetrySummary();
+    if (matchWinner >= 0) {
+      this.lastMatchSummary = mergeMatchSummary(this.lastMatchSummary, {
+        ratingDelta: 0,
+        newRating: null,
+        newlyUnlocked: emptyNewlyUnlocked(),
+        telemetry: telemetrySummary,
+      });
+    }
+
+    if (this.mode === 'tour' && this.activeTour) {
+      const frameKey = `${this.localSessionId}:m${this.localMatchSeq}:f${frameNo}`;
+      if (this.account.isLoggedIn() && !this.recordedLocalFrames.has(frameKey)) {
+        this.recordedLocalFrames.add(frameKey);
+        const wonFrame = state.winner === this.seat;
+        void this.recordLocalEvent({
+          kind: 'frame',
+          recordId: frameKey,
+          variant: state.variant,
+          mode: 'tour',
+          won: wonFrame,
+          cleanFrame: !conceded && wonFrame && this.localFrameFouls === 0,
+        });
+      }
+
+      if (matchWinner >= 0 && !this.recordedLocalMatches.has(this.localMatchSeq)) {
+        this.recordedLocalMatches.add(this.localMatchSeq);
+        const run = this.activeTour.run;
+        const ev = getTourEvent(run.eventId);
+        const opp = ev.opponents[run.round];
+        const wonMatch = matchWinner === this.seat;
+        const adv = advanceTourRun(run, wonMatch);
+        this.activeTour = { run: adv.next };
+
+        if (adv.next.wonTitle) {
+          this.sound.playApplause('century');
+          this.hud.showCallout(
+            { title: `🏆 ${ev.title} 冠军！`, subtitle: `奖金 +${adv.prizeChips} 筹码 · 积分 +${adv.meritGain}`, tone: 'win' },
+            3600,
+          );
+        } else if (wonMatch) {
+          this.hud.showCallout(
+            {
+              title: `晋级${adv.next.round === 1 ? '半决赛' : '冠军决赛'}！`,
+              subtitle: `本轮奖金 +${adv.prizeChips} 筹码 · 奖金积分 +${adv.meritGain}`,
+              tone: 'win',
+            },
+            3000,
+          );
+        }
+
+        if (this.account.isLoggedIn()) {
+          void this.recordLocalEvent(
+            {
+              kind: 'tour_match',
+              recordId: `${this.localSessionId}:tour:${run.eventId}:r${run.round}:m${this.localMatchSeq}`,
+              variant: state.variant,
+              eventId: run.eventId,
+              round: run.round,
+              won: wonMatch,
+              wonTitle: adv.next.wonTitle,
+              opponentRating: opp.rating,
+              aiDifficulty: opp.difficulty,
+              tableTier: ev.tableTier,
+              prizeChips: adv.prizeChips,
+              meritGain: adv.meritGain,
+              trophyId: adv.trophyAwarded,
+            },
+            true,
+          );
+        }
+        this.stage.syncTrophyRoom(this.buildTrophyRoomState());
+        this.syncHud();
+      }
+      return;
+    }
+
+    // Standard AI mode
+    if (!this.account.isLoggedIn()) {
+      if (matchWinner >= 0) this.syncHud();
+      return;
+    }
+
     const frameKey = `${this.localSessionId}:m${this.localMatchSeq}:f${frameNo}`;
     if (!this.recordedLocalFrames.has(frameKey)) {
       this.recordedLocalFrames.add(frameKey);
@@ -1133,13 +2070,13 @@ export class SnookerApp {
         variant: state.variant,
         mode: 'ai',
         won: wonFrame,
-        cleanFrame: !options.conceded && wonFrame && this.localFrameFouls === 0,
-        bigGold: wonFrame && options.bigGold,
+        cleanFrame: !conceded && wonFrame && this.localFrameFouls === 0,
       });
     }
     if (matchWinner >= 0 && !this.recordedLocalMatches.has(this.localMatchSeq)) {
       this.recordedLocalMatches.add(this.localMatchSeq);
       const matchRecordId = `${this.localSessionId}:m${this.localMatchSeq}`;
+      const matchTpa = Math.round(computeTpa(this.matchTpaMade, this.matchTpaErrors) * 1000);
       void this.recordLocalEvent(
         {
           kind: 'match',
@@ -1148,6 +2085,8 @@ export class SnookerApp {
           mode: 'ai',
           won: matchWinner === this.seat,
           aiDifficulty: this.aiDifficulty,
+          tableTier: this.activeTableTier,
+          matchTpa,
         },
         true,
       );
@@ -1239,7 +2178,7 @@ export class SnookerApp {
   }
 
   private speedFromFrac(frac: number): number {
-    const maxSpeed = this.currentSpec().table.maxCueSpeed;
+    const maxSpeed = this.maxActiveCueSpeed();
     const f = THREE.MathUtils.clamp(frac, 0, 1);
     return 0.14 + Math.pow(f, 1.35) * (maxSpeed - 0.14);
   }
@@ -1284,7 +2223,7 @@ export class SnookerApp {
 
   private executeShot(speed: number): void {
     if (this.phase.kind !== 'aim' || !this.game || !this.session) return;
-    const maxSpeed = this.currentSpec().table.maxCueSpeed;
+    const maxSpeed = this.maxActiveCueSpeed();
     const clampedSpeed = THREE.MathUtils.clamp(speed, MIN_CUE_SPEED + 0.04, maxSpeed);
     this.feather.stop();
     this.fineAim = false;
@@ -1362,9 +2301,10 @@ export class SnookerApp {
 
   private beginStrokePlayback(preState: GameState, seat: number, cmd: ShotCmd, result: ShotResult, replay: boolean): void {
     if (preState.variant !== this.variant || preState.playerCount !== this.playerCount) {
-      this.setActiveVariant(preState.variant, preState.playerCount);
+      this.setActiveVariant(preState.variant, preState.playerCount, this.activeTableTier);
     }
-    const spec = getVariant(preState.variant).table;
+    const spec = resolveTableSpec(preState.variant, this.activeTableTier);
+    const physics = this.resolvePhysicsForShot(preState, seat);
     this.strokePreState = preState;
     this.strokeElapsed = 0;
     this.simAccum = 0;
@@ -1397,7 +2337,7 @@ export class SnookerApp {
       speed: cmd.shot.speed,
       startPull,
       alreadyDrawn,
-      maxCueSpeed: spec.maxCueSpeed,
+      maxCueSpeed: spec.maxCueSpeed * physics.maxCueSpeedScale,
     });
     this.strokeImpacted = false;
     this.strokeFollowStarted = false;
@@ -1464,13 +2404,38 @@ export class SnookerApp {
   }
 
   private updateSettings(patch: Partial<Settings>): void {
-    const { bridgeAccessory, cueStyle, handGesture, ...rest } = patch;
+    const {
+      bridgeAccessory,
+      cueStyle,
+      breakCue,
+      tipId,
+      chalkId,
+      restStyle,
+      clothStyle,
+      handGesture,
+      tableTier,
+      setupMode,
+      ...rest
+    } = patch;
     const qualityChanged = rest.quality !== undefined && rest.quality !== this.settings.quality;
     if (rest.quality !== undefined) {
       this.qualityLocked = true;
       this.settings = { ...this.settings, ...rest, qualityManual: true };
     } else if (Object.keys(rest).length > 0) {
       this.settings = { ...this.settings, ...rest };
+    }
+    if (tableTier !== undefined && isTableTierId(tableTier)) {
+      this.settings = { ...this.settings, tableTier };
+      if (this.screen === 'menu') {
+        this.setActiveVariant(this.variant, this.playerCount, tableTier);
+        this.setupShowcaseRack();
+      }
+    }
+    if (setupMode !== undefined && isSetupMode(setupMode)) {
+      this.settings = { ...this.settings, setupMode };
+      if (this.screen === 'menu') {
+        this.activeSetupMode = setupMode;
+      }
     }
     saveSettings(this.settings);
 
@@ -1482,15 +2447,14 @@ export class SnookerApp {
     this.sound.setVolume(this.settings.volume);
     this.sound.setAmbience(this.settings.ambience);
 
-    if (bridgeAccessory !== undefined) {
-      this.selectBridgeAccessory(bridgeAccessory);
-    }
-    if (cueStyle !== undefined) {
-      this.selectCueStyle(cueStyle);
-    }
-    if (handGesture !== undefined) {
-      this.selectHandGesture(handGesture);
-    }
+    if (bridgeAccessory !== undefined) this.selectBridgeAccessory(bridgeAccessory);
+    if (cueStyle !== undefined) this.selectCueStyle(cueStyle);
+    if (breakCue !== undefined) this.selectBreakCue(breakCue);
+    if (tipId !== undefined) this.selectCueTip(tipId);
+    if (chalkId !== undefined) this.selectChalkBrand(chalkId);
+    if (restStyle !== undefined) this.selectRestStyle(restStyle);
+    if (clothStyle !== undefined) this.selectClothStyle(clothStyle);
+    if (handGesture !== undefined) this.selectHandGesture(handGesture);
     this.syncHud();
   }
 
@@ -1509,8 +2473,8 @@ export class SnookerApp {
     this.strokeEventCursor = this.world.events.length;
   }
 
-  private announceCalls(calls: Call[], state: GameState): void {
-    if (calls.length === 0) return;
+  private announceCalls(calls: Call[], state: GameState): boolean {
+    if (calls.length === 0) return false;
     const pName = (s: number): string => this.players[s]?.name || `Player ${s + 1}`;
     const fmtSigned = (n: number): string => (n > 0 ? `+${n}` : String(n));
 
@@ -1522,7 +2486,7 @@ export class SnookerApp {
           { title: CHASE_TITLE_ZH[c.kind], subtitle: `${pName(c.winner)} 胜 · ${deltaStr}`, tone: 'win' },
           3000,
         );
-        return;
+        return true;
       }
       if (c.k === 'chaseFoul') {
         this.hud.showCallout(
@@ -1533,7 +2497,7 @@ export class SnookerApp {
           },
           2700,
         );
-        return;
+        return true;
       }
       if (c.k === 'frame') {
         this.sound.playApplause('century');
@@ -1541,14 +2505,14 @@ export class SnookerApp {
           { title: 'FRAME WON', subtitle: `${pName(c.winner)} 赢得本局`, tone: 'win' },
           2800,
         );
-        return;
+        return true;
       }
       if (c.k === 'respot') {
         this.hud.showCallout(
           { title: 'RE-SPOTTED BLACK', subtitle: '比分打平 · 争黑球加赛', tone: 'gold' },
           2600,
         );
-        return;
+        return true;
       }
       if (c.k === 'foul') {
         const miss = calls.some((x) => x.k === 'miss');
@@ -1570,7 +2534,7 @@ export class SnookerApp {
           .filter(Boolean)
           .join(' · ');
         this.hud.showCallout({ title, subtitle: extra, tone: 'foul' }, 2600);
-        return;
+        return true;
       }
       if (c.k === 'suit') {
         const label = c.suit === 'solids' ? '全色球 (1-7)' : '花色球 (9-15)';
@@ -1582,15 +2546,15 @@ export class SnookerApp {
           },
           2200,
         );
-        return;
+        return true;
       }
       if (c.k === 'putBack') {
         this.hud.showCallout({ title: 'PUT BACK IN', subtitle: '对手要求从原地继续击球', tone: 'gold' }, 2000);
-        return;
+        return true;
       }
       if (c.k === 'replaced') {
         this.hud.showCallout({ title: 'BALLS REPLACED', subtitle: '裁判已将球形复位重打', tone: 'gold' }, 2000);
-        return;
+        return true;
       }
       if (c.k === 'inHand') {
         const sub =
@@ -1600,24 +2564,82 @@ export class SnookerApp {
               ? '请在开球线后摆放母球'
               : '请在 D 区摆放母球';
         this.hud.showCallout({ title: 'BALL IN HAND · 自由球', subtitle: sub, tone: 'gold' }, 2000);
-        return;
+        return true;
       }
       if (c.k === 'pot') {
         if (state.variant === 'snooker') {
           if (state.breakPts >= 100 && state.breakPts - c.pts < 100) {
             this.sound.playApplause('century');
             this.hud.showCallout({ title: `CENTURY BREAK · ${state.breakPts}`, subtitle: '单杆破百！', tone: 'win' }, 2800);
+            return true;
           } else if (state.breakPts >= 50 && state.breakPts - c.pts < 50) {
             this.sound.playApplause('polite');
             this.hud.showCallout({ title: `HALF-CENTURY · ${state.breakPts}`, subtitle: '精彩 50+ 单杆！', tone: 'break' }, 2000);
+            return true;
           } else if (state.breakPts >= 25 && state.breakPts % 25 < c.pts) {
             this.sound.playApplause('polite');
             this.hud.showCallout({ title: `BREAK ${state.breakPts}`, subtitle: `进球 +${c.pts}`, tone: 'break' }, 1500);
+            return true;
           }
         } else if (state.breakPts >= 3) {
           this.sound.playApplause('polite');
           this.hud.showCallout({ title: `RUN OF ${state.breakPts}`, subtitle: `连续进球 ${state.breakPts} 颗！`, tone: 'break' }, 1500);
+          return true;
         }
+      }
+    }
+    return false;
+  }
+
+  private announceShotTagCallout(tel: ShotTelemetry, calls: readonly Call[], callShown: boolean): void {
+    if (tel.tags.length === 0) return;
+    const hasFrameOrFoul = calls.some(
+      (c) => c.k === 'foul' || c.k === 'chaseFoul' || c.k === 'frame' || c.k === 'chase' || c.k === 'respot',
+    );
+    if (hasFrameOrFoul) return;
+    if (callShown && !tel.tags.includes('maximum_147')) return;
+
+    for (const tag of TAG_CALLOUT_PRIORITY) {
+      if (!tel.tags.includes(tag)) continue;
+      const meta = SHOT_TAG_LABELS_ZH[tag];
+      const isHighlightWin =
+        tag === 'maximum_147' ||
+        tag === 'century_break' ||
+        tag === 'golden_break' ||
+        tag === 'big_gold' ||
+        tag === 'small_gold' ||
+        tag === 'respot_black_win' ||
+        tag === 'comeback_snookers';
+      if (tag === 'maximum_147' || tag === 'century_break') {
+        this.sound.playApplause('century');
+      } else if (tag === 'bank_shot' || tag === 'plant_combo' || tag === 'long_pot' || tag === 'thin_cut') {
+        this.sound.playApplause('polite');
+      }
+      this.hud.showCallout(
+        {
+          title: meta.title,
+          subtitle: meta.subtitle,
+          tone: isHighlightWin ? 'win' : 'break',
+        },
+        isHighlightWin ? 2800 : 1900,
+      );
+      return;
+    }
+  }
+
+  private accumulatePlayerShotTelemetry(tel: ShotTelemetry): void {
+    this.lastShotTags = tel.tags.slice();
+    this.matchShots += 1;
+    this.matchPots += tel.legalPots;
+    this.matchTpaMade += tel.tpaMade;
+    this.matchTpaErrors += tel.tpaErrors;
+    if (tel.longPotAttempt) this.matchLongAttempts += 1;
+    if (tel.longPotMade) this.matchLongMade += 1;
+    if (tel.safetyAttempt) this.matchSafetyAttempts += 1;
+    if (tel.safetySuccess) this.matchSafetySuccesses += 1;
+    for (const tag of TAG_CALLOUT_PRIORITY) {
+      if (tel.tags.includes(tag) && !this.matchHighlights.includes(tag)) {
+        this.matchHighlights.push(tag);
       }
     }
   }
@@ -1630,17 +2652,40 @@ export class SnookerApp {
     const g = this.game;
     const spec = this.currentSpec();
     const names = Array.from({ length: g.playerCount }, (_, i) => this.players[i]?.name || `Player ${i + 1}`);
-    const frames = Array.from({ length: g.playerCount }, (_, i) => g.frames[i] ?? 0);
+    const frames =
+      this.mode === 'ghost' && this.activeGhost
+        ? [this.activeGhost.ghost.playerRacks, this.activeGhost.ghost.ghostRacks]
+        : Array.from({ length: g.playerCount }, (_, i) => g.frames[i] ?? 0);
     const points = Array.from({ length: g.playerCount }, (_, i) => g.scores[i] ?? 0);
     const remaining = pointsRemaining(g);
 
+    let title = spec.shortNameEn;
     let subtitle: string;
     let footerText: string;
-    if (spec.family === 'snooker') {
-      subtitle = `FRAME ${g.frameNo} · BEST OF ${this.bestOf}`;
+
+    if (this.mode === 'exam' && this.activeExam) {
+      title = 'PAT / BU EXAM';
+      subtitle = `STEP ${this.activeExam.stepIndex + 1}/${this.activeExam.totalSteps} · SCORE ${this.activeExam.score}`;
+      footerText = getExamDef(this.activeExam.examId).shortLabel;
+    } else if (this.mode === 'ghost' && this.activeGhost) {
+      title = 'PLAYING THE GHOST';
+      subtitle = `RACE TO ${this.activeGhost.ghost.raceTo} · RACK ${this.activeGhost.ghost.rackNo}`;
+      footerText = `STREAK  ${this.activeGhost.ghost.currentStreak}      BEST  ${this.activeGhost.ghost.bestStreak}`;
+    } else if (this.mode === 'daily' && this.activeDaily) {
+      title = 'DAILY CHALLENGE';
+      subtitle = `${this.activeDaily.spec.dateKey} · PAR ${this.activeDaily.spec.parShots}`;
+      footerText = `SHOTS  ${this.activeDaily.shotsTaken}      PAR  ${this.activeDaily.spec.parShots}`;
+    } else if (spec.family === 'snooker') {
+      subtitle =
+        this.mode === 'tour' && this.activeTour
+          ? `${getTourEvent(this.activeTour.run.eventId).shortLabel} · R${this.activeTour.run.round + 1} · BO${this.bestOf}`
+          : `FRAME ${g.frameNo} · BEST OF ${this.bestOf}`;
       footerText = `BREAK  ${g.breakPts}      REMAINING  ${remaining}`;
     } else if (spec.family === 'eightBall') {
-      subtitle = `FRAME ${g.frameNo} · BEST OF ${this.bestOf}`;
+      subtitle =
+        this.mode === 'tour' && this.activeTour
+          ? `${getTourEvent(this.activeTour.run.eventId).shortLabel} · R${this.activeTour.run.round + 1} · BO${this.bestOf}`
+          : `FRAME ${g.frameNo} · BEST OF ${this.bestOf}`;
       const suit = g.suits[g.turn] ?? 'open';
       const group = suit === 'open' ? 'OPEN TABLE' : suit === 'solids' ? 'SOLIDS 1-7' : 'STRIPES 9-15';
       footerText = `${group}      BALLS LEFT  ${remaining}`;
@@ -1659,9 +2704,9 @@ export class SnookerApp {
       frameNo: g.frameNo,
       bestOf: this.bestOf,
       remaining,
-      title: spec.shortNameEn,
+      title,
       subtitle,
-      signedScores: spec.carryScores,
+      signedScores: spec.carryScores && this.mode !== 'ghost',
       footerText,
     });
   }
@@ -1673,6 +2718,15 @@ export class SnookerApp {
       mode: this.mode,
       variant: this.variant,
       playerCount: this.playerCount,
+      tableTier: this.activeTableTier,
+      setupMode: this.activeSetupMode,
+      tableTdf: computeTableTdf(this.currentTableSpec()),
+      maxCueSpeed: this.maxActiveCueSpeed(),
+      handicapPlan: this.activeHandicapPlan,
+      activeExam: this.activeExam,
+      activeGhost: this.activeGhost,
+      activeDaily: this.activeDaily,
+      activeTour: this.activeTour,
       roomCode: this.roomCode,
       seat: this.seat,
       bestOf: this.bestOf,
@@ -2034,7 +3088,7 @@ export class SnookerApp {
 
   private raycastCueZone(clientX: number, clientY: number): { x: number; z: number; valid: boolean } | null {
     if (!this.game) return null;
-    const t = this.currentSpec().table;
+    const t = this.currentTableSpec();
     const zone = this.currentInHandZone();
     const rect = this.canvas.getBoundingClientRect();
     const ndc = new THREE.Vector2(
@@ -2071,7 +3125,7 @@ export class SnookerApp {
     const layout = this.buildLayoutWithCue();
     if (!layout) return -1;
     const spec = this.currentSpec();
-    const ballR = spec.table.ballR;
+    const ballR = this.currentTableSpec().ballR;
     const hitRadiusSq = (ballR * (isTouch ? 2.15 : 1.45)) ** 2;
     const rect = this.canvas.getBoundingClientRect();
     const ndc = new THREE.Vector2(
@@ -2216,7 +3270,7 @@ export class SnookerApp {
       }
 
       if (this.spaceCharging) {
-        const maxSpeed = this.currentSpec().table.maxCueSpeed;
+        const maxSpeed = this.maxActiveCueSpeed();
         const rate = maxSpeed * 0.55;
         this.aim.power += this.spaceDir * rate * dt;
         if (this.aim.power >= maxSpeed) {
@@ -2233,6 +3287,39 @@ export class SnookerApp {
     }
   }
 
+  private recordShotProgress(preState: GameState, postState: GameState, tel: ShotTelemetry): void {
+    if (tel.hadFoul) this.localFrameFouls += 1;
+    const nextStreak = tel.legalPots > 0 && !tel.hadFoul ? this.localPotStreak + tel.legalPots : 0;
+    this.localPotStreak = postState.turn === this.seat ? nextStreak : 0;
+    this.accumulatePlayerShotTelemetry(tel);
+
+    if (!this.account.isLoggedIn() || this.mode === 'online') return;
+    this.localShotSeq += 1;
+    const recordId = `${this.localSessionId}:m${this.localMatchSeq}:f${preState.frameNo}:s${this.localShotSeq}`;
+    void this.recordLocalEvent({
+      kind: 'shot',
+      recordId,
+      variant: preState.variant,
+      mode: this.mode,
+      pots: tel.legalPots,
+      snookerBreak: tel.snookerBreak,
+      potStreak: nextStreak,
+      tags: tel.tags,
+      longPotAttempt: tel.longPotAttempt,
+      longPotMade: tel.longPotMade,
+      safetyAttempt: tel.safetyAttempt,
+      safetySuccess: tel.safetySuccess,
+      tpaMade: tel.tpaMade,
+      tpaErrors: tel.tpaErrors,
+      ...(tel.bigGold ? { bigGold: true } : {}),
+      ...(tel.smallGold ? { smallGold: true } : {}),
+      ...(tel.goldenBreak ? { goldenBreak: true } : {}),
+      ...(tel.respotBlackWin ? { respotBlackWin: true } : {}),
+      ...(tel.totalClearance ? { totalClearance: true } : {}),
+      ...(tel.tags.includes('comeback_snookers') ? { comebackSnookers: true } : {}),
+    });
+  }
+
   private stepSimulation(dt: number): void {
     if (this.phase.kind !== 'stroke') return;
     const { seat, cmd, result, replay } = this.phase;
@@ -2245,7 +3332,7 @@ export class SnookerApp {
     }
 
     const preState = this.strokePreState;
-    const spec = getVariant(preState.variant).table;
+    const spec = resolveTableSpec(preState.variant, this.activeTableTier);
     const cx = preState.inHand && cmd.cue ? cmd.cue[0] : preState.xz[0];
     const cz = preState.inHand && cmd.cue ? cmd.cue[1] : preState.xz[1];
     const el = Math.atan2(cmd.shot.es, cmd.shot.ec);
@@ -2256,7 +3343,8 @@ export class SnookerApp {
 
     if (frame.impactTriggered) {
       this.strokeImpacted = true;
-      const started = startShot(this.world, preState, cmd);
+      const physics = this.resolvePhysicsForShot(preState, seat);
+      const started = startShot(this.world, preState, cmd, physics);
       if (!started) {
         this.stage.setHandGesture(this.settings.handGesture);
         this.stage.bridgeHand.setAccessory(this.settings.bridgeAccessory);
@@ -2327,48 +3415,305 @@ export class SnookerApp {
         return;
       }
 
+      const tel = result.telemetry;
+      if (seat === this.seat) {
+        this.recordShotProgress(preState, result.state, tel);
+      }
+
+      if (this.mode === 'exam' && this.activeExam && !this.activeExam.finished) {
+        this.handleExamShotDone(preState, result, tel);
+        return;
+      }
+
+      if (this.mode === 'ghost' && this.activeGhost) {
+        this.handleGhostShotDone(preState, result, tel);
+        return;
+      }
+
+      if (this.mode === 'daily' && this.activeDaily && !this.activeDaily.finished) {
+        this.handleDailyShotDone(result, tel);
+        return;
+      }
+
       this.applyAuthoritativeState(result.state, false);
-      this.announceCalls(result.calls, result.state);
+      const callShown = this.announceCalls(result.calls, result.state);
+      if (seat === this.seat) {
+        this.announceShotTagCallout(tel, result.calls, callShown);
+      }
 
       const frameEnded = result.state.phase === 'over';
       const matchWinner = frameEnded ? this.computeMatchWinner(result.state, this.currentSpec()) : -1;
 
       if (this.mode === 'online') {
+        if (matchWinner >= 0) {
+          this.lastMatchSummary = mergeMatchSummary(this.lastMatchSummary, {
+            ratingDelta: 0,
+            newRating: null,
+            newlyUnlocked: emptyNewlyUnlocked(),
+            telemetry: this.buildMatchTelemetrySummary(),
+          });
+          this.syncHud();
+        }
         if (this.account.isLoggedIn() && (seat === this.seat || frameEnded)) {
           void this.syncOnlineProfileAfterEvent(frameEnded, matchWinner >= 0);
         }
-      } else if (this.mode === 'practice' || this.mode === 'ai') {
-        const telemetry =
-          seat === this.seat
-            ? summarizeShotTelemetry(preState.variant, this.seat, preState.breakPts, result.state, result.calls)
-            : null;
-        if (telemetry) {
-          if (telemetry.hadFoul) this.localFrameFouls += 1;
-          const nextStreak = telemetry.pots > 0 && !telemetry.hadFoul ? this.localPotStreak + telemetry.pots : 0;
-          this.localPotStreak = result.state.turn === this.seat ? nextStreak : 0;
-          if (this.account.isLoggedIn()) {
-            void this.recordLocalEvent({
-              kind: 'shot',
-              recordId: `${this.localSessionId}:m${this.localMatchSeq}:f${preState.frameNo}:s${result.state.shotNo}`,
-              variant: preState.variant,
-              mode: this.mode,
-              pots: telemetry.pots,
-              snookerBreak: telemetry.snookerBreak,
-              potStreak: nextStreak,
-              ...(this.mode === 'practice' && telemetry.bigGold ? { bigGold: true } : {}),
-            });
-          }
-        }
-        if (this.mode === 'ai' && frameEnded && this.account.isLoggedIn()) {
-          this.recordLocalFrameAndMatch(preState.frameNo, result.state, matchWinner, {
-            conceded: false,
-            bigGold: telemetry?.bigGold ?? false,
-          });
-        }
+      } else if ((this.mode === 'ai' || this.mode === 'tour') && frameEnded) {
+        this.finishTourOrAiFrame(preState.frameNo, result.state, matchWinner, false);
       }
 
       this.session?.onShotPlaybackDone?.();
     }
+  }
+
+  private handleExamShotDone(preState: GameState, result: ShotResult, tel: ShotTelemetry): void {
+    const exam = this.activeExam!;
+    const scored = scoreExamShot(exam.examId, exam.step, preState, result.state, tel);
+    const isSingleCumulative = exam.step.kind === 'visit_break' || exam.step.kind === 'colours_clear';
+    const nextScore = isSingleCumulative ? scored.points : exam.score + scored.points;
+
+    if (!scored.stepDone) {
+      this.activeExam = { ...exam, score: nextScore, lastFeedback: scored.summary };
+      this.applyAuthoritativeState(result.state, false);
+      const callShown = this.announceCalls(result.calls, result.state);
+      this.announceShotTagCallout(tel, result.calls, callShown);
+      this.hud.showToast(scored.summary, 1800);
+      return;
+    }
+
+    if (exam.stepIndex + 1 < exam.totalSteps) {
+      const nextIndex = exam.stepIndex + 1;
+      const nextStep = createExamStep(exam.examId, nextIndex, this.activeExamSeed);
+      this.activeExam = {
+        ...exam,
+        stepIndex: nextIndex,
+        score: nextScore,
+        step: nextStep,
+        lastFeedback: scored.summary,
+      };
+      this.session?.replaceState?.(nextStep.state);
+      this.hud.showCallout(
+        {
+          title: `第 ${exam.stepIndex + 1} 关 · +${scored.points} 分`,
+          subtitle: scored.summary,
+          tone: scored.points >= 15 ? 'win' : scored.points > 0 ? 'gold' : 'foul',
+        },
+        2200,
+      );
+      return;
+    }
+
+    const grade = gradeExamScore(exam.examId, nextScore);
+    const passed = grade !== 'none';
+    this.activeExam = {
+      ...exam,
+      score: nextScore,
+      lastFeedback: scored.summary,
+      finished: true,
+      grade,
+    };
+    this.stage.effects.setTargetZone(false, 0, 0, 0);
+    this.game = result.state;
+    this.world.setLayout(result.state.xz, result.state.on);
+    this.stage.balls.sync(this.world, 1 / 60);
+    this.stage.cue.hide();
+    this.stage.bridgeHand.hide();
+    this.stage.effects.setPlacement(false, 0, 0, true);
+    this.stage.effects.clearHighlights();
+    this.phase = { kind: 'frameOver', winner: passed ? 0 : 1, matchWinner: passed ? 0 : 1 };
+    this.cameraRig.mode = 'menu';
+    this.lastMatchSummary = {
+      ratingDelta: 0,
+      newRating: null,
+      newlyUnlocked: emptyNewlyUnlocked(),
+      telemetry: this.buildMatchTelemetrySummary(),
+    };
+    this.updateWallScoreboard();
+
+    if (this.account.isLoggedIn()) {
+      void this.recordLocalEvent(
+        {
+          kind: 'exam',
+          recordId: `${this.localSessionId}:exam:${exam.examId}:${this.localMatchSeq}`,
+          variant: getExamDef(exam.examId).variant,
+          examId: exam.examId,
+          score: nextScore,
+          grade,
+        },
+        true,
+      );
+    }
+
+    if (passed) {
+      this.sound.playApplause(grade === 'master' || grade === 'gold' ? 'century' : 'polite');
+    }
+    this.hud.showCallout(
+      {
+        title: passed ? `考级通过 · ${EXAM_GRADE_ZH[grade]}` : '考级未达标',
+        subtitle: `总分 ${nextScore}/100 · ${scored.summary}`,
+        tone: passed ? 'win' : 'foul',
+      },
+      2800,
+    );
+    this.syncHud();
+  }
+
+  private handleGhostShotDone(preState: GameState, result: ShotResult, tel: ShotTelemetry): void {
+    const gRes = applyGhostShotResult(this.activeGhost!.ghost, preState, result.state, tel);
+    this.activeGhost = { ghost: gRes.ghost, lastFeedback: gRes.message };
+
+    if (gRes.rackOutcome === 'continue') {
+      if (gRes.nextGame.inHand || result.state.turn !== 0) {
+        this.session?.replaceState?.(gRes.nextGame);
+        this.hud.showCallout({ title: '全场自由球！', subtitle: gRes.message, tone: 'gold' }, 2200);
+      } else {
+        this.applyAuthoritativeState(result.state, false);
+        const callShown = this.announceCalls(result.calls, result.state);
+        this.announceShotTagCallout(tel, result.calls, callShown);
+      }
+      return;
+    }
+
+    const playerWonRack = gRes.rackOutcome === 'player_won';
+    this.pendingGhostNextGame = gRes.ghost.over ? null : gRes.nextGame;
+    const endState = cloneStateShallow(result.state);
+    endState.phase = 'over';
+    endState.winner = playerWonRack ? 0 : 1;
+    endState.frames = [gRes.ghost.playerRacks, gRes.ghost.ghostRacks];
+    this.game = endState;
+    this.world.setLayout(result.state.xz, result.state.on);
+    this.stage.balls.sync(this.world, 1 / 60);
+    this.stage.cue.hide();
+    this.stage.bridgeHand.hide();
+    this.stage.effects.setPlacement(false, 0, 0, true);
+    this.stage.effects.clearHighlights();
+    const matchWinner = gRes.ghost.over ? (gRes.ghost.playerWon ? 0 : 1) : -1;
+    this.phase = { kind: 'frameOver', winner: playerWonRack ? 0 : 1, matchWinner };
+    this.cameraRig.mode = 'menu';
+    this.updateWallScoreboard();
+
+    if (playerWonRack) {
+      this.sound.playApplause(gRes.ghost.over ? 'century' : 'polite');
+    }
+    this.hud.showCallout(
+      {
+        title: playerWonRack ? '清台击败幽灵!' : '幽灵拿下本盘',
+        subtitle: gRes.message,
+        tone: playerWonRack ? 'win' : 'foul',
+      },
+      2600,
+    );
+
+    if (gRes.ghost.over) {
+      this.lastMatchSummary = {
+        ratingDelta: 0,
+        newRating: null,
+        newlyUnlocked: emptyNewlyUnlocked(),
+        telemetry: this.buildMatchTelemetrySummary(),
+      };
+      if (this.account.isLoggedIn()) {
+        void this.recordLocalEvent(
+          {
+            kind: 'ghost',
+            recordId: `${this.localSessionId}:ghost:${gRes.ghost.ghostId}:${this.localMatchSeq}`,
+            variant: getGhostDef(gRes.ghost.ghostId).variant,
+            ghostId: gRes.ghost.ghostId,
+            won: gRes.ghost.playerWon,
+            playerRacks: gRes.ghost.playerRacks,
+            ghostRacks: gRes.ghost.ghostRacks,
+            bestStreak: gRes.ghost.bestStreak,
+            tableTier: gRes.ghost.tableTier,
+          },
+          true,
+        );
+      }
+    }
+    this.syncHud();
+  }
+
+  private handleDailyShotDone(result: ShotResult, tel: ShotTelemetry): void {
+    const daily = this.activeDaily!;
+    const shotsTaken = daily.shotsTaken + 1;
+    const hadFoul = daily.hadFoul || tel.hadFoul;
+    const cleared = !hadFoul && result.state.phase === 'over' && result.state.winner === 0;
+    const failed =
+      hadFoul ||
+      (result.state.phase === 'over' && result.state.winner !== 0) ||
+      (!cleared && shotsTaken >= daily.spec.parShots + 3);
+
+    if (cleared || failed) {
+      const grade = gradeDailyChallenge(shotsTaken, daily.spec.parShots, cleared, hadFoul);
+      this.activeDaily = {
+        ...daily,
+        shotsTaken,
+        hadFoul,
+        finished: true,
+        cleared,
+        grade,
+      };
+      this.game = result.state;
+      this.world.setLayout(result.state.xz, result.state.on);
+      this.stage.balls.sync(this.world, 1 / 60);
+      this.stage.cue.hide();
+      this.stage.bridgeHand.hide();
+      this.stage.effects.setPlacement(false, 0, 0, true);
+      this.stage.effects.clearHighlights();
+      this.phase = { kind: 'frameOver', winner: cleared ? 0 : 1, matchWinner: cleared ? 0 : 1 };
+      this.cameraRig.mode = 'menu';
+      this.lastMatchSummary = {
+        ratingDelta: 0,
+        newRating: null,
+        newlyUnlocked: emptyNewlyUnlocked(),
+        telemetry: this.buildMatchTelemetrySummary(),
+      };
+      this.updateWallScoreboard();
+
+      if (this.account.isLoggedIn()) {
+        void this.recordLocalEvent(
+          {
+            kind: 'daily',
+            recordId: `${this.localSessionId}:daily:${daily.spec.dateKey}:${this.localMatchSeq}`,
+            variant: daily.spec.variant,
+            dateKey: daily.spec.dateKey,
+            shotsTaken,
+            grade,
+            cleared,
+            rewardChips: daily.spec.rewardChips,
+          },
+          true,
+        );
+      }
+
+      if (cleared) {
+        this.sound.playApplause(grade === 'master' ? 'century' : 'polite');
+      }
+      this.hud.showCallout(
+        {
+          title: cleared ? `每日残局通关 · ${EXAM_GRADE_ZH[grade]}` : '每日残局挑战失败',
+          subtitle: cleared
+            ? `用杆 ${shotsTaken} / Par ${daily.spec.parShots}`
+            : hadFoul
+              ? '出现犯规，挑战结束'
+              : `已达最大杆数 (${shotsTaken}/${daily.spec.parShots + 3})`,
+          tone: cleared ? 'win' : 'foul',
+        },
+        2800,
+      );
+      this.syncHud();
+      return;
+    }
+
+    this.activeDaily = { ...daily, shotsTaken, hadFoul };
+    if (result.state.turn !== 0 && result.state.phase !== 'over') {
+      const cont = cloneStateShallow(result.state);
+      cont.turn = 0;
+      cont.canPutBack = false;
+      cont.missed = false;
+      this.session?.replaceState?.(cont);
+    } else {
+      this.applyAuthoritativeState(result.state, false);
+    }
+    const callShown = this.announceCalls(result.calls, result.state);
+    this.announceShotTagCallout(tel, result.calls, callShown);
   }
 
   private stepVisuals(dt: number): void {
@@ -2405,7 +3750,7 @@ export class SnookerApp {
         ob: this.aim.ob,
         xz: layout?.xz,
         on: layout?.on,
-        spec: this.currentSpec().table,
+        spec: this.currentTableSpec(),
         restPreference: this.restPreference,
       });
       const tension = this.phase.drawing ? THREE.MathUtils.clamp((this.phase.pull - 0.02) / 0.34, 0, 1) : 0;
@@ -2534,5 +3879,6 @@ function mergeMatchSummary(prev: MatchEndSummary | null, next: MatchEndSummary):
     ratingDelta: prev.ratingDelta + next.ratingDelta,
     newRating: next.newRating ?? prev.newRating,
     newlyUnlocked: mergeNewlyUnlocked(prev.newlyUnlocked, next.newlyUnlocked),
+    telemetry: next.telemetry ?? prev.telemetry,
   };
 }
