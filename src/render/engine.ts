@@ -32,7 +32,7 @@ export const QUALITY: Record<QualityName, Quality> = {
   },
   medium: {
     pixelRatio: 1.0, samples: 0, bloom: false, shadow: 1024, shadowLamps: 1,
-    activeLamps: 3, wallLights: false, materialTier: 'standard', envMapSize: 128, backdropBlur: true, textureScale: 0.5,
+    activeLamps: 3, wallLights: false, materialTier: 'standard', envMapSize: 256, backdropBlur: true, textureScale: 0.5,
   },
   high: {
     pixelRatio: 1.5, samples: 4, bloom: true, shadow: 2048, shadowLamps: 2,

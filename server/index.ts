@@ -10,7 +10,13 @@ import { gzipSync } from 'node:zlib';
 import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
 
-import { parseLeaderboardScope, parseLoginPayload, parseProgressEvent } from '../shared/progression.ts';
+import {
+  normalizeUsername,
+  parseLeaderboardScope,
+  parseLeaderboardVariant,
+  parseLoginPayload,
+  parseProgressEvent,
+} from '../shared/progression.ts';
 import { WS_CLOSE_REPLACED } from '../shared/protocol.ts';
 import { Lobby } from './lobby.ts';
 import type { Conn, LobbyHooks } from './lobby.ts';
@@ -145,6 +151,15 @@ function readJsonBody(req: IncomingMessage): Promise<JsonBodyResult> {
 
 function createProgressionHooks(store: ProfileStore): LobbyHooks {
   return {
+    resolvePlayerRating(name, variant) {
+      return store.getVariantOnlineRating(name, variant);
+    },
+    resolvePlayerCueBag(name, requested) {
+      return store.resolveAuthorizedCueBag(name, requested);
+    },
+    resolvePlayerMaintenance(name) {
+      return store.getPlayerMaintenance(name);
+    },
     onOnlineShot(event) {
       if (!store.isTrackableOnlinePlayer(event.playerName)) return;
       store.recordProgressForExistingOrEnsure(
@@ -157,6 +172,19 @@ function createProgressionHooks(store: ProfileStore): LobbyHooks {
           pots: event.pots,
           snookerBreak: event.snookerBreak,
           potStreak: event.potStreak,
+          tags: event.tags,
+          longPotAttempt: event.longPotAttempt,
+          longPotMade: event.longPotMade,
+          safetyAttempt: event.safetyAttempt,
+          safetySuccess: event.safetySuccess,
+          tpaMade: event.tpaMade,
+          tpaErrors: event.tpaErrors,
+          bigGold: event.bigGold,
+          smallGold: event.smallGold,
+          goldenBreak: event.goldenBreak,
+          respotBlackWin: event.respotBlackWin,
+          totalClearance: event.totalClearance,
+          comebackSnookers: event.comebackSnookers,
         },
         true,
       );
@@ -173,14 +201,14 @@ function createProgressionHooks(store: ProfileStore): LobbyHooks {
             mode: 'online',
             won: seat.won,
             cleanFrame: seat.cleanFrame,
-            bigGold: seat.bigGold,
+            chaseDelta: seat.chaseDelta,
           },
           true,
         );
       }
     },
     onOnlineMatch(event) {
-      store.recordOnlineMatch(event.seats, event.variant, event.recordId);
+      store.recordOnlineMatch(event.seats, event.variant, event.recordId, event.tableTier);
     },
   };
 }
@@ -224,6 +252,7 @@ async function serveApi(
       return;
     }
     const scope = parseLeaderboardScope(url.searchParams.get('scope'));
+    const variant = parseLeaderboardVariant(url.searchParams.get('variant'));
     const viewer = url.searchParams.get('viewer') ?? undefined;
     const rawLimit = url.searchParams.get('limit');
     let limit = 50;
@@ -233,7 +262,7 @@ async function serveApi(
         limit = Math.min(MAX_LEADERBOARD_LIMIT, Math.floor(parsed));
       }
     }
-    sendJson(res, 200, store.getLeaderboard(scope, viewer, limit));
+    sendJson(res, 200, store.getLeaderboard(scope, viewer, limit, variant));
     return;
   }
 
@@ -243,7 +272,7 @@ async function serveApi(
       return;
     }
     const username = decodeSegment(parts[2]);
-    if (username === null) {
+    if (username === null || !normalizeUsername(username)) {
       sendJson(res, 400, { error: 'invalid_username' });
       return;
     }
@@ -262,7 +291,7 @@ async function serveApi(
       return;
     }
     const username = decodeSegment(parts[2]);
-    if (username === null) {
+    if (username === null || !normalizeUsername(username)) {
       sendJson(res, 400, { error: 'invalid_username' });
       return;
     }
@@ -288,8 +317,12 @@ async function serveApi(
       return;
     }
     const username = decodeSegment(parts[2]);
-    if (username === null) {
+    if (username === null || !normalizeUsername(username)) {
       sendJson(res, 400, { error: 'invalid_username' });
+      return;
+    }
+    if (!store.getUser(username)) {
+      sendJson(res, 404, { error: 'not_found' });
       return;
     }
     const body = await readJsonBody(req);
@@ -304,7 +337,10 @@ async function serveApi(
     }
     const recorded = store.recordProgress(username, event);
     if (!recorded.ok) {
-      sendJson(res, recorded.status, { error: recorded.error });
+      sendJson(res, recorded.status, {
+        error: recorded.error,
+        ...(recorded.message ? { message: recorded.message } : {}),
+      });
       return;
     }
     sendJson(res, 200, recorded.result);

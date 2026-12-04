@@ -1,4 +1,6 @@
+import type { CueBagSpec, CueMaintenanceState, SetupMode, TableTierId } from './equipment.ts';
 import type { ShotCmd, ShotResult } from './match.ts';
+import type { HandicapPlan } from './progression.ts';
 import type { Call, GameState } from './rules.ts';
 import type { GameVariant } from './variants.ts';
 
@@ -31,8 +33,19 @@ export interface SpectatorInfo {
 export type RoomError = 'noRoom' | 'full' | 'bad' | 'version';
 
 export type ClientMsg =
-  | { t: 'create'; v: number; name: string; bestOf: number; variant?: GameVariant; playerCount?: number }
-  | { t: 'join'; v: number; name: string; code: string }
+  | {
+      t: 'create';
+      v: number;
+      name: string;
+      bestOf: number;
+      variant?: GameVariant;
+      playerCount?: number;
+      tableTier?: TableTierId;
+      setupMode?: SetupMode;
+      handicap?: boolean;
+      cueBag?: CueBagSpec;
+    }
+  | { t: 'join'; v: number; name: string; code: string; cueBag?: CueBagSpec }
   | { t: 'spectate'; v: number; name: string; code: string }
   | { t: 'rejoin'; v: number; code: string; token: string }
   | { t: 'shoot'; cmd: ShotCmd }
@@ -50,6 +63,12 @@ export type RoomMsg = {
   bestOf: number;
   variant: GameVariant;
   playerCount: number;
+  tableTier: TableTierId;
+  setupMode: SetupMode;
+  handicap: boolean;
+  handicapPlan: HandicapPlan | null;
+  seatBags: CueBagSpec[];
+  seatMaintenance?: CueMaintenanceState[];
   players: PlayerInfo[];
   spectators: SpectatorInfo[];
   state: GameState | null;
@@ -63,7 +82,14 @@ export type ServerMsg =
   | { t: 'players'; players: PlayerInfo[] }
   | { t: 'spectators'; spectators: SpectatorInfo[] }
   | { t: 'frame'; state: GameState }
-  | { t: 'shot'; seat: number; cmd: ShotCmd; result: ShotResult }
+  | {
+      t: 'shot';
+      seat: number;
+      cmd: ShotCmd;
+      result: ShotResult;
+      shotMaintenance?: CueMaintenanceState;
+      seatMaintenance?: CueMaintenanceState[];
+    }
   | { t: 'update'; state: GameState; calls: Call[] }
   | { t: 'reject'; state: GameState | null }
   | { t: 'pose'; seat: number; p: Pose }

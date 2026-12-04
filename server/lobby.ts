@@ -1,10 +1,24 @@
 import { randomBytes, randomInt } from 'node:crypto';
 
+import {
+  DEFAULT_CUE_BAG,
+  FULL_CUE_MAINTENANCE,
+  isBreakCueId,
+  isChalkBrandId,
+  isCueTipId,
+  isSetupMode,
+  isTableTierId,
+  normalizeMaintenanceState,
+} from '../shared/equipment.ts';
+import type { CueBagSpec, CueMaintenanceState, SetupMode, TableTierId } from '../shared/equipment.ts';
 import { Match, isShotCmd } from '../shared/match.ts';
-import { summarizeShotTelemetry } from '../shared/progression.ts';
+import { INITIAL_RATING, computeHandicap, isCueStyleId } from '../shared/progression.ts';
+import type { HandicapPlan } from '../shared/progression.ts';
 import { BEST_OF, MAX_SPECTATORS, NAME_MAX, PROTOCOL } from '../shared/protocol.ts';
 import type { PlayerInfo, Pose, RoomError, ServerMsg, SpectatorInfo } from '../shared/protocol.ts';
 import type { GameState } from '../shared/rules.ts';
+import { computeTpa } from '../shared/telemetry.ts';
+import type { ShotTag } from '../shared/telemetry.ts';
 import { VARIANTS, isGameVariant } from '../shared/variants.ts';
 import type { GameVariant } from '../shared/variants.ts';
 
@@ -20,6 +34,20 @@ export interface OnlineShotEvent {
   readonly pots: number;
   readonly snookerBreak: number;
   readonly potStreak: number;
+  readonly tags: ShotTag[];
+  readonly longPotAttempt: boolean;
+  readonly longPotMade: boolean;
+  readonly safetyAttempt: boolean;
+  readonly safetySuccess: boolean;
+  readonly tpaMade: number;
+  readonly tpaErrors: number;
+  readonly bigGold: boolean;
+  readonly smallGold: boolean;
+  readonly goldenBreak: boolean;
+  readonly respotBlackWin: boolean;
+  readonly totalClearance: boolean;
+  readonly comebackSnookers: boolean;
+  readonly tableTier: TableTierId;
 }
 
 export interface OnlineFrameSeatResult {
@@ -27,26 +55,40 @@ export interface OnlineFrameSeatResult {
   readonly won: boolean;
   readonly cleanFrame: boolean;
   readonly bigGold: boolean;
+  readonly smallGold: boolean;
+  readonly goldenBreak: boolean;
+  readonly respotBlackWin: boolean;
+  readonly comebackSnookers: boolean;
+  readonly chaseDelta: number;
+  readonly tableTier: TableTierId;
 }
 
 export interface OnlineFrameEvent {
   readonly recordId: string;
   readonly variant: GameVariant;
+  readonly tableTier: TableTierId;
   readonly seats: readonly OnlineFrameSeatResult[];
 }
 
 export interface OnlineMatchSeatResult {
   readonly name: string;
   readonly won: boolean;
+  readonly matchTpa: number;
+  readonly tableTier: TableTierId;
+  readonly chaseDelta: number;
 }
 
 export interface OnlineMatchEvent {
   readonly recordId: string;
   readonly variant: GameVariant;
+  readonly tableTier: TableTierId;
   readonly seats: readonly OnlineMatchSeatResult[];
 }
 
 export interface LobbyHooks {
+  resolvePlayerRating?(name: string, variant: GameVariant): number;
+  resolvePlayerCueBag?(name: string, requested: CueBagSpec): CueBagSpec;
+  resolvePlayerMaintenance?(name: string): CueMaintenanceState;
   onOnlineShot?(event: OnlineShotEvent): void;
   onOnlineFrame?(event: OnlineFrameEvent): void;
   onOnlineMatch?(event: OnlineMatchEvent): void;
@@ -73,6 +115,12 @@ interface Room {
   bestOf: number;
   variant: GameVariant;
   playerCount: number;
+  tableTier: TableTierId;
+  setupMode: SetupMode;
+  handicap: boolean;
+  handicapPlan: HandicapPlan | null;
+  seatBags: CueBagSpec[];
+  seatMaintenance: CueMaintenanceState[];
   seats: (Seat | null)[];
   spectators: Map<Conn, Spectator>;
   match: Match | null;
@@ -81,8 +129,19 @@ interface Room {
   matchSeq: number;
   potStreak: number[];
   frameFouls: number[];
+  matchTpaMade: number[];
+  matchTpaErrors: number[];
   recordedFrames: Set<string>;
   recordedMatches: Set<number>;
+}
+
+interface FrameFinishFlags {
+  conceded: boolean;
+  bigGold: boolean;
+  smallGold: boolean;
+  goldenBreak: boolean;
+  respotBlackWin: boolean;
+  comebackSnookers: boolean;
 }
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -120,6 +179,19 @@ function cleanName(name: unknown, seat: number): string {
 
 function cleanSpectatorName(name: unknown, index: number): string {
   return cleanLabel(name, `Spectator ${index + 1}`);
+}
+
+function cleanCueBag(raw: unknown): CueBagSpec {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { ...DEFAULT_CUE_BAG };
+  }
+  const src = raw as Record<string, unknown>;
+  return {
+    cueStyle: isCueStyleId(src.cueStyle) ? src.cueStyle : DEFAULT_CUE_BAG.cueStyle,
+    breakCue: isBreakCueId(src.breakCue) ? src.breakCue : DEFAULT_CUE_BAG.breakCue,
+    tipId: isCueTipId(src.tipId) ? src.tipId : DEFAULT_CUE_BAG.tipId,
+    chalkId: isChalkBrandId(src.chalkId) ? src.chalkId : DEFAULT_CUE_BAG.chalkId,
+  };
 }
 
 export class Lobby {
@@ -215,33 +287,72 @@ export class Lobby {
         const cmd = msg.cmd;
         const valid = isShotCmd(cmd, match.spec.numBalls);
         const prev = match.state;
+        const striker = room.seats[seat];
+        const preMaintenance = striker
+          ? this.resolveSeatMaintenance(striker.name)
+          : { ...FULL_CUE_MAINTENANCE };
+        room.seatMaintenance[seat] = { ...preMaintenance };
+        match.setSeatMaintenance(seat, preMaintenance);
+
         const result = valid && this.now() >= room.busyUntil ? match.shoot(seat, cmd) : null;
         if (!result || !valid) {
           conn.send({ t: 'reject', state: match.state });
           return;
         }
         room.busyUntil = this.now() + result.duration * 1000 * WATCH_FRACTION;
-        this.broadcast(room, { t: 'shot', seat, cmd, result });
 
-        const telemetry = summarizeShotTelemetry(room.variant, seat, prev.breakPts, result.state, result.calls);
+        const telemetry = result.telemetry;
         if (telemetry.hadFoul) room.frameFouls[seat] += 1;
-        const nextStreak = telemetry.pots > 0 && !telemetry.hadFoul ? room.potStreak[seat] + telemetry.pots : 0;
+        const nextStreak =
+          telemetry.legalPots > 0 && !telemetry.hadFoul ? room.potStreak[seat] + telemetry.legalPots : 0;
         room.potStreak[seat] = result.state.turn === seat ? nextStreak : 0;
+        room.matchTpaMade[seat] += telemetry.tpaMade;
+        room.matchTpaErrors[seat] += telemetry.tpaErrors;
+        const comebackSnookers = telemetry.tags.includes('comeback_snookers');
 
-        const striker = room.seats[seat];
         if (striker) {
           this.hooks.onOnlineShot?.({
             recordId: `online:${room.code}:m${room.matchSeq}:f${prev.frameNo}:s${result.state.shotNo}`,
             variant: room.variant,
             playerName: striker.name,
-            pots: telemetry.pots,
+            pots: telemetry.legalPots,
             snookerBreak: telemetry.snookerBreak,
             potStreak: nextStreak,
+            tags: telemetry.tags.slice(),
+            longPotAttempt: telemetry.longPotAttempt,
+            longPotMade: telemetry.longPotMade,
+            safetyAttempt: telemetry.safetyAttempt,
+            safetySuccess: telemetry.safetySuccess,
+            tpaMade: telemetry.tpaMade,
+            tpaErrors: telemetry.tpaErrors,
+            bigGold: telemetry.bigGold,
+            smallGold: telemetry.smallGold,
+            goldenBreak: telemetry.goldenBreak,
+            respotBlackWin: telemetry.respotBlackWin,
+            totalClearance: telemetry.totalClearance,
+            comebackSnookers,
+            tableTier: room.tableTier,
           });
+          const postMaintenance = this.resolveSeatMaintenance(striker.name);
+          room.seatMaintenance[seat] = { ...postMaintenance };
+          match.setSeatMaintenance(seat, postMaintenance);
         }
+
+        this.broadcast(room, {
+          t: 'shot',
+          seat,
+          cmd,
+          result,
+          shotMaintenance: { ...preMaintenance },
+          seatMaintenance: room.seatMaintenance.map((m) => ({ ...m })),
+        });
         this.recordFrameAndMatch(room, match, prev.frameNo, result.state, {
           conceded: false,
           bigGold: telemetry.bigGold,
+          smallGold: telemetry.smallGold,
+          goldenBreak: telemetry.goldenBreak,
+          respotBlackWin: telemetry.respotBlackWin,
+          comebackSnookers,
         });
         return;
       }
@@ -264,6 +375,10 @@ export class Lobby {
         this.recordFrameAndMatch(room, match, prevFrameNo, ruling.state, {
           conceded: true,
           bigGold: false,
+          smallGold: false,
+          goldenBreak: false,
+          respotBlackWin: false,
+          comebackSnookers: false,
         });
         return;
       }
@@ -310,6 +425,8 @@ export class Lobby {
             if (finishedMatch) {
               room.matchSeq += 1;
               room.recordedFrames.clear();
+              room.matchTpaMade.fill(0);
+              room.matchTpaErrors.fill(0);
             }
             room.potStreak.fill(0);
             room.frameFouls.fill(0);
@@ -358,8 +475,9 @@ export class Lobby {
     match: Match,
     frameNo: number,
     state: GameState,
-    options: { conceded: boolean; bigGold: boolean },
+    options: FrameFinishFlags,
   ): void {
+    const isChase = match.spec.family === 'chase';
     if (state.phase === 'over') {
       const frameKey = `${room.matchSeq}:${frameNo}`;
       if (!room.recordedFrames.has(frameKey)) {
@@ -374,11 +492,18 @@ export class Lobby {
             won,
             cleanFrame: !options.conceded && won && room.frameFouls[i] === 0,
             bigGold: won && options.bigGold,
+            smallGold: won && options.smallGold,
+            goldenBreak: won && options.goldenBreak,
+            respotBlackWin: won && options.respotBlackWin,
+            comebackSnookers: won && options.comebackSnookers,
+            chaseDelta: isChase ? (state.lastDeltas[i] ?? 0) : 0,
+            tableTier: room.tableTier,
           });
         }
         this.hooks.onOnlineFrame?.({
           recordId: `online:${room.code}:m${room.matchSeq}:f${frameNo}`,
           variant: room.variant,
+          tableTier: room.tableTier,
           seats,
         });
       }
@@ -394,11 +519,15 @@ export class Lobby {
         seats.push({
           name: s.name,
           won: i === matchWinner,
+          matchTpa: Math.round(computeTpa(room.matchTpaMade[i], room.matchTpaErrors[i]) * 1000),
+          tableTier: room.tableTier,
+          chaseDelta: isChase ? (state.scores[i] ?? 0) : 0,
         });
       }
       this.hooks.onOnlineMatch?.({
         recordId: `online:${room.code}:m${room.matchSeq}`,
         variant: room.variant,
+        tableTier: room.tableTier,
         seats,
       });
     }
@@ -415,6 +544,17 @@ export class Lobby {
 
   private players(room: Room): PlayerInfo[] {
     return room.seats.map((s) => ({ name: s?.name ?? '', online: Boolean(s?.conn), ready: s?.ready ?? false }));
+  }
+
+  private resolveSeatCueBag(playerName: string, raw: unknown): CueBagSpec {
+    const cleaned = cleanCueBag(raw);
+    if (!this.hooks.resolvePlayerCueBag) return cleaned;
+    return cleanCueBag(this.hooks.resolvePlayerCueBag(playerName, cleaned));
+  }
+
+  private resolveSeatMaintenance(playerName: string): CueMaintenanceState {
+    if (!this.hooks.resolvePlayerMaintenance) return { ...FULL_CUE_MAINTENANCE };
+    return { ...normalizeMaintenanceState(this.hooks.resolvePlayerMaintenance(playerName)) };
   }
 
   private spectators(room: Room): SpectatorInfo[] {
@@ -440,6 +580,12 @@ export class Lobby {
       bestOf: room.bestOf,
       variant: room.variant,
       playerCount: room.playerCount,
+      tableTier: room.tableTier,
+      setupMode: room.setupMode,
+      handicap: room.handicap,
+      handicapPlan: room.handicapPlan,
+      seatBags: room.seatBags.map((bag) => ({ ...bag })),
+      seatMaintenance: room.seatMaintenance.map((m) => ({ ...m })),
       players: this.players(room),
       spectators: this.spectators(room),
       state: room.match?.state ?? null,
@@ -456,6 +602,12 @@ export class Lobby {
       bestOf: room.bestOf,
       variant: room.variant,
       playerCount: room.playerCount,
+      tableTier: room.tableTier,
+      setupMode: room.setupMode,
+      handicap: room.handicap,
+      handicapPlan: room.handicapPlan,
+      seatBags: room.seatBags.map((bag) => ({ ...bag })),
+      seatMaintenance: room.seatMaintenance.map((m) => ({ ...m })),
       players: this.players(room),
       spectators: this.spectators(room),
       state: room.match?.state ?? null,
@@ -507,6 +659,30 @@ export class Lobby {
       }
       playerCount = msg.playerCount;
     }
+    let tableTier: TableTierId = 'club';
+    if (msg.tableTier !== undefined) {
+      if (!isTableTierId(msg.tableTier)) {
+        this.fail(conn, 'bad');
+        return;
+      }
+      tableTier = msg.tableTier;
+    }
+    let setupMode: SetupMode = 'fixed';
+    if (msg.setupMode !== undefined) {
+      if (!isSetupMode(msg.setupMode)) {
+        this.fail(conn, 'bad');
+        return;
+      }
+      setupMode = msg.setupMode;
+    }
+    let handicap = false;
+    if (msg.handicap !== undefined) {
+      if (typeof msg.handicap !== 'boolean') {
+        this.fail(conn, 'bad');
+        return;
+      }
+      handicap = msg.handicap;
+    }
     this.sweep();
     if (this.rooms.size >= MAX_ROOMS) {
       this.fail(conn, 'full');
@@ -518,12 +694,25 @@ export class Lobby {
       for (let i = 0; i < CODE_LENGTH; i++) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
     } while (this.rooms.has(code));
     const seats = new Array<Seat | null>(playerCount).fill(null);
-    seats[0] = { name: cleanName(msg.name, 0), token: randomBytes(16).toString('hex'), conn: null, ready: false };
+    const hostName = cleanName(msg.name, 0);
+    seats[0] = { name: hostName, token: randomBytes(16).toString('hex'), conn: null, ready: false };
+    const seatBags: CueBagSpec[] = Array.from({ length: playerCount }, () => ({ ...DEFAULT_CUE_BAG }));
+    seatBags[0] = this.resolveSeatCueBag(hostName, msg.cueBag);
+    const seatMaintenance: CueMaintenanceState[] = Array.from({ length: playerCount }, () => ({
+      ...FULL_CUE_MAINTENANCE,
+    }));
+    seatMaintenance[0] = this.resolveSeatMaintenance(hostName);
     const room: Room = {
       code,
       bestOf,
       variant,
       playerCount,
+      tableTier,
+      setupMode,
+      handicap: playerCount === 2 ? handicap : false,
+      handicapPlan: null,
+      seatBags,
+      seatMaintenance,
       seats,
       spectators: new Map<Conn, Spectator>(),
       match: null,
@@ -532,6 +721,8 @@ export class Lobby {
       matchSeq: 1,
       potStreak: new Array<number>(playerCount).fill(0),
       frameFouls: new Array<number>(playerCount).fill(0),
+      matchTpaMade: new Array<number>(playerCount).fill(0),
+      matchTpaErrors: new Array<number>(playerCount).fill(0),
       recordedFrames: new Set<string>(),
       recordedMatches: new Set<number>(),
     };
@@ -555,10 +746,29 @@ export class Lobby {
       this.fail(conn, 'full');
       return;
     }
-    room.seats[slot] = { name: cleanName(msg.name, slot), token: randomBytes(16).toString('hex'), conn: null, ready: false };
+    const joinName = cleanName(msg.name, slot);
+    room.seats[slot] = { name: joinName, token: randomBytes(16).toString('hex'), conn: null, ready: false };
+    room.seatBags[slot] = this.resolveSeatCueBag(joinName, msg.cueBag);
+    room.seatMaintenance[slot] = this.resolveSeatMaintenance(joinName);
     this.seatConn(conn, room, slot);
     if (room.seats.every((s) => s !== null)) {
-      room.match = new Match(room.bestOf, randomInt(2 ** 32), { variant: room.variant, playerCount: room.playerCount });
+      let handicapPlan: HandicapPlan | null = null;
+      if (room.handicap && room.playerCount === 2) {
+        const ratingA = this.hooks.resolvePlayerRating?.(room.seats[0]!.name, room.variant) ?? INITIAL_RATING;
+        const ratingB = this.hooks.resolvePlayerRating?.(room.seats[1]!.name, room.variant) ?? INITIAL_RATING;
+        handicapPlan = computeHandicap(ratingA, ratingB, room.variant, room.bestOf);
+      }
+      room.handicapPlan = handicapPlan;
+      room.match = new Match(room.bestOf, randomInt(2 ** 32), {
+        variant: room.variant,
+        playerCount: room.playerCount,
+        tableTier: room.tableTier,
+        setupMode: room.setupMode,
+        seatBags: room.seatBags,
+        seatMaintenance: room.seatMaintenance,
+        startingScores: handicapPlan?.enabled ? handicapPlan.startingScores : undefined,
+        raceTargets: handicapPlan?.enabled ? handicapPlan.raceTargets : undefined,
+      });
       for (let i = 0; i < room.seats.length; i++) this.sendRoom(room, i);
       for (const sp of room.spectators.values()) this.sendSpectatorRoom(room, sp.conn);
     } else {

@@ -2,19 +2,80 @@ import { canPlayCard, getCardDef } from '../../shared/cards.ts';
 import type { CardCategory, CardRarity, CardState } from '../../shared/cards.ts';
 import { BALL_COLOR, BALL_VALUE, BLACK, PHYS, YELLOW } from '../../shared/constants.ts';
 import {
+  BREAK_CUE_IDS,
+  CHALK_BRAND_IDS,
+  CLOTH_STYLE_IDS,
+  CUE_TIP_IDS,
+  PLAYING_CUE_PHYSICS,
+  REST_STYLE_IDS,
+  SETUP_MODES,
+  TABLE_TIERS,
+  computeTableTdf,
+  getBreakCue,
+  getChalkBrand,
+  getClothStyle,
+  getCueTip,
+  getRestStyle,
+  getSetupMode,
+  getTableTier,
+  isBreakCueId,
+  isChalkBrandId,
+  isClothStyleId,
+  isCueTipId,
+  isRestStyleId,
+  isSetupMode,
+  isTableTierId,
+  resolveTableSpec,
+} from '../../shared/equipment.ts';
+import type {
+  BreakCueId,
+  ChalkBrandId,
+  ClothStyleId,
+  CueTipId,
+  RestStyleId,
+  SetupMode,
+  TableTierId,
+} from '../../shared/equipment.ts';
+import {
+  EXAM_IDS,
+  GHOST_IDS,
+  TOUR_EVENT_IDS,
+  TROPHY_IDS,
+  createDailyChallenge,
+  getExamDef,
+  getGhostDef,
+  getTourEvent,
+  getTrophyDef,
+  isExamId,
+  isGhostId,
+  isTourEventId,
+  todayUtcDateKey,
+} from '../../shared/modes.ts';
+import type { DailyChallengeSpec, ExamGrade, ExamId, GhostId, TourEventId } from '../../shared/modes.ts';
+import {
+  ACHIEVEMENTS,
+  ACHIEVEMENT_TIER_RANK,
+  CHALK_REFILL_COST,
   CUE_STYLES,
+  FREE_CLUB_STIPEND_FLOOR,
   HAND_ACCESSORIES,
   HAND_GESTURES,
+  ROBUSTNESS_ESTABLISHED,
+  TIP_RESHAPE_COST,
   isCueStyleId,
   isHandAccessoryId,
   isHandGestureId,
+  parseLeaderboardVariant,
 } from '../../shared/progression.ts';
 import type {
   AchievementCategory,
+  AchievementTierName,
   CueStyleId,
   HandGestureId,
+  HandicapPlan,
   LeaderboardResponse,
   LeaderboardScope,
+  LeaderboardVariant,
   UnlockItemStatus,
   UnlockSnapshot,
   UserProfile,
@@ -23,16 +84,30 @@ import { BEST_OF } from '../../shared/protocol.ts';
 import type { PlayerInfo, RoomRole, SpectatorInfo } from '../../shared/protocol.ts';
 import { ballsOn, pointsRemaining } from '../../shared/rules.ts';
 import type { ChaseOutcomeKind, GameState, Suit } from '../../shared/rules.ts';
+import { SHOT_TAG_LABELS_ZH, computeTpa } from '../../shared/telemetry.ts';
 import { getVariant } from '../../shared/variants.ts';
 import type { GameVariant, VariantSpec } from '../../shared/variants.ts';
 import type { QualityName } from '../render/engine.ts';
 import { formatUnlockNotices } from '../game/account.ts';
-import type { UnlockNotice } from '../game/account.ts';
+import type { AuthState, UnlockNotice } from '../game/account.ts';
 import { getBridgePostureMeta } from '../game/bridge.ts';
 import type { BridgeAccessoryId, BridgePosture, RestPreference } from '../game/bridge.ts';
 import type { CameraMode } from '../game/camera.ts';
 import type {
-  AiDifficulty, Callout, GameMode, MatchEndSummary, PlayPhase, PracticeDrill, ScreenState, Settings, TableStance,
+  ActiveDailyState,
+  ActiveExamState,
+  ActiveGhostState,
+  ActiveTourState,
+  AiDifficulty,
+  Callout,
+  GameMode,
+  MatchEndSummary,
+  MatchTelemetrySummary,
+  PlayPhase,
+  PracticeDrill,
+  ScreenState,
+  Settings,
+  TableStance,
 } from '../game/types.ts';
 import type { ViewportProfile } from './viewport.ts';
 
@@ -61,21 +136,45 @@ const CHASE_KIND_ZH: Record<ChaseOutcomeKind, string> = {
 };
 
 const ACHIEVEMENT_CATEGORY_ZH: Record<AchievementCategory, string> = {
-  skill: '球技',
-  break: '单杆',
-  versus: '对战',
-  mastery: '大师',
+  technique: '单杆技巧',
+  specialty: '玩法专精',
+  comeback: '残局逆转',
+  exam: '考级认证',
+  tour: '巡回赛荣誉',
 };
+
+const EXAM_GRADE_BADGE: Record<ExamGrade, { label: string; cls: string }> = {
+  none: { label: '未达标', cls: 'grade-none' },
+  bronze: { label: '铜牌', cls: 'grade-bronze' },
+  silver: { label: '银牌', cls: 'grade-silver' },
+  gold: { label: '金牌', cls: 'grade-gold' },
+  master: { label: '大师', cls: 'grade-master' },
+};
+
+const LEADERBOARD_VARIANTS: readonly (readonly [LeaderboardVariant, string])[] = [
+  ['all', '全部'],
+  ['snooker', '斯诺克'],
+  ['chinese8', '中式八球'],
+  ['cards', '卡牌八球'],
+  ['chase9', '九球追分'],
+  ['chase6', '六球追分'],
+  ['chase4', '四球追分'],
+];
 
 const UNLOCK_KIND_META: Record<UnlockNotice['kind'], { eyebrow: string; tag: string }> = {
   achievement: { eyebrow: 'ACHIEVEMENT UNLOCKED · 成就解锁', tag: '成就' },
   cue: { eyebrow: 'CUE UNLOCKED · 球杆解锁', tag: '球杆' },
+  breakCue: { eyebrow: 'BREAK CUE UNLOCKED · 冲杆解锁', tag: '冲杆' },
+  tip: { eyebrow: 'CUE TIP UNLOCKED · 皮头解锁', tag: '皮头' },
+  chalk: { eyebrow: 'CHALK UNLOCKED · 巧克解锁', tag: '巧克' },
+  rest: { eyebrow: 'REST UNLOCKED · 架杆解锁', tag: '架杆' },
+  cloth: { eyebrow: 'CLOTH UNLOCKED · 台呢解锁', tag: '台呢' },
   gesture: { eyebrow: 'GESTURE UNLOCKED · 手势解锁', tag: '手势' },
   accessory: { eyebrow: 'ACCESSORY UNLOCKED · 手架解锁', tag: '手架' },
+  trophy: { eyebrow: 'TROPHY EARNED · 荣誉奖杯', tag: '奖杯' },
 };
 
 const ICONS = {
-  user: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>',
   trophy: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9H4a2 2 0 0 1-2-2V5h4"/><path d="M18 9h2a2 2 0 0 0 2-2V5h-4"/><path d="M6 4h12v6a6 6 0 0 1-12 0V4Z"/><path d="M12 16v4"/><path d="M8 20h8"/></svg>',
   sliders: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16"/><circle cx="9" cy="6" r="2"/><path d="M4 12h16"/><circle cx="15" cy="12" r="2"/><path d="M4 18h16"/><circle cx="11" cy="18" r="2"/></svg>',
   help: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 .7c0 1.8-2.5 2.1-2.5 3.8"/><circle cx="12" cy="17.2" r="0.6" fill="currentColor"/></svg>',
@@ -99,7 +198,9 @@ const ICONS = {
   spectate: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="3"/></svg>',
 } as const;
 
-type DrawerTab = 'account' | 'armory' | 'achievements' | 'leaderboard' | 'settings';
+type MenuTab = 'ai' | 'practice' | 'online' | 'tour' | 'challenge';
+type DrawerTab = 'account' | 'armory' | 'achievements' | 'trophies' | 'leaderboard' | 'settings';
+type AchFilter = 'all' | AchievementCategory;
 type ChaseVariant = 'chase9' | 'chase6' | 'chase4';
 
 function isDrawerTab(value: string | undefined): value is DrawerTab {
@@ -107,6 +208,7 @@ function isDrawerTab(value: string | undefined): value is DrawerTab {
     value === 'account' ||
     value === 'armory' ||
     value === 'achievements' ||
+    value === 'trophies' ||
     value === 'leaderboard' ||
     value === 'settings'
   );
@@ -128,6 +230,7 @@ const DRAWER_SHELL_HTML = `
         <button class="ui-icon-btn" data-act="close-hub" aria-label="关闭">${ICONS.close}</button>
       </div>
     </div>
+    <div class="hub-economy-strip" data-role="hub-economy-slot"></div>
     <div class="drawer-tabs-wrap">
       <div class="ui-seg-group" data-role="hub-tabs"></div>
     </div>
@@ -162,6 +265,7 @@ interface HudNodes {
   readonly sbS0: HTMLElement;
   readonly sbF0: HTMLElement;
   readonly sbBo: HTMLElement;
+  readonly sbCenterSep: HTMLElement;
   readonly sbF1: HTMLElement;
   readonly sbS1: HTMLElement;
   readonly sbP1: HTMLElement;
@@ -200,6 +304,7 @@ interface HudNodes {
   readonly btnReplay: HTMLButtonElement;
   readonly btnUndo: HTMLButtonElement;
   readonly btnRerack: HTMLButtonElement;
+  readonly btnRetryChallenge: HTMLButtonElement;
   readonly btnRest: HTMLButtonElement;
   readonly restLabel: HTMLElement;
   readonly btnHelp: HTMLButtonElement;
@@ -234,6 +339,8 @@ interface HudNodes {
   readonly cardStatus: HTMLElement;
   readonly cardHand: HTMLElement;
 }
+
+const ACHIEVEMENT_DEF_BY_ID = new Map(ACHIEVEMENTS.map((a) => [a.id, a]));
 
 function drillsForVariant(variant: GameVariant): readonly (readonly [PracticeDrill, string])[] {
   if (variant === 'snooker') {
@@ -341,6 +448,11 @@ function formatSigned(n: number): string {
   return n > 0 ? `+${n}` : String(n);
 }
 
+function formatSignedFloat(n: number, digits = 2): string {
+  if (n > 0) return `+${n.toFixed(digits)}`;
+  return n.toFixed(digits);
+}
+
 function updateSuitBadge(el: HTMLElement, suit: Suit | null): void {
   if (suit === null) {
     el.classList.add('hidden');
@@ -383,18 +495,54 @@ function updateMiniBall(
 export interface HudActions {
   onSelectVariant(variant: GameVariant, playerCount: number): void;
   onLogin(username: string): Promise<{ ok: true } | { ok: false; error: string }>;
+  onRerollUsername(): string;
   onLogout(): void;
   onSelectCueStyle(id: CueStyleId): void;
+  onSelectBreakCue(id: BreakCueId): void;
+  onSelectCueTip(id: CueTipId): void;
+  onSelectChalkBrand(id: ChalkBrandId): void;
+  onSelectRestStyle(id: RestStyleId): void;
+  onSelectClothStyle(id: ClothStyleId): void;
   onSelectHandGesture(id: HandGestureId): void;
   onSelectBridgeAccessory(id: BridgeAccessoryId): void;
   onCycleCueStyle(): void;
   onOpenArmory?: () => void;
-  onFetchLeaderboard(scope: LeaderboardScope): Promise<LeaderboardResponse>;
-  onStartAi(name: string, bestOf: number, difficulty: AiDifficulty, variant: GameVariant, playerCount: number): void;
-  onStartPractice(name: string, drill: PracticeDrill, variant: GameVariant, playerCount: number): void;
-  onCreateOnline(name: string, bestOf: number, variant: GameVariant, playerCount: number): void;
-  onJoinOnline(name: string, code: string): void;
-  onSpectateOnline(name: string, code: string): void;
+  onBuyShopItem(itemKey: string): Promise<void>;
+  onClaimStipend(): Promise<void>;
+  onRefillChalk(): Promise<void>;
+  onReshapeTip(): Promise<void>;
+  onStartExam(examId: ExamId): void;
+  onStartGhost(ghostId: GhostId, raceTo: number, tableTier: TableTierId, setupMode: SetupMode): void;
+  onStartDaily(): void;
+  onStartTour(eventId: TourEventId, setupMode: SetupMode): void;
+  onAdvanceTourRound(): void;
+  onRetryChallenge(): void;
+  onFetchLeaderboard(scope: LeaderboardScope, variant: LeaderboardVariant): Promise<LeaderboardResponse>;
+  onStartAi(
+    bestOf: number,
+    difficulty: AiDifficulty,
+    variant: GameVariant,
+    playerCount: number,
+    tableTier: TableTierId,
+    setupMode: SetupMode,
+  ): void;
+  onStartPractice(
+    drill: PracticeDrill,
+    variant: GameVariant,
+    playerCount: number,
+    tableTier: TableTierId,
+    setupMode: SetupMode,
+  ): void;
+  onCreateOnline(
+    bestOf: number,
+    variant: GameVariant,
+    playerCount: number,
+    tableTier: TableTierId,
+    setupMode: SetupMode,
+    handicap: boolean,
+  ): void;
+  onJoinOnline(code: string): void;
+  onSpectateOnline(code: string): void;
   onRejoinOnline(): void;
   onLeaveToMenu(): void;
   onSetStance(stance: TableStance): void;
@@ -429,6 +577,15 @@ export interface HudState {
   mode: GameMode;
   variant: GameVariant;
   playerCount: number;
+  tableTier: TableTierId;
+  setupMode: SetupMode;
+  tableTdf: number;
+  maxCueSpeed: number;
+  handicapPlan: HandicapPlan | null;
+  activeExam: ActiveExamState | null;
+  activeGhost: ActiveGhostState | null;
+  activeDaily: ActiveDailyState | null;
+  activeTour: ActiveTourState | null;
   roomCode: string;
   role: RoomRole;
   seat: number | null;
@@ -459,6 +616,7 @@ export interface HudState {
   rttMs: number;
   savedRoomCode: string | null;
   initialJoinCode: string;
+  authState: AuthState;
   user: UserProfile | null;
   unlocks: UnlockSnapshot;
   recentUsers: readonly string[];
@@ -475,11 +633,15 @@ export class Hud {
   private selectedPlayers = 2;
   private lastChaseVariant: ChaseVariant = 'chase9';
   private lastChasePlayers = 2;
-  private menuTab: 'ai' | 'practice' | 'online' = 'ai';
+  private menuTab: MenuTab = 'ai';
   private selectedBestOf = 3;
   private selectedDiff: AiDifficulty = 'county';
   private selectedDrill: PracticeDrill = 'standard';
-  private playerName = 'Player 1';
+  private selectedTableTier: TableTierId = 'club';
+  private selectedSetupMode: SetupMode = 'fixed';
+  private onlineHandicap = false;
+  private selectedGhostId: GhostId = 'ghost9';
+  private selectedGhostRace = 5;
   private joinCode = '';
   private preferWatch = false;
 
@@ -491,6 +653,7 @@ export class Hud {
   private readonly decideEl: HTMLElement;
   private readonly overEl: HTMLElement;
   private readonly hubEl: HTMLElement;
+  private readonly authGateEl: HTMLElement;
   private readonly unlockStackEl: HTMLElement;
   private readonly toastEl: HTMLElement;
   private readonly nodes: HudNodes;
@@ -498,13 +661,18 @@ export class Hud {
   private hubTab: DrawerTab | null = null;
   private lastRenderedHubTab: DrawerTab | null = null;
   private lastHubBodyKey = '';
+  private achFilter: AchFilter = 'all';
   private helpOpen = false;
   private lastHelpKey = '';
   private lastCardHudKey = '';
   private leaderboardScope: LeaderboardScope = 'all';
+  private leaderboardVariant: LeaderboardVariant = 'all';
   private leaderboardData: LeaderboardResponse | null = null;
   private leaderboardLoading = false;
   private leaderboardReqSeq = 0;
+  private cachedDailySpec: DailyChallengeSpec | null = null;
+  private lastSuggestedUsername = '';
+  private lastAuthGateKey = '';
   private loginDraft = '';
   private loginError = '';
   private loginPending = false;
@@ -537,13 +705,6 @@ export class Hud {
     this.joinCode = initialJoinCode;
     this.preferWatch = initialPreferWatch;
     if (initialJoinCode) this.menuTab = 'online';
-
-    try {
-      const saved = localStorage.getItem('snooker_player_name');
-      if (saved) this.playerName = saved;
-    } catch {
-      this.playerName = 'Player 1';
-    }
 
     const c8SlotsHtml = Array.from({ length: 7 }, (_, i) =>
       `<span class="mini-ball hidden" data-c8-slot="${i}"><span></span></span>`,
@@ -586,6 +747,7 @@ export class Hud {
             <button class="ui-ghost hidden" data-act="replay" data-tip="回放上一杆 (R)" data-tip-pos="bottom">${ICONS.replay}<span>回放</span></button>
             <button class="ui-ghost hidden" data-act="undo" data-tip="撤销上一杆 (Z)" data-tip-pos="bottom">${ICONS.undo}<span>撤销</span></button>
             <button class="ui-ghost hidden" data-act="rerack" data-tip="重新摆球" data-tip-pos="bottom">${ICONS.rerack}<span>重摆</span></button>
+            <button class="ui-ghost hidden" data-act="retry-challenge" data-tip="重新开始当前挑战" data-tip-pos="bottom">${ICONS.rerack}<span>重开</span></button>
           </div>
         </div>
 
@@ -598,7 +760,7 @@ export class Hud {
                 <span class="suit-badge hidden" data-role="sb-p0-suit"></span>
               </div>
               <div class="sb-points" data-role="sb-s0">0</div>
-              <div class="sb-center" data-role="sb-center"><span data-role="sb-f0">0</span><span class="sb-bo" data-role="sb-bo"> · BO3 · </span><span class="sb-center-sep">-</span><span data-role="sb-f1">0</span></div>
+              <div class="sb-center" data-role="sb-center"><span data-role="sb-f0">0</span><span class="sb-bo" data-role="sb-bo"> · BO3 · </span><span class="sb-center-sep" data-role="sb-center-sep">-</span><span data-role="sb-f1">0</span></div>
               <div class="sb-points" data-role="sb-s1">0</div>
               <div class="sb-player right" data-role="sb-p1">
                 <span class="suit-badge hidden" data-role="sb-p1-suit"></span>
@@ -733,6 +895,7 @@ export class Hud {
       <div class="modal-backdrop interactive hidden" data-role="over"></div>
       <div class="modal-backdrop interactive hidden" data-role="pause"></div>
       <div class="drawer-backdrop interactive hidden" data-role="hub"></div>
+      <div class="modal-backdrop auth-gate-backdrop interactive hidden" data-role="auth-gate"></div>
       <div class="unlock-stack" data-role="unlock-stack"></div>
       <div class="toast" data-role="toast"></div>
     `;
@@ -745,6 +908,7 @@ export class Hud {
     this.decideEl = this.q('[data-role="decide"]');
     this.overEl = this.q('[data-role="over"]');
     this.hubEl = this.q('[data-role="hub"]');
+    this.authGateEl = this.q('[data-role="auth-gate"]');
     this.unlockStackEl = this.q('[data-role="unlock-stack"]');
     this.toastEl = this.q('[data-role="toast"]');
 
@@ -798,6 +962,7 @@ export class Hud {
       sbS0: this.q('[data-role="sb-s0"]'),
       sbF0: this.q('[data-role="sb-f0"]'),
       sbBo: this.q('[data-role="sb-bo"]'),
+      sbCenterSep: this.q('[data-role="sb-center-sep"]'),
       sbF1: this.q('[data-role="sb-f1"]'),
       sbS1: this.q('[data-role="sb-s1"]'),
       sbP1: this.q('[data-role="sb-p1"]'),
@@ -836,6 +1001,7 @@ export class Hud {
       btnReplay: this.qb('[data-role="toolbar"] button[data-act="replay"]'),
       btnUndo: this.qb('[data-role="toolbar"] button[data-act="undo"]'),
       btnRerack: this.qb('[data-role="toolbar"] button[data-act="rerack"]'),
+      btnRetryChallenge: this.qb('[data-role="toolbar"] button[data-act="retry-challenge"]'),
       btnRest: this.qb('[data-role="topright"] button[data-act="cycle-rest"]'),
       restLabel: this.q('[data-role="rest-label"]'),
       btnHelp: this.qb('[data-role="topright"] button[data-act="toggle-help"]'),
@@ -892,6 +1058,14 @@ export class Hud {
     if (this.htmlCache.get(el) === html) return;
     this.htmlCache.set(el, html);
     el.innerHTML = html;
+  }
+
+  private getTodayDailySpec(): DailyChallengeSpec {
+    const key = todayUtcDateKey();
+    if (!this.cachedDailySpec || this.cachedDailySpec.dateKey !== key) {
+      this.cachedDailySpec = createDailyChallenge(key);
+    }
+    return this.cachedDailySpec;
   }
 
   showCallout(c: Callout, durationMs = 2400): void {
@@ -1007,7 +1181,7 @@ export class Hud {
     this.closeHelp();
     this.hubTab = tab;
     if (tab === 'leaderboard') {
-      void this.loadLeaderboard(this.leaderboardScope);
+      void this.loadLeaderboard(this.leaderboardScope, this.leaderboardVariant);
     }
     if (tab === 'armory') {
       this.actions.onOpenArmory?.();
@@ -1017,15 +1191,16 @@ export class Hud {
     }
   }
 
-  private async loadLeaderboard(scope: LeaderboardScope): Promise<void> {
+  private async loadLeaderboard(scope: LeaderboardScope, variant: LeaderboardVariant = this.leaderboardVariant): Promise<void> {
     this.leaderboardScope = scope;
+    this.leaderboardVariant = variant;
     this.leaderboardLoading = true;
     const reqId = ++this.leaderboardReqSeq;
     if (this.lastState && this.hubTab === 'leaderboard') {
       this.renderHubModal(this.lastState);
     }
     try {
-      const data = await this.actions.onFetchLeaderboard(scope);
+      const data = await this.actions.onFetchLeaderboard(scope, variant);
       if (reqId !== this.leaderboardReqSeq) return;
       this.leaderboardData = data;
     } finally {
@@ -1042,10 +1217,10 @@ export class Hud {
     if (this.loginPending) return;
     this.loginPending = true;
     this.loginError = '';
-    const submitBtn = this.hubEl.querySelector<HTMLButtonElement>('button[data-act="login"]');
+    const submitBtn = this.authGateEl.querySelector<HTMLButtonElement>('button[data-act="login"]');
     if (submitBtn) {
       submitBtn.disabled = true;
-      submitBtn.textContent = '登录中';
+      submitBtn.textContent = '登录中...';
     }
     try {
       const res = await this.actions.onLogin(rawUsername);
@@ -1053,13 +1228,13 @@ export class Hud {
         this.loginDraft = '';
         this.loginError = '';
         const name = this.lastState?.user?.username ?? rawUsername.trim();
-        this.showToast(`欢迎回到球厅 · ${name}`, 2000);
+        this.showToast(`欢迎进入球厅 · ${name}`, 2000);
         if (this.hubTab === 'leaderboard') {
-          void this.loadLeaderboard(this.leaderboardScope);
+          void this.loadLeaderboard(this.leaderboardScope, this.leaderboardVariant);
         }
       } else {
         this.loginError = res.error;
-        const errEl = this.hubEl.querySelector<HTMLElement>('[data-role="login-error"]');
+        const errEl = this.authGateEl.querySelector<HTMLElement>('[data-role="login-error"]');
         if (errEl) {
           errEl.textContent = res.error;
           errEl.classList.remove('hidden');
@@ -1067,10 +1242,10 @@ export class Hud {
       }
     } finally {
       this.loginPending = false;
-      const btn = this.hubEl.querySelector<HTMLButtonElement>('button[data-act="login"]');
+      const btn = this.authGateEl.querySelector<HTMLButtonElement>('button[data-act="login"]');
       if (btn) {
         btn.disabled = false;
-        btn.textContent = '登录';
+        btn.textContent = '登录进入球厅';
       }
     }
   }
@@ -1078,6 +1253,40 @@ export class Hud {
   render(st: HudState): void {
     this.lastState = st;
     this.syncSettingsMirror(st.settings);
+
+    if (st.authState.status !== 'authenticated') {
+      this.spinExpanded = false;
+      this.stopHoldRepeat();
+      this.closeHub();
+      this.menuEl.classList.add('hidden');
+      if (this.menuEl.childElementCount > 0) {
+        this.menuEl.innerHTML = '';
+        this.lastRoomKey = '';
+      }
+      this.lobbyEl.classList.add('hidden');
+      this.setHtml(this.lobbyEl, '');
+      this.hudEl.classList.add('hidden');
+      this.hudEl.dataset.declutter = 'none';
+      this.pauseEl.classList.add('hidden');
+      if (this.pauseEl.childElementCount > 0) {
+        this.pauseEl.innerHTML = '';
+        this.lastPauseKey = '';
+      }
+      this.decideEl.classList.add('hidden');
+      this.setHtml(this.decideEl, '');
+      this.overEl.classList.add('hidden');
+      this.setHtml(this.overEl, '');
+      this.authGateEl.classList.remove('hidden');
+      this.renderAuthGate(st);
+      return;
+    }
+
+    this.authGateEl.classList.add('hidden');
+    this.setHtml(this.authGateEl, '');
+    this.lastAuthGateKey = '';
+    this.lastSuggestedUsername = '';
+    this.loginDraft = '';
+    this.loginError = '';
 
     if (st.screen !== 'table' || st.paused || st.phase.kind !== 'aim' || st.drawing) {
       this.spinExpanded = false;
@@ -1104,6 +1313,8 @@ export class Hud {
         }
         this.ensureValidDrill();
       }
+      this.selectedTableTier = st.settings.tableTier;
+      this.selectedSetupMode = st.settings.setupMode;
       this.renderMenu(st);
       this.setHtml(this.lobbyEl, '');
       this.pauseEl.innerHTML = '';
@@ -1117,7 +1328,6 @@ export class Hud {
       return;
     }
 
-    this.loginError = '';
     if (this.menuEl.childElementCount > 0) {
       this.menuEl.innerHTML = '';
       this.lastRoomKey = '';
@@ -1146,11 +1356,144 @@ export class Hud {
     this.renderHubModal(st);
   }
 
+  private renderAuthGate(st: HudState): void {
+    const auth = st.authState;
+    if (auth.status === 'restoring') {
+      const key = `restoring|${auth.username}`;
+      if (key === this.lastAuthGateKey && this.authGateEl.childElementCount > 0) return;
+      this.lastAuthGateKey = key;
+      this.setHtml(
+        this.authGateEl,
+        `
+          <div class="modal-card auth-gate-card auth-gate-card--restoring" role="dialog" aria-modal="true" aria-label="球手登录">
+            <div class="brand-eyebrow">CLUB ENTRY · 球厅入场</div>
+            <h2>正在恢复登录</h2>
+            <p class="modal-desc">正在连接球手 ${escapeHtml(auth.username)}...</p>
+          </div>
+        `,
+      );
+      return;
+    }
+
+    if (auth.status !== 'unauthenticated') return;
+
+    const suggestedChanged = auth.suggestedUsername !== this.lastSuggestedUsername;
+    if (suggestedChanged) {
+      this.lastSuggestedUsername = auth.suggestedUsername;
+      this.loginDraft = auth.suggestedUsername;
+    }
+
+    const key = [
+      'unauthenticated',
+      this.joinCode,
+      this.preferWatch ? '1' : '0',
+      this.loginPending ? '1' : '0',
+      st.recentUsers.join(','),
+    ].join('|');
+
+    if (key === this.lastAuthGateKey && this.authGateEl.childElementCount > 0) {
+      if (suggestedChanged) {
+        const input = this.authGateEl.querySelector<HTMLInputElement>('input[data-input="login-username"]');
+        if (input) input.value = this.loginDraft;
+      }
+      return;
+    }
+    this.lastAuthGateKey = key;
+
+    const inviteHtml = this.joinCode
+      ? `<div class="auth-invite-pill">登录后将${this.preferWatch ? '观战' : '加入'}房间 <strong>${escapeHtml(this.joinCode)}</strong></div>`
+      : '';
+
+    const recentHtml =
+      st.recentUsers.length > 0
+        ? `<div class="recent-row">
+             <span class="recent-label">最近登录</span>
+             ${st.recentUsers
+               .map(
+                 (name) =>
+                   `<button type="button" class="ui-ghost" data-act="quick-login" data-username="${escapeAttr(name)}">${escapeHtml(name)}</button>`,
+               )
+               .join('')}
+           </div>`
+        : '';
+
+    this.setHtml(
+      this.authGateEl,
+      `
+        <div class="modal-card auth-gate-card" role="dialog" aria-modal="true" aria-label="球手登录">
+          <div class="brand-eyebrow">CLUB ENTRY · 球厅入场</div>
+          <h2>登录球手账号</h2>
+          ${inviteHtml}
+          <p class="modal-desc">已为你生成默认随机用户名，可直接登录或自行修改；下次输入相同用户名即可登录并同步战绩。</p>
+          <div class="auth-input-row">
+            <input
+              class="text-input"
+              data-input="login-username"
+              maxlength="16"
+              autocomplete="username"
+              value="${escapeAttr(this.loginDraft)}"
+              placeholder="输入 1-16 位用户名"
+            />
+            <button type="button" class="ui-ghost auth-reroll-btn" data-act="reroll-username" title="换一个随机用户名">
+              ${ICONS.replay}<span>换一个</span>
+            </button>
+          </div>
+          <div class="login-error ${this.loginError ? '' : 'hidden'}" data-role="login-error">${escapeHtml(this.loginError)}</div>
+          <div class="modal-actions">
+            <button type="button" class="ui-btn ui-btn--primary ui-btn--block" data-act="login" ${this.loginPending ? 'disabled' : ''}>
+              ${this.loginPending ? '登录中...' : '登录进入球厅'}
+            </button>
+          </div>
+          ${recentHtml}
+        </div>
+      `,
+    );
+  }
+
   private ensureValidDrill(): void {
     const valid = drillsForVariant(this.selectedVariant);
     if (!valid.some(([id]) => id === this.selectedDrill)) {
       this.selectedDrill = 'standard';
     }
+  }
+
+  private renderTierAndSetupRows(variant: GameVariant, showHandicap = false): string {
+    const tierPills = TABLE_TIERS.map((tier) => {
+      const def = getTableTier(tier);
+      const tdf = computeTableTdf(resolveTableSpec(variant, tier)).toFixed(2);
+      return `<button class="pill tier-pill ${this.selectedTableTier === tier ? 'active' : ''}" data-tier="${tier}" title="${escapeAttr(def.subtitle)}">
+        <span>${def.shortLabel}</span><small>TDF ${tdf}</small>
+      </button>`;
+    }).join('');
+
+    const setupPills = SETUP_MODES.map((m) => {
+      const def = getSetupMode(m);
+      return `<button class="pill ${this.selectedSetupMode === m ? 'active' : ''}" data-setup="${m}" title="${escapeAttr(def.subtitle)}">${def.shortLabel}</button>`;
+    }).join('');
+
+    const handicapHtml = showHandicap
+      ? `<div class="field compact-field">
+           <label>实力让局 / 让分 (Handicap)</label>
+           <div class="pill-row">
+             <button class="pill ${!this.onlineHandicap ? 'active' : ''}" data-handicap="off">平打对决</button>
+             <button class="pill ${this.onlineHandicap ? 'active' : ''}" data-handicap="on" ${this.selectedPlayers > 2 ? 'disabled title="让分仅支持双人对战"' : ''}>按积分让分</button>
+           </div>
+         </div>`
+      : '';
+
+    return `
+      <div class="tier-setup-grid">
+        <div class="field compact-field">
+          <label>球台难度 (TDF)</label>
+          <div class="pill-row compact-pills">${tierPills}</div>
+        </div>
+        <div class="field compact-field">
+          <label>器材配置</label>
+          <div class="pill-row compact-pills">${setupPills}</div>
+        </div>
+      </div>
+      ${handicapHtml}
+    `;
   }
 
   private renderMenu(st: HudState): void {
@@ -1159,6 +1502,11 @@ export class Hud {
     const user = st.user;
     const unlocks = st.unlocks;
     const spec = getVariant(this.selectedVariant);
+    const todaySpec = this.getTodayDailySpec();
+    const todayRec = user?.economy.dailyHistory[todaySpec.dateKey];
+    const examSig = user
+      ? EXAM_IDS.map((id) => `${user.economy.examBest[id]?.bestScore ?? 0}:${user.economy.examBest[id]?.bestGrade ?? ''}`).join(',')
+      : '';
     const hasJoinCode = this.joinCode.trim().length === 5;
     const key = [
       this.selectedVariant,
@@ -1167,11 +1515,27 @@ export class Hud {
       this.selectedBestOf,
       this.selectedDiff,
       this.selectedDrill,
+      this.selectedTableTier,
+      this.selectedSetupMode,
+      this.onlineHandicap ? '1' : '0',
+      this.selectedGhostId,
+      this.selectedGhostRace,
       savedRoomCode ?? '',
       quality,
       user?.key ?? '',
       user?.username ?? '',
       user?.stats.rating ?? 0,
+      user?.stats.wins ?? 0,
+      user?.stats.losses ?? 0,
+      user?.economy.chips ?? 0,
+      user?.economy.orderOfMerit ?? 0,
+      user?.economy.trophies.join(',') ?? '',
+      todayRec?.cleared ? `1:${todayRec.grade}:${todayRec.shotsTaken}` : '0',
+      examSig,
+      st.settings.cueStyle,
+      st.settings.handGesture,
+      st.settings.bridgeAccessory,
+      st.settings.clothStyle,
       unlocks.unlockedAchievementCount,
       unlocks.totalAchievementCount,
       hasJoinCode ? '1' : '0',
@@ -1184,17 +1548,15 @@ export class Hud {
     const drills = drillsForVariant(this.selectedVariant);
     const isChase = spec.carryScores;
     const isThreePlayer = this.selectedPlayers === 3;
+    const trophyCount = user?.economy.trophies.length ?? 0;
 
     const accountCornerHtml = user
       ? `<button class="ui-ghost menu-corner-btn" data-act="open-drawer" data-drawer="account">
            <span class="corner-avatar">${escapeHtml(Array.from(user.username)[0]?.toUpperCase() ?? 'P')}</span>
            <span class="corner-label">${escapeHtml(user.username)}</span>
-           <span class="corner-meta">${user.stats.rating}</span>
+           <span class="corner-meta">${user.stats.rating} · 💰${user.economy.chips}</span>
          </button>`
-      : `<button class="ui-ghost menu-corner-btn" data-act="open-drawer" data-drawer="account">
-           ${ICONS.user}
-           <span class="corner-label">登录</span>
-         </button>`;
+      : '';
 
     const rejoinHtml = savedRoomCode
       ? `<div class="rejoin-strip">
@@ -1237,6 +1599,7 @@ export class Hud {
             .join('')}
         </div>
         <div class="ui-seg-group">${boButtons}</div>
+        ${this.renderTierAndSetupRows(this.selectedVariant, false)}
         <button class="ui-btn ui-btn--primary ui-btn--block" data-act="start-ai">${aiStartLabel}</button>
       `;
     } else if (this.menuTab === 'practice') {
@@ -1249,13 +1612,15 @@ export class Hud {
             )
             .join('')}
         </div>
+        ${this.renderTierAndSetupRows(this.selectedVariant, false)}
         <button class="ui-btn ui-btn--primary ui-btn--block" data-act="start-practice">开始${spec.nameZh}练习</button>
       `;
-    } else {
+    } else if (this.menuTab === 'online') {
       const primaryJoin = hasJoinCode && !this.preferWatch;
       const primaryWatch = hasJoinCode && this.preferWatch;
       controlsHtml = `
         <div class="ui-seg-group">${boButtons}</div>
+        ${this.renderTierAndSetupRows(this.selectedVariant, true)}
         <button class="ui-btn ${hasJoinCode ? '' : 'ui-btn--primary'} ui-btn--block" data-act="create-online">${createOnlineLabel}</button>
         <div class="online-join-row">
           <input class="text-input code-input" data-input="code" maxlength="5" value="${escapeAttr(this.joinCode)}" placeholder="5位房间码" />
@@ -1263,7 +1628,149 @@ export class Hud {
           <button class="ui-btn ${primaryWatch ? 'ui-btn--primary' : ''}" data-act="spectate-online">${ICONS.spectate}<span>观战</span></button>
         </div>
       `;
+    } else if (this.menuTab === 'tour') {
+      const chips = user?.economy.chips ?? 0;
+      const merit = user?.economy.orderOfMerit ?? 0;
+      const showStipend = Boolean(user && chips < FREE_CLUB_STIPEND_FLOOR);
+      const setupPills = SETUP_MODES.map((m) => {
+        const def = getSetupMode(m);
+        return `<button class="pill ${this.selectedSetupMode === m ? 'active' : ''}" data-setup="${m}">${def.label}</button>`;
+      }).join('');
+
+      const eventCards = TOUR_EVENT_IDS.map((id) => {
+        const ev = getTourEvent(id);
+        const trophy = getTrophyDef(ev.trophyId);
+        const tier = getTableTier(ev.tableTier);
+        const tdf = computeTableTdf(resolveTableSpec(ev.variant, ev.tableTier)).toFixed(2);
+        const totalPrize = ev.roundPrizes[0] + ev.roundPrizes[1] + ev.roundPrizes[2];
+        const earned = Boolean(user?.economy.trophies.includes(ev.trophyId));
+        const lockedByMerit = ev.minOrderOfMerit > 0 && merit < ev.minOrderOfMerit;
+        const variantZh = getVariant(ev.variant).nameZh;
+
+        return `
+          <div class="tour-card ${earned ? 'won' : ''} ${lockedByMerit ? 'locked' : ''}">
+            <div class="tour-card-top">
+              <div>
+                <div class="tour-title">${ev.title} ${earned ? '<span class="trophy-won-pill">已夺冠</span>' : ''}</div>
+                <div class="tour-meta">${variantZh} · BO${ev.bestOf} · ${tier.shortLabel} (TDF ${tdf})</div>
+              </div>
+              <span class="trophy-chip" style="--trophy-c:${trophy.accentHex}">${trophy.shortLabel}</span>
+            </div>
+            <div class="tour-card-bot">
+              <div class="tour-reqs">
+                <span>报名费 <strong>${ev.buyIn}</strong></span>
+                <span>总奖金 <strong>${totalPrize}</strong></span>
+                ${ev.minOrderOfMerit > 0 ? `<span class="${lockedByMerit ? 'req-miss' : ''}">门槛 ${ev.minOrderOfMerit} 积分</span>` : '<span>无门槛</span>'}
+              </div>
+              <button class="ui-btn ui-btn--sm ${lockedByMerit ? 'is-locked' : 'ui-btn--primary'}" data-start-tour="${ev.id}">
+                ${lockedByMerit ? '未达积分' : '报名参赛'}
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      controlsHtml = `
+        <div class="tour-bankroll">
+          <span>筹码 <strong>${chips}</strong></span>
+          <span>奖金积分 <strong>${merit}</strong></span>
+          <span>奖杯 <strong>${trophyCount}/${TROPHY_IDS.length}</strong></span>
+          ${showStipend ? '<button class="ui-btn ui-btn--sm ui-btn--primary" data-act="claim-stipend">领免费补贴</button>' : ''}
+        </div>
+        <div class="field compact-field">
+          <label>巡回赛器材配置</label>
+          <div class="pill-row">${setupPills}</div>
+        </div>
+        <div class="tour-list">${eventCards}</div>
+      `;
+    } else {
+      const dailyTier = getTableTier(todaySpec.tableTier);
+      const dailyVariantZh = getVariant(todaySpec.variant).nameZh;
+      const dailyBadge = todayRec?.cleared
+        ? `<span class="grade-badge ${EXAM_GRADE_BADGE[todayRec.grade].cls}">已通关 · ${EXAM_GRADE_BADGE[todayRec.grade].label} (${todayRec.shotsTaken}杆)</span>`
+        : `<span class="grade-badge grade-none">今日未通关</span>`;
+
+      const ghostDef = getGhostDef(this.selectedGhostId);
+      const ghostWins = user?.economy.ghostWinsById[this.selectedGhostId] ?? 0;
+      const ghostPills = GHOST_IDS.map((gid) => {
+        const g = getGhostDef(gid);
+        return `<button class="pill ${this.selectedGhostId === gid ? 'active' : ''}" data-ghost="${gid}">${g.shortLabel}</button>`;
+      }).join('');
+      const ghostRacePills = [3, 5, 7]
+        .map(
+          (r) =>
+            `<button class="pill ${this.selectedGhostRace === r ? 'active' : ''}" data-ghost-race="${r}">抢${r}</button>`,
+        )
+        .join('');
+      const ghostTierPills = TABLE_TIERS.map((tier) => {
+        const def = getTableTier(tier);
+        return `<button class="pill ${this.selectedTableTier === tier ? 'active' : ''}" data-tier="${tier}">${def.shortLabel}</button>`;
+      }).join('');
+
+      const examCards = EXAM_IDS.map((eid) => {
+        const ex = getExamDef(eid);
+        const rec = user?.economy.examBest[eid];
+        const grade: ExamGrade = rec?.bestGrade ?? 'none';
+        const gBadge = EXAM_GRADE_BADGE[grade];
+        const tier = getTableTier(ex.tableTier);
+        return `
+          <div class="exam-card ${grade !== 'none' ? 'passed' : ''}">
+            <div class="exam-card-head">
+              <span class="exam-card-title">${ex.shortLabel}</span>
+              <span class="grade-badge ${gBadge.cls}">${rec ? `${gBadge.label} ${rec.bestScore}` : '未考'}</span>
+            </div>
+            <div class="exam-card-meta">${getVariant(ex.variant).nameZh} · ${tier.shortLabel}</div>
+            <button class="ui-btn ui-btn--sm ui-btn--primary" data-start-exam="${ex.id}">参加考级</button>
+          </div>
+        `;
+      }).join('');
+
+      controlsHtml = `
+        <div class="challenge-stack">
+          <div class="challenge-card daily-card">
+            <div class="challenge-head">
+              <div>
+                <div class="challenge-eyebrow">DAILY CHALLENGE · ${todaySpec.dateKey}</div>
+                <div class="challenge-title">每日确定性残局</div>
+              </div>
+              ${dailyBadge}
+            </div>
+            <div class="challenge-meta">${dailyVariantZh} · ${dailyTier.shortLabel} · 标准杆 ${todaySpec.parShots} 杆 · 奖励 ${todaySpec.rewardChips} 筹码</div>
+            <button class="ui-btn ui-btn--sm ui-btn--primary ui-btn--block" data-act="start-daily">开始今日挑战</button>
+          </div>
+
+          <div class="challenge-card ghost-card">
+            <div class="challenge-head">
+              <div>
+                <div class="challenge-eyebrow">PLAYING THE GHOST</div>
+                <div class="challenge-title">打幽灵清台赛</div>
+              </div>
+              <span class="challenge-stat">胜场 ${ghostWins} · 胜奖 ${ghostDef.rewardChipsPerWin} 筹码</span>
+            </div>
+            <div class="pill-row compact-pills">${ghostPills}</div>
+            <div class="ghost-sub-controls">
+              <div class="pill-row compact-pills">${ghostRacePills}</div>
+              <div class="pill-row compact-pills">${ghostTierPills}</div>
+            </div>
+            <button class="ui-btn ui-btn--sm ui-btn--primary ui-btn--block" data-act="start-ghost">迎战${ghostDef.shortLabel}</button>
+          </div>
+
+          <div class="challenge-card exam-panel">
+            <div class="challenge-head">
+              <div>
+                <div class="challenge-eyebrow">PAT / BU CERTIFICATION</div>
+                <div class="challenge-title">PAT / BU 考级认证</div>
+              </div>
+              <span class="challenge-stat">6 项专项考核</span>
+            </div>
+            <div class="exam-grid">${examCards}</div>
+          </div>
+        </div>
+      `;
     }
+
+    const showVariantSelector = this.menuTab === 'ai' || this.menuTab === 'practice' || this.menuTab === 'online';
+    const isWideMenu = this.menuTab === 'tour' || this.menuTab === 'challenge';
 
     this.menuEl.innerHTML = `
       <div class="menu-topbar">
@@ -1278,6 +1785,10 @@ export class Hud {
             <span class="corner-label">馆藏</span>
             <span class="corner-meta">${unlocks.unlockedAchievementCount}/${unlocks.totalAchievementCount}</span>
           </button>
+          <button class="ui-ghost menu-corner-btn" data-act="open-hub" data-hub="trophies">
+            <span class="corner-label">荣誉</span>
+            <span class="corner-meta">${trophyCount}/${TROPHY_IDS.length}</span>
+          </button>
           <button class="ui-ghost menu-corner-btn" data-act="open-drawer" data-drawer="settings">
             ${ICONS.sliders}
             <span class="corner-label">${QUALITY_LABEL_ZH[quality]}</span>
@@ -1285,29 +1796,35 @@ export class Hud {
         </div>
       </div>
 
-      <div class="menu-launch">
+      <div class="menu-launch ${isWideMenu ? 'is-wide' : ''}">
         ${rejoinHtml}
-        <div class="ui-seg-group menu-family-group">
-          <button class="ui-seg ${this.selectedVariant === 'snooker' ? 'is-active' : ''}" data-preset="snooker">斯诺克</button>
-          <button class="ui-seg ${this.selectedVariant === 'chinese8' ? 'is-active' : ''}" data-preset="chinese8">中式八球</button>
-          <button class="ui-seg ${this.selectedVariant === 'cards' ? 'is-active' : ''}" data-preset="cards">卡牌八球</button>
-          <button class="ui-seg ${isChase ? 'is-active' : ''}" data-family="chase">追分</button>
-        </div>
-        <div class="chase-subrow ${isChase ? '' : 'hidden'}" data-role="chase-options">
-          <div class="ui-seg-group">
-            <button class="ui-seg ${this.selectedVariant === 'chase9' ? 'is-active' : ''}" data-preset="chase9">9球</button>
-            <button class="ui-seg ${this.selectedVariant === 'chase6' ? 'is-active' : ''}" data-preset="chase6">6球</button>
-            <button class="ui-seg ${this.selectedVariant === 'chase4' ? 'is-active' : ''}" data-preset="chase4">4球</button>
-          </div>
-          <div class="ui-seg-group">
-            <button class="ui-seg ${this.selectedPlayers === 2 ? 'is-active' : ''}" data-players="2">2人</button>
-            <button class="ui-seg ${this.selectedPlayers === 3 ? 'is-active' : ''}" data-players="3">3人</button>
-          </div>
-        </div>
+        ${
+          showVariantSelector
+            ? `<div class="ui-seg-group menu-family-group">
+                 <button class="ui-seg ${this.selectedVariant === 'snooker' ? 'is-active' : ''}" data-preset="snooker">斯诺克</button>
+                 <button class="ui-seg ${this.selectedVariant === 'chinese8' ? 'is-active' : ''}" data-preset="chinese8">中式八球</button>
+                 <button class="ui-seg ${this.selectedVariant === 'cards' ? 'is-active' : ''}" data-preset="cards">卡牌八球</button>
+                 <button class="ui-seg ${isChase ? 'is-active' : ''}" data-family="chase">追分</button>
+               </div>
+               <div class="chase-subrow ${isChase ? '' : 'hidden'}" data-role="chase-options">
+                 <div class="ui-seg-group">
+                   <button class="ui-seg ${this.selectedVariant === 'chase9' ? 'is-active' : ''}" data-preset="chase9">9球</button>
+                   <button class="ui-seg ${this.selectedVariant === 'chase6' ? 'is-active' : ''}" data-preset="chase6">6球</button>
+                   <button class="ui-seg ${this.selectedVariant === 'chase4' ? 'is-active' : ''}" data-preset="chase4">4球</button>
+                 </div>
+                 <div class="ui-seg-group">
+                   <button class="ui-seg ${this.selectedPlayers === 2 ? 'is-active' : ''}" data-players="2">2人</button>
+                   <button class="ui-seg ${this.selectedPlayers === 3 ? 'is-active' : ''}" data-players="3">3人</button>
+                 </div>
+               </div>`
+            : ''
+        }
         <div class="ui-seg-group">
           <button class="ui-seg ${this.menuTab === 'ai' ? 'is-active' : ''}" data-tab="ai">对战 AI</button>
-          <button class="ui-seg ${this.menuTab === 'practice' ? 'is-active' : ''}" data-tab="practice">单人练习</button>
-          <button class="ui-seg ${this.menuTab === 'online' ? 'is-active' : ''}" data-tab="online">${isThreePlayer ? '三人联机' : '联机对战'}</button>
+          <button class="ui-seg ${this.menuTab === 'practice' ? 'is-active' : ''}" data-tab="practice">练习</button>
+          <button class="ui-seg ${this.menuTab === 'online' ? 'is-active' : ''}" data-tab="online">${isThreePlayer ? '三人联机' : '联机'}</button>
+          <button class="ui-seg ${this.menuTab === 'tour' ? 'is-active' : ''}" data-tab="tour">巡回赛</button>
+          <button class="ui-seg ${this.menuTab === 'challenge' ? 'is-active' : ''}" data-tab="challenge">考级挑战</button>
         </div>
         <div class="menu-controls">${controlsHtml}</div>
       </div>
@@ -1316,7 +1833,9 @@ export class Hud {
 
   private renderLobby(st: HudState): void {
     const spec = getVariant(st.variant);
+    const tier = getTableTier(st.tableTier);
     const matchTag = spec.carryScores ? `共 ${st.bestOf} 局` : `BEST OF ${st.bestOf}`;
+    const setupTag = st.setupMode === 'open' ? '开放球包' : '统一器材';
     const isSpectator = st.role === 'spectator';
     const seatRows: string[] = [];
     for (let i = 0; i < st.playerCount; i++) {
@@ -1331,6 +1850,10 @@ export class Hud {
       `);
     }
 
+    const handicapLine = st.handicapPlan?.enabled
+      ? `<div class="handicap-banner">${escapeHtml(st.handicapPlan.description)}</div>`
+      : '';
+
     const spectatorStripHtml =
       st.spectators.length > 0
         ? `<div class="spectator-strip">
@@ -1339,9 +1862,8 @@ export class Hud {
            </div>`
         : '';
 
-    const eyebrow = isSpectator
-      ? `观战席 · ${spec.nameZh} · ${st.playerCount}人 · ${matchTag}`
-      : `${spec.nameZh} · ${st.playerCount}人 · ${matchTag}`;
+    const eyebrowBase = `${spec.nameZh} · ${st.playerCount}人 · ${matchTag} · ${tier.shortLabel} (TDF ${st.tableTdf.toFixed(2)}) · ${setupTag}`;
+    const eyebrow = isSpectator ? `观战席 · ${eyebrowBase}` : eyebrowBase;
 
     const desc = isSpectator
       ? `你正在观战席等候，${st.playerCount}位球手全部入座后将自动进入球台观战。`
@@ -1363,6 +1885,7 @@ export class Hud {
         <div class="brand-eyebrow">${eyebrow}</div>
         <div class="room-code">${st.roomCode || '-----'}</div>
         <p class="modal-desc">${desc}</p>
+        ${handicapLine}
         <div class="seat-list">${seatRows.join('')}</div>
         ${spectatorStripHtml}
         <div class="modal-actions">${actionsHtml}</div>
@@ -1379,7 +1902,8 @@ export class Hud {
 
     this.hudEl.dataset.declutter = st.drawing ? 'drawing' : st.sightFocus ? 'focus' : 'none';
 
-    const isChase = spec.family === 'chase';
+    const isChallengeMode = st.mode === 'exam' || st.mode === 'ghost' || st.mode === 'daily';
+    const isChase = spec.family === 'chase' && !isChallengeMode;
     n.sbDuel.classList.toggle('hidden', isChase);
     n.sbChase.classList.toggle('hidden', !isChase);
 
@@ -1397,18 +1921,6 @@ export class Hud {
     let bannerTone: 'gold' | 'warn' | 'foul' = 'gold';
 
     if (!isChase) {
-      const p0 = st.players[0]?.name || 'Player 1';
-      const p1 = st.players[1]?.name || 'Player 2';
-      n.sbP0.classList.toggle('is-active', g.turn === 0 && g.phase !== 'over');
-      n.sbP1.classList.toggle('is-active', g.turn === 1 && g.phase !== 'over');
-      n.sbP0Name.textContent = p0;
-      n.sbP1Name.textContent = p1;
-      n.sbS0.textContent = String(g.scores[0]);
-      n.sbS1.textContent = String(g.scores[1]);
-      n.sbF0.textContent = String(g.frames[0]);
-      n.sbBo.textContent = ` · BO${st.bestOf} · `;
-      n.sbF1.textContent = String(g.frames[1]);
-
       n.sbDuelSpec.classList.toggle('hidden', !showSpecPill);
       if (showSpecPill) {
         n.sbDuelSpec.classList.toggle('is-spectating', isSpectator);
@@ -1422,75 +1934,233 @@ export class Hud {
         n.sbDuelNetMs.textContent = rttLabel;
       }
 
-      if (spec.family === 'snooker') {
+      if (st.mode === 'exam' && st.activeExam) {
+        const ex = st.activeExam;
+        const def = getExamDef(ex.examId);
+        n.sbP0.classList.toggle('is-active', !ex.finished);
+        n.sbP1.classList.remove('is-active');
+        n.sbP0Name.textContent = st.players[0]?.name || '考生';
+        n.sbP1Name.textContent = def.shortLabel;
+        n.sbS0.textContent = String(ex.score);
+        n.sbS1.textContent = '100';
+        n.sbF0.textContent = '';
+        n.sbCenterSep.classList.add('hidden');
+        n.sbBo.textContent = `考级 ${ex.stepIndex + 1}/${ex.totalSteps}`;
+        n.sbF1.textContent = '';
         updateSuitBadge(n.sbP0Suit, null);
         updateSuitBadge(n.sbP1Suit, null);
+        bannerText = ex.step.goalText;
+        bannerTone = 'gold';
 
-        const targetInfo = describeTarget(g, st.nominated);
-        n.sbTargetDot.classList.remove('hidden');
-        n.sbTargetDot.style.background = targetInfo.color;
-        n.sbTargetBall.classList.add('hidden');
-        n.sbTargetLabel.textContent = targetInfo.label;
-
-        n.sbBreakWrap.classList.toggle('hidden', g.breakPts <= 0);
-        if (g.breakPts > 0) n.sbBreak.textContent = String(g.breakPts);
-
-        const rem = pointsRemaining(g);
-        n.sbRemWrap.classList.remove('hidden');
-        n.sbRemPrefix.textContent = '余';
-        n.sbRem.textContent = String(rem);
-        n.sbC8Strip.classList.add('hidden');
-
-        const diff = Math.abs(g.scores[0] - g.scores[1]);
-        if (g.phase !== 'over' && g.freeBall) {
-          bannerText = '自由球权 · 可指定任意彩球';
-          bannerTone = 'gold';
-        } else if (g.phase !== 'over' && diff > rem) {
-          bannerText = `需做斯诺克 · 差 ${diff - rem} 分`;
-          bannerTone = 'warn';
-        }
-      } else {
-        updateSuitBadge(n.sbP0Suit, g.suits[0] ?? 'open');
-        updateSuitBadge(n.sbP1Suit, g.suits[1] ?? 'open');
-        n.sbBreakWrap.classList.add('hidden');
-        n.sbTargetDot.classList.add('hidden');
-
-        const activeSuit = g.suits[g.turn] ?? 'open';
-        if (g.phase === 'over') {
+        if (spec.family === 'snooker') {
+          const targetInfo = describeTarget(g, st.nominated);
+          n.sbTargetDot.classList.remove('hidden');
+          n.sbTargetDot.style.background = targetInfo.color;
           n.sbTargetBall.classList.add('hidden');
-          n.sbTargetLabel.textContent = '本局结束';
-          n.sbRemWrap.classList.add('hidden');
-          n.sbC8Strip.classList.add('hidden');
-        } else if (activeSuit === 'open') {
-          n.sbTargetBall.classList.add('hidden');
-          n.sbTargetLabel.textContent = '自由球';
+          n.sbTargetLabel.textContent = targetInfo.label;
+          n.sbBreakWrap.classList.toggle('hidden', g.breakPts <= 0);
+          if (g.breakPts > 0) n.sbBreak.textContent = String(g.breakPts);
           n.sbRemWrap.classList.remove('hidden');
           n.sbRemPrefix.textContent = '余';
-          n.sbRem.textContent = `${pointsRemaining(g)}球`;
+          n.sbRem.textContent = String(pointsRemaining(g));
           n.sbC8Strip.classList.add('hidden');
         } else {
-          const rangeStart = activeSuit === 'solids' ? 1 : 9;
-          const rangeEnd = activeSuit === 'solids' ? 7 : 15;
-          const left: number[] = [];
-          for (let b = rangeStart; b <= rangeEnd; b++) {
-            if (g.on[b]) left.push(b);
-          }
-          if (left.length === 0) {
-            updateMiniBall({ el: n.sbTargetBall, num: n.sbTargetBallNum }, spec, 8, { target: true });
-            n.sbTargetLabel.textContent = '黑8';
-            n.sbRemWrap.classList.add('hidden');
-            n.sbC8Strip.classList.add('hidden');
+          const targets = ballsOn(g);
+          const lowest = targets[0] ?? -1;
+          n.sbTargetDot.classList.add('hidden');
+          n.sbBreakWrap.classList.add('hidden');
+          n.sbRemWrap.classList.add('hidden');
+          if (lowest > 0) {
+            updateMiniBall({ el: n.sbTargetBall, num: n.sbTargetBallNum }, spec, lowest, { target: true });
+            n.sbTargetLabel.textContent = `${lowest}号`;
           } else {
             n.sbTargetBall.classList.add('hidden');
-            n.sbTargetLabel.textContent = activeSuit === 'solids' ? '全色' : '花色';
+            n.sbTargetLabel.textContent = '完成';
+          }
+          n.sbC8Strip.classList.toggle('hidden', targets.length <= 1);
+          for (let i = 0; i < 7; i++) {
+            const slot = n.sbC8Balls[i];
+            if (i < targets.length) {
+              updateMiniBall(slot, spec, targets[i], { target: targets[i] === lowest });
+            } else {
+              slot.el.classList.add('hidden');
+            }
+          }
+        }
+      } else if (st.mode === 'daily' && st.activeDaily) {
+        const d = st.activeDaily;
+        n.sbP0.classList.toggle('is-active', !d.finished);
+        n.sbP1.classList.remove('is-active');
+        n.sbP0Name.textContent = st.players[0]?.name || '挑战者';
+        n.sbP1Name.textContent = '标准杆';
+        n.sbS0.textContent = String(d.shotsTaken);
+        n.sbS1.textContent = String(d.spec.parShots);
+        n.sbF0.textContent = '';
+        n.sbCenterSep.classList.add('hidden');
+        n.sbBo.textContent = `每日残局 · PAR ${d.spec.parShots}`;
+        n.sbF1.textContent = '';
+        updateSuitBadge(n.sbP0Suit, null);
+        updateSuitBadge(n.sbP1Suit, null);
+        bannerText = `每日残局 · 第 ${d.shotsTaken} 杆 / Par ${d.spec.parShots}`;
+        bannerTone = 'gold';
+
+        if (spec.family === 'snooker') {
+          const targetInfo = describeTarget(g, st.nominated);
+          n.sbTargetDot.classList.remove('hidden');
+          n.sbTargetDot.style.background = targetInfo.color;
+          n.sbTargetBall.classList.add('hidden');
+          n.sbTargetLabel.textContent = targetInfo.label;
+          n.sbBreakWrap.classList.add('hidden');
+          n.sbRemWrap.classList.remove('hidden');
+          n.sbRemPrefix.textContent = '余';
+          n.sbRem.textContent = String(pointsRemaining(g));
+          n.sbC8Strip.classList.add('hidden');
+        } else {
+          const targets = ballsOn(g);
+          const lowest = targets[0] ?? -1;
+          n.sbTargetDot.classList.add('hidden');
+          n.sbBreakWrap.classList.add('hidden');
+          n.sbRemWrap.classList.add('hidden');
+          if (lowest > 0) {
+            updateMiniBall({ el: n.sbTargetBall, num: n.sbTargetBallNum }, spec, lowest, { target: true });
+            n.sbTargetLabel.textContent = `${lowest}号`;
+          } else {
+            n.sbTargetBall.classList.add('hidden');
+            n.sbTargetLabel.textContent = '清台';
+          }
+          n.sbC8Strip.classList.toggle('hidden', targets.length <= 1);
+          for (let i = 0; i < 7; i++) {
+            const slot = n.sbC8Balls[i];
+            if (i < targets.length) {
+              updateMiniBall(slot, spec, targets[i], { target: targets[i] === lowest });
+            } else {
+              slot.el.classList.add('hidden');
+            }
+          }
+        }
+      } else if (st.mode === 'ghost' && st.activeGhost) {
+        const gh = st.activeGhost.ghost;
+        n.sbP0.classList.toggle('is-active', !gh.over);
+        n.sbP1.classList.remove('is-active');
+        n.sbP0Name.textContent = st.players[0]?.name || '挑战者';
+        n.sbP1Name.textContent = '幽灵 (Ghost)';
+        n.sbS0.textContent = String(gh.playerRacks);
+        n.sbS1.textContent = String(gh.ghostRacks);
+        n.sbF0.textContent = '';
+        n.sbCenterSep.classList.add('hidden');
+        n.sbBo.textContent = `GHOST · 抢${gh.raceTo}`;
+        n.sbF1.textContent = '';
+        updateSuitBadge(n.sbP0Suit, null);
+        updateSuitBadge(n.sbP1Suit, null);
+        if (gh.currentStreak > 0) {
+          bannerText = `打幽灵 · 当前连清 ${gh.currentStreak} 盘`;
+          bannerTone = 'gold';
+        }
+        const targets = ballsOn(g);
+        const lowest = targets[0] ?? -1;
+        n.sbTargetDot.classList.add('hidden');
+        n.sbBreakWrap.classList.add('hidden');
+        n.sbRemWrap.classList.add('hidden');
+        if (lowest > 0) {
+          updateMiniBall({ el: n.sbTargetBall, num: n.sbTargetBallNum }, spec, lowest, { target: true });
+          n.sbTargetLabel.textContent = `${lowest}号`;
+        } else {
+          n.sbTargetBall.classList.add('hidden');
+          n.sbTargetLabel.textContent = '本盘结束';
+        }
+        n.sbC8Strip.classList.toggle('hidden', targets.length <= 1);
+        for (let i = 0; i < 7; i++) {
+          const slot = n.sbC8Balls[i];
+          if (i < targets.length) {
+            updateMiniBall(slot, spec, targets[i], { target: targets[i] === lowest });
+          } else {
+            slot.el.classList.add('hidden');
+          }
+        }
+      } else {
+        const p0 = st.players[0]?.name || 'Player 1';
+        const p1 = st.players[1]?.name || 'Player 2';
+        n.sbP0.classList.toggle('is-active', g.turn === 0 && g.phase !== 'over');
+        n.sbP1.classList.toggle('is-active', g.turn === 1 && g.phase !== 'over');
+        n.sbP0Name.textContent = p0;
+        n.sbP1Name.textContent = p1;
+        n.sbS0.textContent = String(g.scores[0]);
+        n.sbS1.textContent = String(g.scores[1]);
+        n.sbF0.textContent = String(g.frames[0]);
+        n.sbCenterSep.classList.remove('hidden');
+        n.sbBo.textContent = ` · BO${st.bestOf} · `;
+        n.sbF1.textContent = String(g.frames[1]);
+
+        if (spec.family === 'snooker') {
+          updateSuitBadge(n.sbP0Suit, null);
+          updateSuitBadge(n.sbP1Suit, null);
+
+          const targetInfo = describeTarget(g, st.nominated);
+          n.sbTargetDot.classList.remove('hidden');
+          n.sbTargetDot.style.background = targetInfo.color;
+          n.sbTargetBall.classList.add('hidden');
+          n.sbTargetLabel.textContent = targetInfo.label;
+
+          n.sbBreakWrap.classList.toggle('hidden', g.breakPts <= 0);
+          if (g.breakPts > 0) n.sbBreak.textContent = String(g.breakPts);
+
+          const rem = pointsRemaining(g);
+          n.sbRemWrap.classList.remove('hidden');
+          n.sbRemPrefix.textContent = '余';
+          n.sbRem.textContent = String(rem);
+          n.sbC8Strip.classList.add('hidden');
+
+          const diff = Math.abs(g.scores[0] - g.scores[1]);
+          if (g.phase !== 'over' && g.freeBall) {
+            bannerText = '自由球权 · 可指定任意彩球';
+            bannerTone = 'gold';
+          } else if (g.phase !== 'over' && diff > rem) {
+            bannerText = `需做斯诺克 · 差 ${diff - rem} 分`;
+            bannerTone = 'warn';
+          }
+        } else {
+          updateSuitBadge(n.sbP0Suit, g.suits[0] ?? 'open');
+          updateSuitBadge(n.sbP1Suit, g.suits[1] ?? 'open');
+          n.sbBreakWrap.classList.add('hidden');
+          n.sbTargetDot.classList.add('hidden');
+
+          const activeSuit = g.suits[g.turn] ?? 'open';
+          if (g.phase === 'over') {
+            n.sbTargetBall.classList.add('hidden');
+            n.sbTargetLabel.textContent = '本局结束';
             n.sbRemWrap.classList.add('hidden');
-            n.sbC8Strip.classList.remove('hidden');
-            for (let i = 0; i < 7; i++) {
-              const slot = n.sbC8Balls[i];
-              if (i < left.length) {
-                updateMiniBall(slot, spec, left[i]);
-              } else {
-                slot.el.classList.add('hidden');
+            n.sbC8Strip.classList.add('hidden');
+          } else if (activeSuit === 'open') {
+            n.sbTargetBall.classList.add('hidden');
+            n.sbTargetLabel.textContent = '自由球';
+            n.sbRemWrap.classList.remove('hidden');
+            n.sbRemPrefix.textContent = '余';
+            n.sbRem.textContent = `${pointsRemaining(g)}球`;
+            n.sbC8Strip.classList.add('hidden');
+          } else {
+            const rangeStart = activeSuit === 'solids' ? 1 : 9;
+            const rangeEnd = activeSuit === 'solids' ? 7 : 15;
+            const left: number[] = [];
+            for (let b = rangeStart; b <= rangeEnd; b++) {
+              if (g.on[b]) left.push(b);
+            }
+            if (left.length === 0) {
+              updateMiniBall({ el: n.sbTargetBall, num: n.sbTargetBallNum }, spec, 8, { target: true });
+              n.sbTargetLabel.textContent = '黑8';
+              n.sbRemWrap.classList.add('hidden');
+              n.sbC8Strip.classList.add('hidden');
+            } else {
+              n.sbTargetBall.classList.add('hidden');
+              n.sbTargetLabel.textContent = activeSuit === 'solids' ? '全色' : '花色';
+              n.sbRemWrap.classList.add('hidden');
+              n.sbC8Strip.classList.remove('hidden');
+              for (let i = 0; i < 7; i++) {
+                const slot = n.sbC8Balls[i];
+                if (i < left.length) {
+                  updateMiniBall(slot, spec, left[i]);
+                } else {
+                  slot.el.classList.add('hidden');
+                }
               }
             }
           }
@@ -1561,6 +2231,18 @@ export class Hud {
       }
     }
 
+    if (!bannerText && st.mode === 'tour' && st.activeTour && g.phase !== 'over') {
+      const ev = getTourEvent(st.activeTour.run.eventId);
+      const roundLabel =
+        st.activeTour.run.round === 0
+          ? '1/4 决赛'
+          : st.activeTour.run.round === 1
+            ? '半决赛'
+            : '冠军决赛';
+      bannerText = `${ev.title} · ${roundLabel}`;
+      bannerTone = 'gold';
+    }
+
     if (st.phase.kind === 'place') {
       const zone = g.inHandZone ?? (spec.table.marking === 'baulkD' ? 'd' : 'kitchen');
       bannerText = zone === 'd' ? 'D区摆球' : zone === 'kitchen' ? '开球线后摆球' : '全台自由球';
@@ -1584,12 +2266,13 @@ export class Hud {
     n.stanceOverhead.classList.toggle('is-active', st.cameraMode === 'overhead');
 
     const showPracticeUtils = st.mode === 'practice';
-    const hasAnyUtil = st.canReplay || showPracticeUtils;
+    const hasAnyUtil = st.canReplay || showPracticeUtils || isChallengeMode;
     n.toolbarUtils.classList.toggle('hidden', !hasAnyUtil);
     n.btnReplay.classList.toggle('hidden', !st.canReplay);
     n.btnUndo.classList.toggle('hidden', !showPracticeUtils);
     n.btnUndo.disabled = !st.canUndo;
     n.btnRerack.classList.toggle('hidden', !showPracticeUtils);
+    n.btnRetryChallenge.classList.toggle('hidden', !isChallengeMode);
 
     const showRest = st.phase.kind === 'aim';
     n.btnRest.classList.toggle('hidden', !showRest);
@@ -1605,7 +2288,7 @@ export class Hud {
     const showPower = st.phase.kind === 'aim' && (st.phase.stance === 'down' || st.phase.stance === 'overhead');
     n.power.classList.toggle('hidden', !showPower);
     n.power.classList.toggle('is-active', st.drawing);
-    const maxCueSpeed = spec.table.maxCueSpeed;
+    const maxCueSpeed = st.maxCueSpeed || spec.table.maxCueSpeed;
     const pct = st.drawing ? Math.min(100, Math.max(0, (st.power / maxCueSpeed) * 100)) : 0;
     const cancelZone = st.drawing && this.powerDragging && this.powerFrac <= 0.06;
     n.power.classList.toggle('is-cancel', cancelZone);
@@ -1836,6 +2519,7 @@ export class Hud {
           <li>开球后为自由球状态，合法打进全色 (1-7) 或花色 (9-15) 后确定各自花色组。</li>
           <li>清空本组目标球后击落 8 号黑球获胜；提前落 8 或击打 8 号犯规直接判负。</li>
           <li>开球犯规由对手在开球线后摆球，其余犯规对手获全台自由球；合法跳球不判犯规，跳出球台仍算犯规。</li>
+          ${variant === 'cards' ? '<li>卡牌八球：每杆出杆前双方各可打出 1 张手牌（干扰 / 解局 / 场地 / 反制）；进球后由对手补牌，手牌上限 3 张。</li>' : ''}
         </ul>
       `;
     } else {
@@ -1900,18 +2584,116 @@ export class Hud {
     this.overEl.classList.remove('hidden');
     const g = st.game;
     const spec = getVariant(g.variant);
-    const winnerName = st.players[st.phase.winner]?.name || `Player ${st.phase.winner + 1}`;
     const matchOver = st.phase.matchWinner >= 0;
+    const isSpectator = st.role === 'spectator';
+    const matchSummaryHtml = matchOver && !isSpectator ? renderMatchSummaryHtml(st.lastMatchSummary) : '';
+
+    if (st.mode === 'exam' && st.activeExam) {
+      const ex = st.activeExam;
+      const def = getExamDef(ex.examId);
+      const badge = EXAM_GRADE_BADGE[ex.grade];
+      this.setHtml(this.overEl, `
+        <div class="modal-card" style="text-align:center">
+          <div class="brand-eyebrow">PAT / BU EXAM · ${escapeHtml(def.title)}</div>
+          <h2><span class="grade-badge lg ${badge.cls}">${badge.label}</span> 总分 ${ex.score} / 100</h2>
+          <p class="modal-desc">${escapeHtml(ex.lastFeedback || def.subtitle)}</p>
+          ${matchSummaryHtml}
+          <div class="modal-actions">
+            <button class="ui-btn ui-btn--primary ui-btn--block" data-act="retry-challenge">重新考级</button>
+            <button class="ui-btn ui-btn--block" data-act="open-hub" data-hub="trophies">查看荣誉与考级</button>
+            <button class="ui-btn ui-btn--block" data-act="leave-menu">返回主菜单</button>
+          </div>
+        </div>
+      `);
+      return;
+    }
+
+    if (st.mode === 'daily' && st.activeDaily) {
+      const d = st.activeDaily;
+      const badge = EXAM_GRADE_BADGE[d.grade];
+      this.setHtml(this.overEl, `
+        <div class="modal-card" style="text-align:center">
+          <div class="brand-eyebrow">DAILY CHALLENGE · ${d.spec.dateKey}</div>
+          <h2>${d.cleared ? `残局通关 · <span class="grade-badge lg ${badge.cls}">${badge.label}</span>` : '残局挑战未过关'}</h2>
+          <p class="modal-desc">用杆 ${d.shotsTaken} 杆 / 标准杆 ${d.spec.parShots} 杆${d.hadFoul ? ' · 出现犯规' : ''}</p>
+          ${matchSummaryHtml}
+          <div class="modal-actions">
+            <button class="ui-btn ui-btn--primary ui-btn--block" data-act="retry-challenge">再次挑战</button>
+            <button class="ui-btn ui-btn--block" data-act="open-hub" data-hub="trophies">查看荣誉档案</button>
+            <button class="ui-btn ui-btn--block" data-act="leave-menu">返回主菜单</button>
+          </div>
+        </div>
+      `);
+      return;
+    }
+
+    if (st.mode === 'ghost' && st.activeGhost) {
+      const gh = st.activeGhost.ghost;
+      const def = getGhostDef(gh.ghostId);
+      const title = gh.over
+        ? gh.playerWon
+          ? '击败幽灵夺胜！'
+          : '幽灵赢下本场对决'
+        : st.phase.winner === 0
+          ? '清台击败幽灵！'
+          : '幽灵拿下本盘';
+      this.setHtml(this.overEl, `
+        <div class="modal-card" style="text-align:center">
+          <div class="brand-eyebrow">PLAYING THE GHOST · ${escapeHtml(def.title)}</div>
+          <h2>${title}</h2>
+          <p class="modal-desc">总比分 你 ${gh.playerRacks} : ${gh.ghostRacks} 幽灵 (抢 ${gh.raceTo}) · 最高连清 ${gh.bestStreak}<br/>${escapeHtml(st.activeGhost.lastFeedback)}</p>
+          ${gh.over ? matchSummaryHtml : ''}
+          <div class="modal-actions">
+            ${
+              gh.over
+                ? `<button class="ui-btn ui-btn--primary ui-btn--block" data-act="retry-challenge">再战幽灵 (Rematch)</button>`
+                : `<button class="ui-btn ui-btn--primary ui-btn--block" data-act="next-frame">继续下一盘 (Next Rack)</button>`
+            }
+            ${st.canReplay ? `<button class="ui-btn ui-btn--block" data-act="replay">回放上一杆</button>` : ''}
+            <button class="ui-btn ui-btn--block" data-act="leave-menu">返回主菜单</button>
+          </div>
+        </div>
+      `);
+      return;
+    }
+
+    if (st.mode === 'tour' && st.activeTour && matchOver) {
+      const run = st.activeTour.run;
+      const ev = getTourEvent(run.eventId);
+      const nextRoundLabel = run.round === 1 ? '半决赛' : '冠军决赛';
+      const title = run.wonTitle
+        ? `🏆 夺得「${ev.title}」冠军！`
+        : !run.completed
+          ? `晋级${nextRoundLabel}！`
+          : `止步本轮 · ${ev.title}`;
+      this.setHtml(this.overEl, `
+        <div class="modal-card" style="text-align:center">
+          <div class="brand-eyebrow">CAREER TOUR · ${escapeHtml(ev.title)}</div>
+          <h2>${escapeHtml(title)}</h2>
+          <p class="modal-desc">本次巡回赛累计获得 <strong>+${run.totalPrizeEarned}</strong> 筹码 · <strong>+${run.totalMeritEarned}</strong> 奖金积分</p>
+          ${matchSummaryHtml}
+          <div class="modal-actions">
+            ${
+              !run.completed
+                ? `<button class="ui-btn ui-btn--primary ui-btn--block" data-act="advance-tour">晋级下一轮 (${nextRoundLabel})</button>`
+                : `<button class="ui-btn ui-btn--primary ui-btn--block" data-act="retry-challenge">重新报名该赛事</button>`
+            }
+            <button class="ui-btn ui-btn--block" data-act="open-hub" data-hub="trophies">查看荣誉室</button>
+            ${st.canReplay ? `<button class="ui-btn ui-btn--block" data-act="replay">回放决胜一杆</button>` : ''}
+            <button class="ui-btn ui-btn--block" data-act="leave-menu">返回主菜单</button>
+          </div>
+        </div>
+      `);
+      return;
+    }
+
+    const winnerName = st.players[st.phase.winner]?.name || `Player ${st.phase.winner + 1}`;
     const matchWinnerName = matchOver
       ? st.players[st.phase.matchWinner]?.name || `Player ${st.phase.matchWinner + 1}`
       : winnerName;
-    const isSpectator = st.role === 'spectator';
     const myReady = st.mode === 'online' && st.seat !== null && Boolean(st.players[st.seat]?.ready);
     const readyCount = st.players.filter((p) => p.ready).length;
     const readyLabel = `已准备 ${readyCount}/${st.playerCount}，等待确认...`;
-
-    const matchSummaryHtml = matchOver && !isSpectator ? renderMatchSummaryHtml(st.lastMatchSummary) : '';
-
     if (spec.family === 'chase') {
       const kindLabel = g.lastChaseKind ? CHASE_KIND_ZH[g.lastChaseKind] : '本盘结算';
       const rows: string[] = [];
@@ -2011,6 +2793,9 @@ export class Hud {
 
     if (pauseKey !== this.lastPauseKey || this.pauseEl.childElementCount === 0) {
       this.lastPauseKey = pauseKey;
+      const isChallengeMode = st.mode === 'exam' || st.mode === 'ghost' || st.mode === 'daily';
+      const canConcede =
+        !isSpectator && (st.mode === 'ai' || st.mode === 'online' || st.mode === 'tour') && st.game?.phase !== 'over';
       const roomStripHtml =
         st.mode === 'online' && st.roomCode
           ? `<div class="pause-room-strip">
@@ -2050,8 +2835,9 @@ export class Hud {
           </div>
           <div class="modal-actions">
             <button class="ui-btn ui-btn--primary ui-btn--block" data-act="pause">${isSpectator ? '继续观战' : '继续游戏'}</button>
-            <button class="ui-btn ui-btn--block" data-act="open-hub" data-hub="armory">馆藏与装备</button>
-            ${!isSpectator && st.mode !== 'practice' && st.game?.phase !== 'over' ? '<button class="ui-btn ui-btn--danger ui-btn--block" data-act="concede">认输本局</button>' : ''}
+            <button class="ui-btn ui-btn--block" data-act="open-hub" data-hub="armory">馆藏 / 成就 / 荣誉 / 排行</button>
+            ${isChallengeMode ? '<button class="ui-btn ui-btn--block" data-act="retry-challenge">重开当前挑战</button>' : ''}
+            ${canConcede ? '<button class="ui-btn ui-btn--danger ui-btn--block" data-act="concede">认输本局</button>' : ''}
             <button class="ui-btn ui-btn--block" data-act="leave-menu">${isSpectator ? '退出观战' : '返回主菜单'}</button>
           </div>
         </div>
@@ -2094,9 +2880,10 @@ export class Hud {
     }
 
     const userSlot = this.hubEl.querySelector<HTMLElement>('[data-role="hub-user-slot"]');
+    const ecoSlot = this.hubEl.querySelector<HTMLElement>('[data-role="hub-economy-slot"]');
     const tabsEl = this.hubEl.querySelector<HTMLElement>('[data-role="hub-tabs"]');
     const bodyEl = this.hubEl.querySelector<HTMLElement>('[data-role="hub-body"]');
-    if (!userSlot || !tabsEl || !bodyEl) return;
+    if (!userSlot || !ecoSlot || !tabsEl || !bodyEl) return;
 
     const user = st.user;
     const unlocks = st.unlocks;
@@ -2106,17 +2893,37 @@ export class Hud {
            <span>${escapeHtml(user.username)}</span>
            <span class="drawer-user-rating">${user.stats.rating}</span>
          </div>`
-      : '<div class="drawer-user-badge guest"><span>游客</span></div>';
+      : '';
+
+    const ecoStripHtml = user
+      ? `<div class="hub-eco-left">
+           <span>筹码 <strong>${user.economy.chips}</strong></span>
+           <span>奖金积分 <strong>${user.economy.orderOfMerit}</strong></span>
+           <span>巧粉 <strong>${user.economy.chalkCondition}%</strong></span>
+           <span>皮头 <strong>${user.economy.tipHealth}%</strong></span>
+         </div>
+         <div class="hub-eco-actions">
+           <button class="ui-ghost" data-act="refill-chalk">补充巧粉 -${CHALK_REFILL_COST}</button>
+           <button class="ui-ghost" data-act="reshape-tip">修整皮头 -${TIP_RESHAPE_COST}</button>
+           ${
+             user.economy.chips < FREE_CLUB_STIPEND_FLOOR
+               ? `<button class="ui-btn ui-btn--sm ui-btn--primary" data-act="claim-stipend">领免费补贴</button>`
+               : ''
+           }
+         </div>`
+      : '';
 
     const tabsHtml = `
       <button class="ui-seg ${this.hubTab === 'account' ? 'is-active' : ''}" data-hub-tab="account">账号</button>
-      <button class="ui-seg ${this.hubTab === 'armory' ? 'is-active' : ''}" data-hub-tab="armory">馆藏</button>
+      <button class="ui-seg ${this.hubTab === 'armory' ? 'is-active' : ''}" data-hub-tab="armory">球杆包</button>
       <button class="ui-seg ${this.hubTab === 'achievements' ? 'is-active' : ''}" data-hub-tab="achievements">成就 ${unlocks.unlockedAchievementCount}/${unlocks.totalAchievementCount}</button>
+      <button class="ui-seg ${this.hubTab === 'trophies' ? 'is-active' : ''}" data-hub-tab="trophies">荣誉</button>
       <button class="ui-seg ${this.hubTab === 'leaderboard' ? 'is-active' : ''}" data-hub-tab="leaderboard">排行</button>
       <button class="ui-seg ${this.hubTab === 'settings' ? 'is-active' : ''}" data-hub-tab="settings">设置</button>
     `;
 
     this.setHtml(userSlot, userPillHtml);
+    this.setHtml(ecoSlot, ecoStripHtml);
     this.setHtml(tabsEl, tabsHtml);
 
     const tabChanged = this.lastRenderedHubTab !== this.hubTab;
@@ -2144,8 +2951,10 @@ export class Hud {
         user?.stats.losses ?? 0,
         user?.stats.totalPots ?? 0,
         user?.stats.bestSnookerBreak ?? 0,
+        user?.economy.chips ?? 0,
+        user?.economy.orderOfMerit ?? 0,
+        user?.economy.trophies.length ?? 0,
         unlocks.unlockedAchievementCount,
-        st.recentUsers.join(','),
         st.accountOnline ? '1' : '0',
       ].join('|');
       if (tabChanged || bodyKey !== this.lastHubBodyKey) {
@@ -2162,6 +2971,8 @@ export class Hud {
       bodyHtml = this.renderArmoryTab(st);
     } else if (this.hubTab === 'achievements') {
       bodyHtml = this.renderAchievementsTab(st);
+    } else if (this.hubTab === 'trophies') {
+      bodyHtml = this.renderTrophiesTab(st);
     } else {
       bodyHtml = this.renderLeaderboardTab(st);
     }
@@ -2173,78 +2984,53 @@ export class Hud {
     this.lastRenderedHubTab = this.hubTab;
   }
 
+  private renderShopActionHtml(
+    equipped: boolean,
+    unlocked: boolean,
+    equipAttr: string,
+    status: UnlockItemStatus<string> | undefined,
+    chips: number,
+    loggedIn: boolean,
+  ): string {
+    if (equipped) return '<span class="status-badge equipped">已装备</span>';
+    if (unlocked) return `<button class="ui-btn ui-btn--primary ui-btn--sm" ${equipAttr}>装备</button>`;
+    return status?.shopKey && status.shopPrice !== undefined
+      ? `<button class="ui-btn ui-btn--sm shop-buy-btn ${loggedIn && chips >= status.shopPrice ? 'can-afford' : ''}" data-buy-item="${status.shopKey}">购买 (${status.shopPrice} 筹码)</button>`
+      : `<button class="ui-btn ui-btn--sm is-locked" ${equipAttr}>${ICONS.lock}<span>未解锁</span></button>`;
+  }
+
   private renderAccountTab(st: HudState): string {
     const user = st.user;
+    if (!user) return '';
     const unlocks = st.unlocks;
-
-    if (user) {
-      return `
-        <div class="account-card">
-          <div class="account-profile">
-            <div class="account-avatar">${escapeHtml(Array.from(user.username)[0]?.toUpperCase() ?? 'P')}</div>
-            <div>
-              <div class="account-name-line">
-                <span class="account-name">${escapeHtml(user.username)}</span>
-                <span class="account-tag">${st.accountOnline ? '云端同步' : '本地缓存'}</span>
-              </div>
-            </div>
-          </div>
-          <div class="account-stats-grid">
-            <div class="stat-tile"><span>对战积分</span><strong>${user.stats.rating}</strong></div>
-            <div class="stat-tile"><span>胜 / 负</span><strong>${user.stats.wins} / ${user.stats.losses}</strong></div>
-            <div class="stat-tile"><span>成就解锁</span><strong>${unlocks.unlockedAchievementCount}/${unlocks.totalAchievementCount}</strong></div>
-            <div class="stat-tile"><span>累计进球</span><strong>${user.stats.totalPots}</strong></div>
-            <div class="stat-tile"><span>最高单杆</span><strong>${user.stats.bestSnookerBreak}</strong></div>
-            <div class="stat-tile"><span>最长连进</span><strong>${user.stats.bestPotStreak}</strong></div>
-          </div>
-          <button class="ui-btn ui-btn--danger ui-btn--block" data-act="logout">切换账号</button>
-        </div>
-      `;
-    }
 
     return `
       <div class="account-card">
-        <div class="account-head">
-          <span class="account-title">球手登录</span>
-          <span class="account-tag">游客模式</span>
+        <div class="account-profile">
+          <div class="account-avatar">${escapeHtml(Array.from(user.username)[0]?.toUpperCase() ?? 'P')}</div>
+          <div>
+            <div class="account-name-line">
+              <span class="account-name">${escapeHtml(user.username)}</span>
+              <span class="account-tag">${st.accountOnline ? '云端同步' : '本地缓存'}</span>
+            </div>
+          </div>
         </div>
-        <div class="login-row">
-          <input
-            class="text-input"
-            data-input="login-username"
-            maxlength="16"
-            placeholder="输入用户名直接登录"
-            value="${escapeAttr(this.loginDraft)}"
-          />
-          <button class="ui-btn ui-btn--primary" data-act="login" ${this.loginPending ? 'disabled' : ''}>
-            ${this.loginPending ? '登录中' : '登录'}
-          </button>
+        <div class="account-stats-grid">
+          <div class="stat-tile"><span>对战积分</span><strong>${user.stats.rating}</strong></div>
+          <div class="stat-tile"><span>筹码</span><strong>${user.economy.chips}</strong></div>
+          <div class="stat-tile"><span>奖金积分</span><strong>${user.economy.orderOfMerit}</strong></div>
+          <div class="stat-tile"><span>胜 / 负</span><strong>${user.stats.wins} / ${user.stats.losses}</strong></div>
+          <div class="stat-tile"><span>成就解锁</span><strong>${unlocks.unlockedAchievementCount}/${unlocks.totalAchievementCount}</strong></div>
+          <div class="stat-tile"><span>奖杯陈列</span><strong>${user.economy.trophies.length}/${TROPHY_IDS.length}</strong></div>
+          <div class="stat-tile"><span>累计进球</span><strong>${user.stats.totalPots}</strong></div>
+          <div class="stat-tile"><span>最高单杆</span><strong>${user.stats.bestSnookerBreak}</strong></div>
+          <div class="stat-tile"><span>最长连进</span><strong>${user.stats.bestPotStreak}</strong></div>
         </div>
-        <div class="login-error ${this.loginError ? '' : 'hidden'}" data-role="login-error">${escapeHtml(this.loginError)}</div>
-        ${
-          st.recentUsers.length > 0
-            ? `<div class="recent-row">
-                 <span class="recent-label">最近登录</span>
-                 ${st.recentUsers
-                   .map(
-                     (name) =>
-                       `<button class="ui-ghost" data-act="quick-login" data-username="${escapeAttr(name)}">${escapeHtml(name)}</button>`,
-                   )
-                   .join('')}
-               </div>`
-            : ''
-        }
-      </div>
-      <div class="account-card">
-        <label class="field-label" for="guest-name-input">游客出战昵称</label>
-        <input
-          id="guest-name-input"
-          class="text-input"
-          data-input="name"
-          maxlength="16"
-          value="${escapeAttr(this.playerName)}"
-          placeholder="输入你的昵称"
-        />
+        <div class="account-remember-row">
+          <span>下次输入此用户名即可登录</span>
+          <button type="button" class="ui-ghost" data-act="copy-username">复制用户名</button>
+        </div>
+        <button type="button" class="ui-btn ui-btn--danger ui-btn--block" data-act="logout">切换账号</button>
       </div>
     `;
   }
@@ -2287,23 +3073,31 @@ export class Hud {
 
   private renderArmoryTab(st: HudState): string {
     const unlocks = st.unlocks;
+    const chips = st.user?.economy.chips ?? 0;
+    const loggedIn = Boolean(st.user);
+
     const cueStatusMap = new Map(unlocks.cues.map((c) => [c.id, c]));
+    const breakStatusMap = new Map(unlocks.breakCues.map((c) => [c.id, c]));
+    const tipStatusMap = new Map(unlocks.tips.map((c) => [c.id, c]));
+    const chalkStatusMap = new Map(unlocks.chalks.map((c) => [c.id, c]));
+    const restStatusMap = new Map(unlocks.rests.map((c) => [c.id, c]));
+    const clothStatusMap = new Map(unlocks.cloths.map((c) => [c.id, c]));
     const gestureStatusMap = new Map(unlocks.gestures.map((g) => [g.id, g]));
     const accStatusMap = new Map(unlocks.accessories.map((a) => [a.id, a]));
-
-    const unlockedCues = unlocks.cues.filter((c) => c.unlocked).length;
-    const unlockedGestures = unlocks.gestures.filter((g) => g.unlocked).length;
-    const unlockedAccs = unlocks.accessories.filter((a) => a.unlocked).length;
 
     const cueCards = CUE_STYLES.map((cue) => {
       const status = cueStatusMap.get(cue.id);
       const unlocked = Boolean(status?.unlocked);
       const equipped = st.settings.cueStyle === cue.id;
-      const actionHtml = equipped
-        ? '<span class="status-badge equipped">已装备</span>'
-        : unlocked
-          ? `<button class="ui-btn ui-btn--primary ui-btn--sm" data-equip-cue="${cue.id}">装备</button>`
-          : `<button class="ui-btn ui-btn--sm is-locked" data-equip-cue="${cue.id}">${ICONS.lock}<span>未解锁</span></button>`;
+      const phys = PLAYING_CUE_PHYSICS[cue.id] ?? PLAYING_CUE_PHYSICS.classic;
+      const actionHtml = this.renderShopActionHtml(
+        equipped,
+        unlocked,
+        `data-equip-cue="${cue.id}"`,
+        status,
+        chips,
+        loggedIn,
+      );
 
       const previewUrl = st.cuePreviews[cue.id];
       return `
@@ -2317,6 +3111,160 @@ export class Hud {
             <div>
               <div class="armory-title">${cue.label}</div>
               <div class="armory-sub">${cue.subtitle}</div>
+              <div class="phys-badges">
+                <span class="phys-pill">杆重 ${phys.cueMass.toFixed(2)}kg</span>
+                <span class="phys-pill ${phys.cueEndMass <= 0.004 ? 'accent' : ''}">低偏 ${phys.cueEndMass.toFixed(4)}</span>
+              </div>
+            </div>
+            ${actionHtml}
+          </div>
+          ${!unlocked && status ? renderUnlockProgressHtml(status) : ''}
+        </div>
+      `;
+    }).join('');
+
+    const breakCards = BREAK_CUE_IDS.map((id) => {
+      const item = getBreakCue(id);
+      const status = breakStatusMap.get(id);
+      const unlocked = Boolean(status?.unlocked);
+      const equipped = st.settings.breakCue === id;
+      const spdPct = Math.round((item.maxCueSpeedScale - 1) * 100);
+      const actionHtml = this.renderShopActionHtml(
+        equipped,
+        unlocked,
+        `data-equip-break="${id}"`,
+        status,
+        chips,
+        loggedIn,
+      );
+      return `
+        <div class="armory-card ${equipped ? 'equipped' : ''} ${unlocked ? '' : 'locked'}">
+          <div class="armory-head">
+            <div>
+              <div class="armory-title"><span class="swatch-dot" style="background:${item.accentHex}"></span>${item.label}</div>
+              <div class="armory-sub">${item.subtitle}</div>
+              <div class="phys-badges">
+                <span class="phys-pill accent">高弹 ${item.eTip.toFixed(2)}</span>
+                <span class="phys-pill">冲速 +${spdPct}%</span>
+                <span class="phys-pill">偏移 ${item.cueEndMass.toFixed(4)}</span>
+              </div>
+            </div>
+            ${actionHtml}
+          </div>
+          ${!unlocked && status ? renderUnlockProgressHtml(status) : ''}
+        </div>
+      `;
+    }).join('');
+
+    const tipCards = CUE_TIP_IDS.map((id) => {
+      const item = getCueTip(id);
+      const status = tipStatusMap.get(id);
+      const unlocked = Boolean(status?.unlocked);
+      const equipped = st.settings.tipId === id;
+      const actionHtml = this.renderShopActionHtml(
+        equipped,
+        unlocked,
+        `data-equip-tip="${id}"`,
+        status,
+        chips,
+        loggedIn,
+      );
+      return `
+        <div class="armory-card ${equipped ? 'equipped' : ''} ${unlocked ? '' : 'locked'}">
+          <div class="armory-head">
+            <div>
+              <div class="armory-title"><span class="swatch-dot" style="background:${item.colorHex}"></span>${item.label}</div>
+              <div class="armory-sub">${item.subtitle}</div>
+              <div class="phys-badges">
+                <span class="phys-pill">弹性 ${formatSignedFloat(item.eTipDelta, 2)}</span>
+                <span class="phys-pill accent">抓球 ${formatSignedFloat(item.muTipDelta, 2)}</span>
+                ${item.endMassFactor < 1 ? `<span class="phys-pill accent">低偏 -${Math.round((1 - item.endMassFactor) * 100)}%</span>` : ''}
+              </div>
+            </div>
+            ${actionHtml}
+          </div>
+          ${!unlocked && status ? renderUnlockProgressHtml(status) : ''}
+        </div>
+      `;
+    }).join('');
+
+    const chalkCards = CHALK_BRAND_IDS.map((id) => {
+      const item = getChalkBrand(id);
+      const status = chalkStatusMap.get(id);
+      const unlocked = Boolean(status?.unlocked);
+      const equipped = st.settings.chalkId === id;
+      const actionHtml = this.renderShopActionHtml(
+        equipped,
+        unlocked,
+        `data-equip-chalk="${id}"`,
+        status,
+        chips,
+        loggedIn,
+      );
+      return `
+        <div class="armory-card ${equipped ? 'equipped' : ''} ${unlocked ? '' : 'locked'}">
+          <div class="armory-head">
+            <div>
+              <div class="armory-title"><span class="swatch-dot square" style="background:${item.colorHex}"></span>${item.label}</div>
+              <div class="armory-sub">${item.subtitle}</div>
+              <div class="phys-badges">
+                <span class="phys-pill accent">抓球 +${item.muTipDelta.toFixed(3)}</span>
+              </div>
+            </div>
+            ${actionHtml}
+          </div>
+          ${!unlocked && status ? renderUnlockProgressHtml(status) : ''}
+        </div>
+      `;
+    }).join('');
+
+    const restCards = REST_STYLE_IDS.map((id) => {
+      const item = getRestStyle(id);
+      const status = restStatusMap.get(id);
+      const unlocked = Boolean(status?.unlocked);
+      const equipped = st.settings.restStyle === id;
+      const actionHtml = this.renderShopActionHtml(
+        equipped,
+        unlocked,
+        `data-equip-rest="${id}"`,
+        status,
+        chips,
+        loggedIn,
+      );
+      return `
+        <div class="armory-card ${equipped ? 'equipped' : ''} ${unlocked ? '' : 'locked'}">
+          <div class="armory-head">
+            <div>
+              <div class="armory-title"><span class="swatch-dot" style="background:${item.accentHex}"></span>${item.label}</div>
+              <div class="armory-sub">${item.subtitle}</div>
+            </div>
+            ${actionHtml}
+          </div>
+          ${!unlocked && status ? renderUnlockProgressHtml(status) : ''}
+        </div>
+      `;
+    }).join('');
+
+    const clothCards = CLOTH_STYLE_IDS.map((id) => {
+      const item = getClothStyle(id);
+      const status = clothStatusMap.get(id);
+      const unlocked = Boolean(status?.unlocked);
+      const equipped = st.settings.clothStyle === id;
+      const actionHtml = this.renderShopActionHtml(
+        equipped,
+        unlocked,
+        `data-equip-cloth="${id}"`,
+        status,
+        chips,
+        loggedIn,
+      );
+      return `
+        <div class="armory-card ${equipped ? 'equipped' : ''} ${unlocked ? '' : 'locked'}">
+          <div class="cloth-swatch-bar" style="background:${item.previewHex}"></div>
+          <div class="armory-head">
+            <div>
+              <div class="armory-title">${item.label}</div>
+              <div class="armory-sub">${item.subtitle}</div>
             </div>
             ${actionHtml}
           </div>
@@ -2329,12 +3277,14 @@ export class Hud {
       const status = gestureStatusMap.get(gesture.id);
       const unlocked = Boolean(status?.unlocked);
       const equipped = st.settings.handGesture === gesture.id;
-      const actionHtml = equipped
-        ? '<span class="status-badge equipped">已装备</span>'
-        : unlocked
-          ? `<button class="ui-btn ui-btn--primary ui-btn--sm" data-equip-gesture="${gesture.id}">装备</button>`
-          : `<button class="ui-btn ui-btn--sm is-locked" data-equip-gesture="${gesture.id}">${ICONS.lock}<span>未解锁</span></button>`;
-
+      const actionHtml = this.renderShopActionHtml(
+        equipped,
+        unlocked,
+        `data-equip-gesture="${gesture.id}"`,
+        status,
+        chips,
+        loggedIn,
+      );
       return `
         <div class="armory-card ${equipped ? 'equipped' : ''} ${unlocked ? '' : 'locked'}">
           <div class="armory-head">
@@ -2353,12 +3303,14 @@ export class Hud {
       const status = accStatusMap.get(acc.id);
       const unlocked = Boolean(status?.unlocked);
       const equipped = st.settings.bridgeAccessory === acc.id;
-      const actionHtml = equipped
-        ? '<span class="status-badge equipped">已装备</span>'
-        : unlocked
-          ? `<button class="ui-btn ui-btn--primary ui-btn--sm" data-equip-accessory="${acc.id}">装备</button>`
-          : `<button class="ui-btn ui-btn--sm is-locked" data-equip-accessory="${acc.id}">${ICONS.lock}<span>未解锁</span></button>`;
-
+      const actionHtml = this.renderShopActionHtml(
+        equipped,
+        unlocked,
+        `data-equip-accessory="${acc.id}"`,
+        status,
+        chips,
+        loggedIn,
+      );
       return `
         <div class="armory-card ${equipped ? 'equipped' : ''} ${unlocked ? '' : 'locked'}">
           <div class="armory-head">
@@ -2373,25 +3325,62 @@ export class Hud {
       `;
     }).join('');
 
+    const countUnlocked = (arr: readonly { unlocked: boolean }[]) => arr.filter((x) => x.unlocked).length;
+
     return `
       <div class="drawer-section">
         <div class="drawer-section-head">
-          <h3>球杆库</h3>
-          <span>已解锁 ${unlockedCues} / ${CUE_STYLES.length}</span>
+          <h3>主战球杆 (Playing Cue)</h3>
+          <span>已解锁 ${countUnlocked(unlocks.cues)} / ${CUE_STYLES.length}</span>
         </div>
         <div class="armory-grid">${cueCards}</div>
       </div>
       <div class="drawer-section">
         <div class="drawer-section-head">
+          <h3>冲球杆 (Break Cue · 开放球包生效)</h3>
+          <span>已解锁 ${countUnlocked(unlocks.breakCues)} / ${BREAK_CUE_IDS.length}</span>
+        </div>
+        <div class="armory-grid">${breakCards}</div>
+      </div>
+      <div class="drawer-section">
+        <div class="drawer-section-head">
+          <h3>球杆皮头 (Cue Tip · 物理微调)</h3>
+          <span>已解锁 ${countUnlocked(unlocks.tips)} / ${CUE_TIP_IDS.length}</span>
+        </div>
+        <div class="armory-grid">${tipCards}</div>
+      </div>
+      <div class="drawer-section">
+        <div class="drawer-section-head">
+          <h3>巧克品牌 (Chalk · 3D台边与粉尘实时变色)</h3>
+          <span>已解锁 ${countUnlocked(unlocks.chalks)} / ${CHALK_BRAND_IDS.length}</span>
+        </div>
+        <div class="armory-grid">${chalkCards}</div>
+      </div>
+      <div class="drawer-section">
+        <div class="drawer-section-head">
+          <h3>架杆器外观 (Rest Style)</h3>
+          <span>已解锁 ${countUnlocked(unlocks.rests)} / ${REST_STYLE_IDS.length}</span>
+        </div>
+        <div class="armory-grid">${restCards}</div>
+      </div>
+      <div class="drawer-section">
+        <div class="drawer-section-head">
+          <h3>球厅台呢主题 (Cloth Theme)</h3>
+          <span>已解锁 ${countUnlocked(unlocks.cloths)} / ${CLOTH_STYLE_IDS.length}</span>
+        </div>
+        <div class="armory-grid">${clothCards}</div>
+      </div>
+      <div class="drawer-section">
+        <div class="drawer-section-head">
           <h3>架杆手势</h3>
-          <span>已解锁 ${unlockedGestures} / ${HAND_GESTURES.length}</span>
+          <span>已解锁 ${countUnlocked(unlocks.gestures)} / ${HAND_GESTURES.length}</span>
         </div>
         <div class="armory-grid">${gestureCards}</div>
       </div>
       <div class="drawer-section">
         <div class="drawer-section-head">
           <h3>手部配饰</h3>
-          <span>已解锁 ${unlockedAccs} / ${HAND_ACCESSORIES.length}</span>
+          <span>已解锁 ${countUnlocked(unlocks.accessories)} / ${HAND_ACCESSORIES.length}</span>
         </div>
         <div class="armory-grid">${accCards}</div>
       </div>
@@ -2405,38 +3394,94 @@ export class Hud {
         ? Math.round((unlocks.unlockedAchievementCount / unlocks.totalAchievementCount) * 100)
         : 0;
     const stats = st.user?.stats;
+    const eco = st.user?.economy;
+    const careerTpa = stats ? computeTpa(stats.tpaMade, stats.tpaErrors) : 0;
+    const potRate = stats && stats.totalShots > 0 ? Math.round((stats.totalPots / stats.totalShots) * 100) : 0;
 
-    const careerHtml = stats
+    const careerHtml = stats && eco
       ? `<div class="career-strip">
-           <span>总进袋 <strong>${stats.totalPots}</strong></span>
+           <span>生涯 TPA <strong>${careerTpa > 0 ? careerTpa.toFixed(3) : '—'}</strong></span>
+           <span>进袋率 <strong>${stats.totalShots > 0 ? `${potRate}%` : '—'}</strong></span>
            <span>最高单杆 <strong>${stats.bestSnookerBreak}</strong></span>
-           <span>最长连进 <strong>${stats.bestPotStreak}</strong></span>
-           <span>最长连胜 <strong>${stats.bestWinStreak}</strong></span>
-           <span>总对战 <strong>${stats.matchesPlayed}</strong></span>
+           <span>大金 / 小金 <strong>${stats.bigGolds} / ${stats.smallGolds}</strong></span>
+           <span>长台 <strong>${stats.longPotsMade}/${stats.longPotAttempts}</strong></span>
+           <span>奖杯 <strong>${eco.trophies.length}/${TROPHY_IDS.length}</strong></span>
          </div>`
-      : '<div class="career-strip">登录账号后，所有练习与对战成绩将永久累计并解锁成就。</div>';
+      : '';
 
-    const cardsHtml = unlocks.achievements
+    const filters: readonly (readonly [AchFilter, string])[] = [
+      ['all', '全部'],
+      ['technique', '单杆技巧'],
+      ['specialty', '玩法专精'],
+      ['comeback', '残局逆转'],
+      ['exam', '考级认证'],
+      ['tour', '巡回赛荣誉'],
+    ];
+    const filterBarHtml = `
+      <div class="ach-filter-bar">
+        ${filters
+          .map(
+            ([cat, label]) =>
+              `<button class="mini-btn ${this.achFilter === cat ? 'btn-primary' : ''}" data-ach-cat="${cat}">${label}</button>`,
+          )
+          .join('')}
+      </div>
+    `;
+
+    const visibleAchievements =
+      this.achFilter === 'all'
+        ? unlocks.achievements
+        : unlocks.achievements.filter((a) => a.category === this.achFilter);
+
+    const cardsHtml = visibleAchievements
       .map((ach) => {
-        const achPct = ach.unlocked
-          ? 100
-          : ach.target > 0
-            ? Math.min(100, Math.round((ach.current / ach.target) * 100))
-            : 0;
+        const def = ACHIEVEMENT_DEF_BY_ID.get(ach.id);
+        const rank = ACHIEVEMENT_TIER_RANK[ach.tier];
+        const achPct =
+          ach.tier === 'gold'
+            ? 100
+            : ach.target > 0
+              ? Math.min(100, Math.round((ach.current / ach.target) * 100))
+              : 0;
+        const pipsHtml = def?.singleTier
+          ? `<span class="tier-pips"><i class="tier-pip gold ${rank >= 3 ? 'lit' : ''}" title="金星成就"></i></span>`
+          : `<span class="tier-pips">
+               <i class="tier-pip bronze ${rank >= 1 ? 'lit' : ''}" title="铜级"></i>
+               <i class="tier-pip silver ${rank >= 2 ? 'lit' : ''}" title="银级"></i>
+               <i class="tier-pip gold ${rank >= 3 ? 'lit' : ''}" title="金级"></i>
+             </span>`;
+        const rewardChip = def
+          ? def.singleTier
+            ? def.rewardChips[2]
+            : rank < 3
+              ? def.rewardChips[rank]
+              : def.rewardChips[2]
+          : 0;
+        const rewardTag =
+          rewardChip > 0
+            ? `<span class="ach-reward">${rank >= 3 ? '满级奖励' : `+${rewardChip} 筹码`}</span>`
+            : '';
+
         return `
-          <div class="ach-card ${ach.unlocked ? 'unlocked' : ''}">
+          <div class="ach-card ${ach.unlocked ? 'unlocked' : ''} tier-${ach.tier}">
             <div class="ach-top">
               <span class="ach-cat cat-${ach.category}">${ACHIEVEMENT_CATEGORY_ZH[ach.category]}</span>
-              ${
-                ach.unlocked
-                  ? '<span class="ach-stamp">已达成</span>'
-                  : `<span class="ach-count">${ach.current} / ${ach.target}</span>`
-              }
+              <div class="ach-top-right">
+                ${pipsHtml}
+                ${
+                  ach.tier === 'gold'
+                    ? '<span class="ach-stamp">满级</span>'
+                    : `<span class="ach-count">${ach.current} / ${ach.target}</span>`
+                }
+              </div>
             </div>
-            <div class="ach-title">${ach.title}</div>
+            <div class="ach-title-row">
+              <span class="ach-title">${ach.title}</span>
+              ${rewardTag}
+            </div>
             <div class="ach-desc">${ach.description}</div>
             <div class="progress-track">
-              <div class="progress-fill ${ach.unlocked ? 'complete' : ''}" style="width:${achPct}%"></div>
+              <div class="progress-fill ${ach.tier === 'gold' ? 'complete' : ''}" style="width:${achPct}%"></div>
             </div>
           </div>
         `;
@@ -2457,13 +3502,110 @@ export class Hud {
         </div>
         ${careerHtml}
       </div>
+      ${filterBarHtml}
       <div class="ach-grid">${cardsHtml}</div>
+    `;
+  }
+
+  private renderTrophiesTab(st: HudState): string {
+    const user = st.user;
+    const eco = user?.economy;
+    const stats = user?.stats;
+    const trophiesEarned = new Set(eco?.trophies ?? []);
+
+    const trophyCards = TROPHY_IDS.map((tid) => {
+      const def = getTrophyDef(tid);
+      const earned = trophiesEarned.has(tid);
+      return `
+        <div class="trophy-card ${earned ? 'earned' : 'locked'}" style="--trophy-c:${def.accentHex}">
+          <div class="trophy-crest">${earned ? '🏆' : '◇'}</div>
+          <div class="trophy-info">
+            <div class="trophy-title">${def.title}</div>
+            <div class="trophy-sub">${def.subtitle}</div>
+          </div>
+          <span class="status-badge ${earned ? 'equipped' : 'muted'}">${earned ? '已陈列' : '未获得'}</span>
+        </div>
+      `;
+    }).join('');
+
+    const examCards = EXAM_IDS.map((eid) => {
+      const def = getExamDef(eid);
+      const rec = eco?.examBest[eid];
+      const grade: ExamGrade = rec?.bestGrade ?? 'none';
+      const badge = EXAM_GRADE_BADGE[grade];
+      return `
+        <div class="trophy-exam-card ${grade !== 'none' ? 'passed' : ''}">
+          <div class="trophy-exam-head">
+            <span class="trophy-exam-title">${def.title}</span>
+            <span class="grade-badge ${badge.cls}">${badge.label}</span>
+          </div>
+          <div class="trophy-exam-meta">
+            <span>最高分 <strong>${rec?.bestScore ?? 0}</strong>/100</span>
+            <span>参加 ${rec?.attempts ?? 0} 次</span>
+            <button class="mini-btn" data-start-exam="${eid}">去考级</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const todayKey = todayUtcDateKey();
+    const todayRec = eco?.dailyHistory[todayKey];
+    const ghostBreakdown = GHOST_IDS.map((gid) => {
+      const g = getGhostDef(gid);
+      const wins = eco?.ghostWinsById[gid] ?? 0;
+      return `<span>${g.shortLabel} <strong>${wins}胜</strong></span>`;
+    }).join('');
+
+    return `
+      <div class="diegetic-note">
+        已解锁球杆、单杆破百/大金铭牌、PAT/BU 考级证书与巡回赛奖杯会实时陈列在 3D 球厅墙面与奖杯柜中，切至「环视 [1]」视角即可近距离欣赏。
+      </div>
+      <div class="drawer-section">
+        <div class="drawer-section-head">
+          <h3>巡回赛冠军奖杯墙</h3>
+          <span>已获 ${trophiesEarned.size} / ${TROPHY_IDS.length} · 奖金积分 ${eco?.orderOfMerit ?? 0}</span>
+        </div>
+        <div class="trophy-grid">${trophyCards}</div>
+      </div>
+      <div class="drawer-section">
+        <div class="drawer-section-head">
+          <h3>PAT / BU 考级认证档案</h3>
+          <span>6 项认证</span>
+        </div>
+        <div class="trophy-exam-grid">${examCards}</div>
+      </div>
+      <div class="drawer-section">
+        <div class="drawer-section-head">
+          <h3>幽灵赛 &amp; 每日残局记录</h3>
+          <span>幽灵总胜 ${stats?.ghostWins ?? 0} · 每日通关 ${stats?.dailyClears ?? 0}</span>
+        </div>
+        <div class="records-card">
+          <div class="records-row">
+            <span class="records-label">幽灵赛战绩</span>
+            <div class="records-vals">
+              <span>最高连清 <strong>${stats?.bestGhostStreak ?? 0}</strong></span>
+              ${ghostBreakdown}
+            </div>
+          </div>
+          <div class="records-row">
+            <span class="records-label">今日残局 (${todayKey})</span>
+            <div class="records-vals">
+              ${
+                todayRec?.cleared
+                  ? `<span class="grade-badge ${EXAM_GRADE_BADGE[todayRec.grade].cls}">${EXAM_GRADE_BADGE[todayRec.grade].label} · ${todayRec.shotsTaken} 杆通关</span>`
+                  : '<span>尚未通关今日残局</span>'
+              }
+            </div>
+          </div>
+        </div>
+      </div>
     `;
   }
 
   private renderLeaderboardTab(st: HudState): string {
     const data = this.leaderboardData;
     const scope = this.leaderboardScope;
+    const variant = this.leaderboardVariant;
     const viewerKey = st.user?.key ?? null;
 
     const toolbarHtml = `
@@ -2478,25 +3620,36 @@ export class Hud {
           <button class="ui-ghost" data-act="refresh-lb" ${this.leaderboardLoading ? 'disabled' : ''}>${this.leaderboardLoading ? '加载中' : '刷新'}</button>
         </div>
       </div>
+      <div class="lb-variants">
+        ${LEADERBOARD_VARIANTS.map(
+          ([v, label]) =>
+            `<button class="mini-btn ${variant === v ? 'btn-primary' : ''}" data-lb-variant="${v}">${label}</button>`,
+        ).join('')}
+      </div>
     `;
 
     let viewerBannerHtml = '';
     if (st.user && data) {
       if (data.viewer) {
         const v = data.viewer;
+        const estBadge = v.established
+          ? '<span class="est-badge established">已定级</span>'
+          : `<span class="est-badge provisional">定级中 ${v.robustness}/${ROBUSTNESS_ESTABLISHED}</span>`;
         viewerBannerHtml = `
           <div class="lb-viewer-banner">
             <span class="rank-badge ${v.rank <= 3 ? `rank-${v.rank}` : ''}">#${v.rank}</span>
             <strong class="lb-viewer-name">${escapeHtml(v.username)}</strong>
+            ${estBadge}
             <span>积分 <strong>${v.rating}</strong></span>
             <span>${v.wins}胜 ${v.losses}负</span>
-            <span>胜率 <strong>${Math.round(v.winRate * 100)}%</strong></span>
+            <span>TPA <strong>${v.tpa > 0 ? v.tpa.toFixed(3) : '—'}</strong></span>
+            <span>奖杯 <strong>${v.trophyCount}</strong></span>
           </div>
         `;
       } else {
         viewerBannerHtml = `
           <div class="lb-viewer-banner unranked">
-            <span>当前账号 <strong>${escapeHtml(st.user.username)}</strong> 暂无该榜单对战记录，完成 1 场对战即可上榜</span>
+            <span>当前账号 <strong>${escapeHtml(st.user.username)}</strong> 暂无该榜单对战记录，完成 1 场对应玩法对战即可上榜</span>
           </div>
         `;
       }
@@ -2510,7 +3663,7 @@ export class Hud {
       return `
         ${toolbarHtml}
         ${viewerBannerHtml}
-        <div class="lb-empty">暂无对战上榜记录，完成一场人机或联机对战即可登榜。</div>
+        <div class="lb-empty">暂无对战上榜记录，完成一场人机、巡回赛或联机对战即可登榜。</div>
       `;
     }
 
@@ -2518,18 +3671,22 @@ export class Hud {
       .map((entry) => {
         const isMe = viewerKey !== null && entry.key === viewerKey;
         const rankCls = entry.rank <= 3 ? `rank-${entry.rank}` : '';
+        const estBadge = entry.established
+          ? '<span class="est-badge established">已定级</span>'
+          : `<span class="est-badge provisional">定级中 ${entry.robustness}/${ROBUSTNESS_ESTABLISHED}</span>`;
         return `
           <tr class="${isMe ? 'is-viewer' : ''}">
             <td><span class="rank-badge ${rankCls}">${entry.rank}</span></td>
             <td class="lb-name-cell">
               <span>${escapeHtml(entry.username)}</span>
               ${isMe ? '<span class="me-tag">我</span>' : ''}
+              ${estBadge}
             </td>
             <td class="lb-rating">${entry.rating}</td>
-            <td>${entry.wins} / ${entry.losses}</td>
-            <td>${Math.round(entry.winRate * 100)}%</td>
+            <td>${entry.wins} / ${entry.losses} (${Math.round(entry.winRate * 100)}%)</td>
+            <td>${entry.tpa > 0 ? entry.tpa.toFixed(3) : '—'}</td>
+            <td>🏆 ${entry.trophyCount}</td>
             <td>${entry.bestSnookerBreak} / ${entry.bestPotStreak}</td>
-            <td>${entry.achievementCount}</td>
           </tr>
         `;
       })
@@ -2543,12 +3700,12 @@ export class Hud {
           <thead>
             <tr>
               <th>排名</th>
-              <th>球手</th>
+              <th>球手 / 定级</th>
               <th>积分</th>
-              <th>胜 / 负</th>
-              <th>胜率</th>
+              <th>战绩</th>
+              <th>TPA</th>
+              <th>奖杯</th>
               <th>单杆 / 连进</th>
-              <th>成就</th>
             </tr>
           </thead>
           <tbody>${rowsHtml}</tbody>
@@ -2749,13 +3906,13 @@ export class Hud {
         () => this.showToast(`${label}已复制 (${code})`),
         () => {
           const ok = fallbackCopy();
-          this.showToast(ok ? `${label}已复制 (${code})` : `复制失败，请手动分享房间码 ${code}`, 2800);
+          this.showToast(ok ? `${label}已复制 (${code})` : `复制失败，请手动复制 ${code}`, 2800);
         },
       );
       return;
     }
     const ok = fallbackCopy();
-    this.showToast(ok ? `${label}已复制 (${code})` : `复制失败，请手动分享房间码 ${code}`, 2800);
+    this.showToast(ok ? `${label}已复制 (${code})` : `复制失败，请手动复制 ${code}`, 2800);
   }
 
   private bindGlobalClicks(): void {
@@ -2808,14 +3965,20 @@ export class Hud {
 
     this.root.addEventListener('keydown', (ev) => {
       const target = ev.target as HTMLInputElement | null;
-      if (ev.key === 'Escape' && this.isHubOpen()) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        this.closeHub();
+      if (ev.key === 'Escape') {
+        if (this.lastState && this.lastState.authState.status !== 'authenticated') {
+          return;
+        }
+        if (this.isHubOpen()) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.closeHub();
+        }
         return;
       }
       if (target?.dataset.input === 'login-username' && ev.key === 'Enter') {
         ev.preventDefault();
+        this.loginDraft = target.value;
         void this.submitLogin(this.loginDraft);
       }
     });
@@ -2827,18 +3990,11 @@ export class Hud {
         this.loginDraft = target.value;
         if (this.loginError) {
           this.loginError = '';
-          const errEl = this.hubEl.querySelector<HTMLElement>('[data-role="login-error"]');
+          const errEl = this.authGateEl.querySelector<HTMLElement>('[data-role="login-error"]');
           if (errEl) {
             errEl.textContent = '';
             errEl.classList.add('hidden');
           }
-        }
-      } else if (target.dataset.input === 'name') {
-        this.playerName = target.value;
-        try {
-          localStorage.setItem('snooker_player_name', this.playerName);
-        } catch {
-          return;
         }
       } else if (target.dataset.input === 'code') {
         this.joinCode = target.value.toUpperCase();
@@ -2904,6 +4060,7 @@ export class Hud {
           } else {
             this.selectedPlayers = spec.defaultPlayers;
           }
+          if (this.selectedPlayers > 2) this.onlineHandicap = false;
           this.ensureValidDrill();
           this.lastRoomKey = '';
           this.actions.onSelectVariant(this.selectedVariant, this.selectedPlayers);
@@ -2917,6 +4074,7 @@ export class Hud {
         const count = Number(btn.dataset.players);
         if (spec.supportedPlayers.includes(count)) {
           this.selectedPlayers = count;
+          if (count > 2) this.onlineHandicap = false;
           if (isChaseVariant(this.selectedVariant)) {
             this.lastChasePlayers = count;
           }
@@ -2928,9 +4086,56 @@ export class Hud {
       }
 
       if (btn.dataset.tab) {
-        this.menuTab = btn.dataset.tab as 'ai' | 'practice' | 'online';
+        const tab = btn.dataset.tab;
+        if (tab === 'ai' || tab === 'practice' || tab === 'online' || tab === 'tour' || tab === 'challenge') {
+          this.menuTab = tab;
+          this.lastRoomKey = '';
+          if (this.lastState) this.renderMenu(this.lastState);
+        }
+        return;
+      }
+      if (btn.dataset.tier && isTableTierId(btn.dataset.tier)) {
+        this.selectedTableTier = btn.dataset.tier;
+        this.lastRoomKey = '';
+        this.actions.onUpdateSettings({ tableTier: btn.dataset.tier });
+        return;
+      }
+      if (btn.dataset.setup && isSetupMode(btn.dataset.setup)) {
+        this.selectedSetupMode = btn.dataset.setup;
+        this.lastRoomKey = '';
+        this.actions.onUpdateSettings({ setupMode: btn.dataset.setup });
+        return;
+      }
+      if (btn.dataset.handicap) {
+        this.onlineHandicap = btn.dataset.handicap === 'on' && this.selectedPlayers === 2;
         this.lastRoomKey = '';
         if (this.lastState) this.renderMenu(this.lastState);
+        return;
+      }
+      if (btn.dataset.ghost && isGhostId(btn.dataset.ghost)) {
+        this.selectedGhostId = btn.dataset.ghost;
+        this.lastRoomKey = '';
+        if (this.lastState) this.renderMenu(this.lastState);
+        return;
+      }
+      if (btn.dataset.ghostRace) {
+        this.selectedGhostRace = Number(btn.dataset.ghostRace) || 5;
+        this.lastRoomKey = '';
+        if (this.lastState) this.renderMenu(this.lastState);
+        return;
+      }
+      if (btn.dataset.startTour && isTourEventId(btn.dataset.startTour)) {
+        this.closeHub();
+        this.actions.onStartTour(btn.dataset.startTour, this.selectedSetupMode);
+        return;
+      }
+      if (btn.dataset.startExam && isExamId(btn.dataset.startExam)) {
+        this.closeHub();
+        this.actions.onStartExam(btn.dataset.startExam);
+        return;
+      }
+      if (btn.dataset.buyItem) {
+        void this.actions.onBuyShopItem(btn.dataset.buyItem);
         return;
       }
       if (btn.dataset.bo) {
@@ -2955,15 +4160,55 @@ export class Hud {
         this.openHub(btn.dataset.hubTab);
         return;
       }
+      if (btn.dataset.achCat) {
+        const cat = btn.dataset.achCat;
+        if (
+          cat === 'all' ||
+          cat === 'technique' ||
+          cat === 'specialty' ||
+          cat === 'comeback' ||
+          cat === 'exam' ||
+          cat === 'tour'
+        ) {
+          this.achFilter = cat;
+          if (this.lastState && this.hubTab === 'achievements') this.renderHubModal(this.lastState);
+        }
+        return;
+      }
       if (btn.dataset.lbScope) {
         const scope = btn.dataset.lbScope;
         if (scope === 'all' || scope === 'online' || scope === 'ai') {
-          void this.loadLeaderboard(scope);
+          void this.loadLeaderboard(scope, this.leaderboardVariant);
         }
+        return;
+      }
+      if (btn.dataset.lbVariant) {
+        const variant = parseLeaderboardVariant(btn.dataset.lbVariant);
+        void this.loadLeaderboard(this.leaderboardScope, variant);
         return;
       }
       if (btn.dataset.equipCue && isCueStyleId(btn.dataset.equipCue)) {
         this.actions.onSelectCueStyle(btn.dataset.equipCue);
+        return;
+      }
+      if (btn.dataset.equipBreak && isBreakCueId(btn.dataset.equipBreak)) {
+        this.actions.onSelectBreakCue(btn.dataset.equipBreak);
+        return;
+      }
+      if (btn.dataset.equipTip && isCueTipId(btn.dataset.equipTip)) {
+        this.actions.onSelectCueTip(btn.dataset.equipTip);
+        return;
+      }
+      if (btn.dataset.equipChalk && isChalkBrandId(btn.dataset.equipChalk)) {
+        this.actions.onSelectChalkBrand(btn.dataset.equipChalk);
+        return;
+      }
+      if (btn.dataset.equipRest && isRestStyleId(btn.dataset.equipRest)) {
+        this.actions.onSelectRestStyle(btn.dataset.equipRest);
+        return;
+      }
+      if (btn.dataset.equipCloth && isClothStyleId(btn.dataset.equipCloth)) {
+        this.actions.onSelectClothStyle(btn.dataset.equipCloth);
         return;
       }
       if (btn.dataset.equipGesture && isHandGestureId(btn.dataset.equipGesture)) {
@@ -2972,6 +4217,22 @@ export class Hud {
       }
       if (btn.dataset.equipAccessory && isHandAccessoryId(btn.dataset.equipAccessory)) {
         this.actions.onSelectBridgeAccessory(btn.dataset.equipAccessory);
+        return;
+      }
+      if (btn.dataset.cue && isCueStyleId(btn.dataset.cue)) {
+        this.actions.onSelectCueStyle(btn.dataset.cue);
+        return;
+      }
+      if (btn.dataset.cloth && isClothStyleId(btn.dataset.cloth)) {
+        this.actions.onSelectClothStyle(btn.dataset.cloth);
+        return;
+      }
+      if (btn.dataset.gesture && isHandGestureId(btn.dataset.gesture)) {
+        this.actions.onSelectHandGesture(btn.dataset.gesture);
+        return;
+      }
+      if (btn.dataset.bridge && isHandAccessoryId(btn.dataset.bridge)) {
+        this.actions.onSelectBridgeAccessory(btn.dataset.bridge);
         return;
       }
       if (btn.dataset.stance) {
@@ -2996,15 +4257,40 @@ export class Hud {
       }
 
       switch (btn.dataset.act) {
-        case 'login':
-          void this.submitLogin(this.loginDraft);
+        case 'login': {
+          const input = this.authGateEl.querySelector<HTMLInputElement>('input[data-input="login-username"]');
+          const raw = input ? input.value : this.loginDraft;
+          this.loginDraft = raw;
+          void this.submitLogin(raw);
           break;
+        }
+        case 'reroll-username': {
+          const next = this.actions.onRerollUsername();
+          this.lastSuggestedUsername = next;
+          this.loginDraft = next;
+          this.loginError = '';
+          const input = this.authGateEl.querySelector<HTMLInputElement>('input[data-input="login-username"]');
+          if (input) input.value = next;
+          const errEl = this.authGateEl.querySelector<HTMLElement>('[data-role="login-error"]');
+          if (errEl) {
+            errEl.textContent = '';
+            errEl.classList.add('hidden');
+          }
+          break;
+        }
         case 'quick-login':
           if (btn.dataset.username) {
             void this.submitLogin(btn.dataset.username);
           }
           break;
+        case 'copy-username': {
+          const username = this.lastState?.user?.username;
+          if (!username) break;
+          this.copyTextWithFallback(username, username, '用户名');
+          break;
+        }
         case 'logout':
+          this.lastSuggestedUsername = '';
           this.loginDraft = '';
           this.loginError = '';
           this.actions.onLogout();
@@ -3026,31 +4312,63 @@ export class Hud {
           this.toggleHelp();
           break;
         case 'refresh-lb':
-          void this.loadLeaderboard(this.leaderboardScope);
+          void this.loadLeaderboard(this.leaderboardScope, this.leaderboardVariant);
+          break;
+        case 'claim-stipend':
+          void this.actions.onClaimStipend();
+          break;
+        case 'refill-chalk':
+          void this.actions.onRefillChalk();
+          break;
+        case 'reshape-tip':
+          void this.actions.onReshapeTip();
+          break;
+        case 'start-daily':
+          this.closeHub();
+          this.actions.onStartDaily();
+          break;
+        case 'start-ghost':
+          this.closeHub();
+          this.actions.onStartGhost(
+            this.selectedGhostId,
+            this.selectedGhostRace,
+            this.selectedTableTier,
+            this.selectedSetupMode,
+          );
+          break;
+        case 'advance-tour':
+          this.actions.onAdvanceTourRound();
+          break;
+        case 'retry-challenge':
+          this.actions.onRetryChallenge();
           break;
         case 'start-ai':
           this.actions.onStartAi(
-            this.playerName.trim() || 'Player 1',
             this.selectedBestOf,
             this.selectedDiff,
             this.selectedVariant,
             this.selectedPlayers,
+            this.selectedTableTier,
+            this.selectedSetupMode,
           );
           break;
         case 'start-practice':
           this.actions.onStartPractice(
-            this.playerName.trim() || 'Player 1',
             this.selectedDrill,
             this.selectedVariant,
             this.selectedPlayers,
+            this.selectedTableTier,
+            this.selectedSetupMode,
           );
           break;
         case 'create-online':
           this.actions.onCreateOnline(
-            this.playerName.trim() || 'Player 1',
             this.selectedBestOf,
             this.selectedVariant,
             this.selectedPlayers,
+            this.selectedTableTier,
+            this.selectedSetupMode,
+            this.onlineHandicap && this.selectedPlayers === 2,
           );
           break;
         case 'join-online': {
@@ -3059,7 +4377,7 @@ export class Hud {
             this.showToast('请输入 5 位房间码');
             return;
           }
-          this.actions.onJoinOnline(this.playerName.trim() || 'Player 1', code);
+          this.actions.onJoinOnline(code);
           break;
         }
         case 'spectate-online': {
@@ -3068,11 +4386,11 @@ export class Hud {
             this.showToast('请输入 5 位房间码');
             return;
           }
-          const trimmed = this.playerName.trim();
-          this.actions.onSpectateOnline(trimmed === 'Player 1' ? '' : trimmed, code);
+          this.actions.onSpectateOnline(code);
           break;
         }
         case 'rejoin':
+        case 'rejoin-online':
           this.actions.onRejoinOnline();
           break;
         case 'copy-invite': {
@@ -3174,11 +4492,49 @@ function renderUnlockProgressHtml(status: UnlockItemStatus<string>): string {
   `;
 }
 
+function renderProStatCardHtml(tel: MatchTelemetrySummary | undefined): string {
+  if (!tel || tel.shots === 0) return '';
+  const potRate = tel.shots > 0 ? `${Math.round((tel.pots / tel.shots) * 100)}%` : '—';
+  const longStr =
+    tel.longPotAttempts > 0
+      ? `${tel.longPotMade}/${tel.longPotAttempts} (${Math.round((tel.longPotMade / tel.longPotAttempts) * 100)}%)`
+      : '—';
+  const safeStr =
+    tel.safetyAttempts > 0
+      ? `${tel.safetySuccesses}/${tel.safetyAttempts} (${Math.round((tel.safetySuccesses / tel.safetyAttempts) * 100)}%)`
+      : '—';
+  const tagsHtml =
+    tel.highlights.length > 0
+      ? `<div class="pro-tag-row">
+           ${tel.highlights
+             .map((t) => `<span class="pro-shot-tag">${escapeHtml(SHOT_TAG_LABELS_ZH[t].title)}</span>`)
+             .join('')}
+         </div>`
+      : '';
+  const chipsHtml =
+    tel.chipsDelta !== 0
+      ? `<div class="pro-chips-delta ${tel.chipsDelta > 0 ? 'pos' : 'neg'}">筹码变动 ${formatSigned(tel.chipsDelta)}</div>`
+      : '';
+  return `
+    <div class="pro-stat-card">
+      <div class="pro-stat-grid">
+        <div class="pro-stat-cell"><span>TPA</span><strong>${tel.tpa.toFixed(3)}</strong></div>
+        <div class="pro-stat-cell"><span>进袋率</span><strong>${potRate}</strong><small>${tel.pots}/${tel.shots}</small></div>
+        <div class="pro-stat-cell"><span>长台率</span><strong>${longStr}</strong></div>
+        <div class="pro-stat-cell"><span>安全球</span><strong>${safeStr}</strong></div>
+      </div>
+      ${chipsHtml}
+      ${tagsHtml}
+    </div>
+  `;
+}
+
 function renderMatchSummaryHtml(summary: MatchEndSummary | null): string {
   if (!summary) return '';
   const notices = formatUnlockNotices(summary.newlyUnlocked);
   const hasRating = summary.newRating !== null;
-  if (!hasRating && notices.length === 0) return '';
+  const proStatHtml = renderProStatCardHtml(summary.telemetry);
+  if (!hasRating && notices.length === 0 && !proStatHtml) return '';
 
   const ratingHtml = hasRating
     ? `<div class="match-rating-row">
@@ -3201,7 +4557,7 @@ function renderMatchSummaryHtml(summary: MatchEndSummary | null): string {
          </div>`
       : '';
 
-  return `<div class="match-summary-card">${ratingHtml}${unlocksHtml}</div>`;
+  return `<div class="match-summary-card">${ratingHtml}${proStatHtml}${unlocksHtml}</div>`;
 }
 
 function describeTarget(g: GameState, nominated: number): { label: string; color: string } {
