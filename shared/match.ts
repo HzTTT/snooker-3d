@@ -1,7 +1,18 @@
 import { CUE, NUM_BALLS, PHYS } from './constants.ts';
 import { MAX_ELEVATION, cueClear } from './cue.ts';
-import { DEFAULT_CUE_BAG, resolveShotPhysics } from './equipment.ts';
-import type { CueBagSpec, CuePhysicsProfile, SetupMode, TableTierId } from './equipment.ts';
+import {
+  DEFAULT_CUE_BAG,
+  FULL_CUE_MAINTENANCE,
+  normalizeMaintenanceState,
+  resolveShotPhysics,
+} from './equipment.ts';
+import type {
+  CueBagSpec,
+  CueMaintenanceState,
+  CuePhysicsProfile,
+  SetupMode,
+  TableTierId,
+} from './equipment.ts';
 import { World } from './physics.ts';
 import type { Shot } from './physics.ts';
 import {
@@ -24,6 +35,7 @@ export interface MatchOptions {
   tableTier?: TableTierId;
   setupMode?: SetupMode;
   seatBags?: readonly CueBagSpec[];
+  seatMaintenance?: readonly CueMaintenanceState[];
   startingScores?: readonly number[];
   raceTargets?: readonly number[];
 }
@@ -109,6 +121,7 @@ export class Match {
   readonly tableTier: TableTierId;
   readonly setupMode: SetupMode;
   readonly seatBags: readonly CueBagSpec[];
+  readonly seatMaintenance: CueMaintenanceState[];
   readonly startingScores: readonly number[] | null;
   readonly raceTargets: readonly number[] | null;
   private readonly world: World;
@@ -129,6 +142,9 @@ export class Match {
     this.seatBags = Array.from({ length: playerCount }, (_, i) =>
       options?.seatBags?.[i] ? { ...options.seatBags[i] } : { ...DEFAULT_CUE_BAG },
     );
+    this.seatMaintenance = Array.from({ length: playerCount }, (_, i) => ({
+      ...normalizeMaintenanceState(options?.seatMaintenance?.[i] ?? FULL_CUE_MAINTENANCE),
+    }));
     this.startingScores = options?.startingScores
       ? Array.from({ length: playerCount }, (_, i) => options.startingScores![i] ?? 0)
       : null;
@@ -158,11 +174,21 @@ export class Match {
     return Math.floor(this.rand() * 4294967296);
   }
 
+  setSeatMaintenance(seat: number, maintenance: Partial<CueMaintenanceState>): void {
+    if (seat < 0 || seat >= this.playerCount) return;
+    this.seatMaintenance[seat] = { ...normalizeMaintenanceState(maintenance) };
+  }
+
   resolvePhysicsFor(
     seat: number,
     isBreakShot = this.state.shotNo === 0 && this.spec.family !== 'snooker',
   ): CuePhysicsProfile {
-    return resolveShotPhysics(this.setupMode, this.seatBags[seat] ?? DEFAULT_CUE_BAG, isBreakShot);
+    return resolveShotPhysics(
+      this.setupMode,
+      this.seatBags[seat] ?? DEFAULT_CUE_BAG,
+      isBreakShot,
+      this.seatMaintenance[seat],
+    );
   }
 
   private updateSnookerDeficitTracking(s: GameState): void {

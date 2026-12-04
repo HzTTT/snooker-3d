@@ -1,4 +1,4 @@
-import type { CueBagSpec, SetupMode, TableTierId } from './equipment.ts';
+import type { CueBagSpec, CueMaintenanceState, SetupMode, TableTierId } from './equipment.ts';
 import type { ShotCmd, ShotResult } from './match.ts';
 import type { HandicapPlan } from './progression.ts';
 import type { Call, GameState } from './rules.ts';
@@ -60,12 +60,20 @@ export type ServerMsg =
       handicap: boolean;
       handicapPlan: HandicapPlan | null;
       seatBags: CueBagSpec[];
+      seatMaintenance?: CueMaintenanceState[];
       players: PlayerInfo[];
       state: GameState | null;
     }
   | { t: 'players'; players: PlayerInfo[] }
   | { t: 'frame'; state: GameState }
-  | { t: 'shot'; seat: number; cmd: ShotCmd; result: ShotResult }
+  | {
+      t: 'shot';
+      seat: number;
+      cmd: ShotCmd;
+      result: ShotResult;
+      shotMaintenance?: CueMaintenanceState;
+      seatMaintenance?: CueMaintenanceState[];
+    }
   | { t: 'update'; state: GameState; calls: Call[] }
   | { t: 'reject'; state: GameState | null }
   | { t: 'pose'; seat: number; p: Pose }

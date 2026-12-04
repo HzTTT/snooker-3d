@@ -4,6 +4,7 @@ import {
   CHALK_BRAND_IDS,
   CLOTH_STYLE_IDS,
   CUE_TIP_IDS,
+  DEFAULT_CUE_BAG,
   REST_STYLE_IDS,
   isBreakCueId,
   isChalkBrandId,
@@ -16,6 +17,7 @@ import type {
   BreakCueId,
   ChalkBrandId,
   ClothStyleId,
+  CueBagSpec,
   CueTipId,
   RestStyleId,
   TableTierId,
@@ -23,9 +25,12 @@ import type {
 import {
   EXAM_GRADE_RANK,
   EXAM_IDS,
+  getDailyChallengeMeta,
   getExamDef,
   getGhostDef,
   getTourEvent,
+  gradeDailyChallenge,
+  gradeExamScore,
   isExamId,
   isGhostId,
   isTourEventId,
@@ -163,6 +168,12 @@ export interface DailyCompletionRecord {
   completedAt: number;
 }
 
+export interface ActiveTourEntry {
+  eventId: TourEventId;
+  nextRound: 0 | 1 | 2;
+  enteredAt: number;
+}
+
 export interface UserEconomy {
   chips: number;
   lifetimeEarned: number;
@@ -175,6 +186,7 @@ export interface UserEconomy {
   examBest: Partial<Record<ExamId, ExamBestRecord>>;
   ghostWinsById: Partial<Record<GhostId, number>>;
   dailyHistory: Record<string, DailyCompletionRecord>;
+  activeTour?: ActiveTourEntry | null;
 }
 
 export interface UserStats {
@@ -522,6 +534,31 @@ export interface ProgressApplyResult {
   ratingDelta: number;
   duplicate: boolean;
 }
+
+export type ProgressRejectReason =
+  | 'invalid_amount'
+  | 'invalid_reward'
+  | 'invalid_progress_event'
+  | 'insufficient_chips'
+  | 'insufficient_merit'
+  | 'already_owned'
+  | 'tour_not_entered'
+  | 'invalid_tour_round';
+
+export interface ProgressValidationFailure {
+  readonly ok: false;
+  readonly status: 400 | 403 | 409;
+  readonly error: ProgressRejectReason;
+  readonly message: string;
+}
+
+export type ProgressValidationResult =
+  | { readonly ok: true }
+  | ProgressValidationFailure;
+
+export type ProgressTryApplyResult =
+  | { readonly ok: true; readonly result: ProgressApplyResult }
+  | ProgressValidationFailure;
 
 export type LoadoutPatchResult =
   | { ok: true; profile: UserProfile; unlocks: UnlockSnapshot }
@@ -1290,6 +1327,10 @@ function isAiTier(value: unknown): value is AiTier {
   return value === 'club' || value === 'county' || value === 'pro';
 }
 
+export function isOfficialShotMode(mode: ProgressMode): boolean {
+  return mode === 'ai' || mode === 'tour' || mode === 'online';
+}
+
 function isProgressMode(value: unknown): value is ProgressMode {
   return (
     value === 'practice' ||
@@ -1399,6 +1440,7 @@ export function createDefaultEconomy(): UserEconomy {
     examBest: {},
     ghostWinsById: {},
     dailyHistory: {},
+    activeTour: null,
   };
 }
 
@@ -1423,6 +1465,7 @@ function cloneEconomy(economy: UserEconomy): UserEconomy {
     examBest,
     ghostWinsById: { ...economy.ghostWinsById },
     dailyHistory,
+    activeTour: economy.activeTour ? { ...economy.activeTour } : null,
   };
 }
 
@@ -1952,28 +1995,365 @@ function examGradeReward(examId: ExamId, grade: ExamGrade): number {
   return getExamDef(examId).rewardChips[grade];
 }
 
-export function applyProgressEvent(
+export function validateProgressEventForProfile(
+  profile: UserProfile,
+  event: ProgressEvent,
+): ProgressValidationResult {
+  switch (event.kind) {
+    case 'match': {
+      if (event.prizeChips !== undefined && event.prizeChips > 0) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'invalid_reward',
+          message: '普通对战不支持客户端自定义奖金筹码',
+        };
+      }
+      return { ok: true };
+    }
+
+    case 'exam': {
+      const def = getExamDef(event.examId);
+      if (event.variant !== def.variant || event.score < 0 || event.score > 100) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'invalid_progress_event',
+          message: '考级成绩或玩法与题目不匹配',
+        };
+      }
+      if (event.grade !== gradeExamScore(event.examId, event.score)) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'invalid_reward',
+          message: '考级评级与分数不符',
+        };
+      }
+      return { ok: true };
+    }
+
+    case 'ghost': {
+      const def = getGhostDef(event.ghostId);
+      if (event.variant !== def.variant) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'invalid_progress_event',
+          message: '幽灵赛玩法配置不匹配',
+        };
+      }
+      return { ok: true };
+    }
+
+    case 'daily': {
+      const meta = getDailyChallengeMeta(event.dateKey);
+      if (event.variant !== meta.variant) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'invalid_progress_event',
+          message: '每日残局玩法与当日题目不匹配',
+        };
+      }
+      if (!event.cleared) {
+        if (event.grade !== 'none') {
+          return {
+            ok: false,
+            status: 400,
+            error: 'invalid_reward',
+            message: '未通关每日残局不可获得评级',
+          };
+        }
+        if (event.rewardChips !== undefined && event.rewardChips > 0) {
+          return {
+            ok: false,
+            status: 400,
+            error: 'invalid_reward',
+            message: '未通关每日残局不可领取奖励',
+          };
+        }
+      } else {
+        const bestPossible = gradeDailyChallenge(event.shotsTaken, meta.parShots, true, false);
+        if (EXAM_GRADE_RANK[event.grade] > EXAM_GRADE_RANK[bestPossible]) {
+          return {
+            ok: false,
+            status: 400,
+            error: 'invalid_reward',
+            message: '每日残局评级超出用杆对应上限',
+          };
+        }
+        if (event.rewardChips !== undefined && event.rewardChips !== meta.rewardChips) {
+          return {
+            ok: false,
+            status: 400,
+            error: 'invalid_reward',
+            message: '每日残局奖励金额不合法',
+          };
+        }
+      }
+      return { ok: true };
+    }
+
+    case 'tour_match': {
+      const ev = getTourEvent(event.eventId);
+      if (event.variant !== ev.variant) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'invalid_progress_event',
+          message: '巡回赛玩法与赛事定义不匹配',
+        };
+      }
+      if (!event.won) {
+        if (
+          (event.prizeChips !== undefined && event.prizeChips > 0) ||
+          (event.meritGain !== undefined && event.meritGain > 0) ||
+          event.wonTitle === true ||
+          (event.trophyId !== undefined && event.trophyId !== null)
+        ) {
+          return {
+            ok: false,
+            status: 400,
+            error: 'invalid_reward',
+            message: '败场不可领取胜场奖金、积分或奖杯',
+          };
+        }
+      } else {
+        const authPrize = ev.roundPrizes[event.round];
+        const authMerit = ev.roundMerit[event.round];
+        if (event.prizeChips !== undefined && event.prizeChips !== authPrize) {
+          return {
+            ok: false,
+            status: 400,
+            error: 'invalid_reward',
+            message: '巡回赛奖金金额与权威配置不符',
+          };
+        }
+        if (event.meritGain !== undefined && event.meritGain !== authMerit) {
+          return {
+            ok: false,
+            status: 400,
+            error: 'invalid_reward',
+            message: '巡回赛积分与权威配置不符',
+          };
+        }
+        if (event.wonTitle === true && event.round !== 2) {
+          return {
+            ok: false,
+            status: 400,
+            error: 'invalid_reward',
+            message: '非决赛轮不可授予冠军头衔',
+          };
+        }
+        if (
+          event.trophyId !== undefined &&
+          event.trophyId !== null &&
+          (event.round !== 2 || event.trophyId !== ev.trophyId)
+        ) {
+          return {
+            ok: false,
+            status: 400,
+            error: 'invalid_reward',
+            message: '奖杯与赛事或轮次不匹配',
+          };
+        }
+      }
+      if (profile.economy.orderOfMerit < ev.minOrderOfMerit) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'insufficient_merit',
+          message: `需要至少 ${ev.minOrderOfMerit} 奖金积分方可参与「${ev.title}」`,
+        };
+      }
+      const active = profile.economy.activeTour ?? null;
+      if (!active || active.eventId !== event.eventId) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'tour_not_entered',
+          message: `尚未完成「${ev.title}」报名缴费`,
+        };
+      }
+      if (active.nextRound !== event.round) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'invalid_tour_round',
+          message: `当前巡回赛应进行第 ${active.nextRound + 1} 轮`,
+        };
+      }
+      return { ok: true };
+    }
+
+    case 'economy_tx': {
+      switch (event.action) {
+        case 'buy_item': {
+          if (event.amount !== undefined) {
+            return {
+              ok: false,
+              status: 400,
+              error: 'invalid_amount',
+              message: '商店购买不可自定义金额',
+            };
+          }
+          const itemKey = event.itemKey;
+          const price = itemKey !== undefined ? SHOP_PRICES[itemKey] : undefined;
+          if (itemKey === undefined || price === undefined) {
+            return {
+              ok: false,
+              status: 400,
+              error: 'invalid_progress_event',
+              message: '未知商品编号',
+            };
+          }
+          if (profile.economy.ownedItems.includes(itemKey)) {
+            return {
+              ok: false,
+              status: 409,
+              error: 'already_owned',
+              message: '已拥有该装备',
+            };
+          }
+          if (profile.economy.chips < price) {
+            return {
+              ok: false,
+              status: 409,
+              error: 'insufficient_chips',
+              message: `筹码不足，购买需要 ${price} 筹码`,
+            };
+          }
+          return { ok: true };
+        }
+
+        case 'tour_buy_in': {
+          if (!event.eventId || !isTourEventId(event.eventId)) {
+            return {
+              ok: false,
+              status: 400,
+              error: 'invalid_progress_event',
+              message: '缺少有效的巡回赛赛事编号',
+            };
+          }
+          const ev = getTourEvent(event.eventId);
+          if (event.amount !== undefined && event.amount !== ev.buyIn) {
+            return {
+              ok: false,
+              status: 400,
+              error: 'invalid_amount',
+              message: '报名费金额与权威赛事配置不符',
+            };
+          }
+          if (profile.economy.orderOfMerit < ev.minOrderOfMerit) {
+            return {
+              ok: false,
+              status: 403,
+              error: 'insufficient_merit',
+              message: `需要至少 ${ev.minOrderOfMerit} 奖金积分方可报名「${ev.title}」`,
+            };
+          }
+          if (profile.economy.chips < ev.buyIn) {
+            return {
+              ok: false,
+              status: 409,
+              error: 'insufficient_chips',
+              message: `筹码不足，报名「${ev.title}」需要 ${ev.buyIn} 筹码`,
+            };
+          }
+          return { ok: true };
+        }
+
+        case 'chalk_refill': {
+          if (event.amount !== undefined) {
+            return {
+              ok: false,
+              status: 400,
+              error: 'invalid_amount',
+              message: '巧粉补充费用由服务端权威固定，禁止自定义金额',
+            };
+          }
+          if (profile.economy.chips < CHALK_REFILL_COST) {
+            return {
+              ok: false,
+              status: 409,
+              error: 'insufficient_chips',
+              message: `筹码不足，补充巧粉需要 ${CHALK_REFILL_COST} 筹码`,
+            };
+          }
+          return { ok: true };
+        }
+
+        case 'tip_reshape': {
+          if (event.amount !== undefined) {
+            return {
+              ok: false,
+              status: 400,
+              error: 'invalid_amount',
+              message: '皮头修整费用由服务端权威固定，禁止自定义金额',
+            };
+          }
+          if (profile.economy.chips < TIP_RESHAPE_COST) {
+            return {
+              ok: false,
+              status: 409,
+              error: 'insufficient_chips',
+              message: `筹码不足，修整皮头需要 ${TIP_RESHAPE_COST} 筹码`,
+            };
+          }
+          return { ok: true };
+        }
+
+        case 'club_stipend': {
+          if (event.amount !== undefined) {
+            return {
+              ok: false,
+              status: 400,
+              error: 'invalid_amount',
+              message: '球房补贴金额由服务端固定',
+            };
+          }
+          return { ok: true };
+        }
+      }
+    }
+
+    default:
+      return { ok: true };
+  }
+}
+
+export function tryApplyProgressEvent(
   profile: UserProfile,
   event: ProgressEvent,
   now: number = Date.now(),
-): ProgressApplyResult {
+): ProgressTryApplyResult {
   if (profile.recentRecordIds.includes(event.recordId)) {
     return {
-      profile,
-      unlocks: computeUnlockSnapshot(profile),
-      newlyUnlocked: emptyNewlyUnlocked(),
-      ratingDelta: 0,
-      duplicate: true,
+      ok: true,
+      result: {
+        profile,
+        unlocks: computeUnlockSnapshot(profile),
+        newlyUnlocked: emptyNewlyUnlocked(),
+        ratingDelta: 0,
+        duplicate: true,
+      },
     };
   }
+
+  const validation = validateProgressEventForProfile(profile, event);
+  if (!validation.ok) return validation;
 
   const beforeUnlocks = computeUnlockSnapshot(profile);
   const chipsBefore = profile.economy.chips;
   const trophiesBefore = new Set<TrophyId>(profile.economy.trophies);
 
-  const nextVariants = profile.stats.variantsPlayed.includes(event.variant)
-    ? profile.stats.variantsPlayed.slice()
-    : [...profile.stats.variantsPlayed, event.variant];
+  const isNonOfficialShot = event.kind === 'shot' && !isOfficialShotMode(event.mode);
+  const recordVariant = !(isNonOfficialShot && event.mode !== 'practice');
+  const nextVariants =
+    recordVariant && !profile.stats.variantsPlayed.includes(event.variant)
+      ? [...profile.stats.variantsPlayed, event.variant]
+      : profile.stats.variantsPlayed.slice();
 
   const nextStats: UserStats = {
     ...profile.stats,
@@ -1983,8 +2363,10 @@ export function applyProgressEvent(
   const nextEconomy = cloneEconomy(profile.economy);
   const nextRecentRecordIds = [...profile.recentRecordIds, event.recordId].slice(-MAX_RECENT_RECORD_IDS);
 
-  if (event.kind === 'shot' && event.mode === 'practice') {
-    nextStats.practiceShots += 1;
+  if (isNonOfficialShot) {
+    if (event.mode === 'practice') {
+      nextStats.practiceShots += 1;
+    }
     const nextProfile: UserProfile = {
       schemaVersion: PROFILE_SCHEMA_VERSION,
       key: profile.key,
@@ -1999,11 +2381,14 @@ export function applyProgressEvent(
       recentRecordIds: nextRecentRecordIds,
     };
     return {
-      profile: nextProfile,
-      unlocks: computeUnlockSnapshot(nextProfile),
-      newlyUnlocked: emptyNewlyUnlocked(),
-      ratingDelta: 0,
-      duplicate: false,
+      ok: true,
+      result: {
+        profile: nextProfile,
+        unlocks: computeUnlockSnapshot(nextProfile),
+        newlyUnlocked: emptyNewlyUnlocked(),
+        ratingDelta: 0,
+        duplicate: false,
+      },
     };
   }
 
@@ -2122,19 +2507,15 @@ export function applyProgressEvent(
       side[event.variant] = update.next;
       ratingDelta = update.delta;
       nextStats.rating = Math.max(MIN_RATING, nextStats.rating + ratingDelta);
-
-      if (event.prizeChips !== undefined && event.prizeChips > 0) {
-        nextEconomy.chips += event.prizeChips;
-        nextEconomy.lifetimeEarned += event.prizeChips;
-      }
       break;
     }
 
     case 'exam': {
+      const authGrade = gradeExamScore(event.examId, event.score);
       const prev = nextEconomy.examBest[event.examId];
       const prevGrade: ExamGrade = prev?.bestGrade ?? 'none';
       const bestGrade: ExamGrade =
-        EXAM_GRADE_RANK[event.grade] >= EXAM_GRADE_RANK[prevGrade] ? event.grade : prevGrade;
+        EXAM_GRADE_RANK[authGrade] >= EXAM_GRADE_RANK[prevGrade] ? authGrade : prevGrade;
       nextEconomy.examBest[event.examId] = {
         bestScore: Math.max(prev?.bestScore ?? 0, event.score),
         bestGrade,
@@ -2165,11 +2546,12 @@ export function applyProgressEvent(
     }
 
     case 'daily': {
+      const meta = getDailyChallengeMeta(event.dateKey);
       const prev = nextEconomy.dailyHistory[event.dateKey];
       const firstClear = event.cleared && !prev?.cleared;
       if (firstClear) {
         nextStats.dailyClears += 1;
-        const reward = event.rewardChips ?? 200;
+        const reward = meta.rewardChips;
         if (reward > 0) {
           nextEconomy.chips += reward;
           nextEconomy.lifetimeEarned += reward;
@@ -2195,9 +2577,9 @@ export function applyProgressEvent(
     case 'tour_match': {
       const ev = getTourEvent(event.eventId);
       const opp = ev.opponents[event.round];
-      const aiDifficulty = event.aiDifficulty ?? opp.difficulty;
-      const opponentRating = event.opponentRating ?? opp.rating;
-      const tableTier = event.tableTier ?? ev.tableTier;
+      const aiDifficulty = opp.difficulty;
+      const opponentRating = opp.rating;
+      const tableTier = ev.tableTier;
 
       nextStats.matchesPlayed += 1;
       if (event.won) {
@@ -2208,8 +2590,8 @@ export function applyProgressEvent(
         if (aiDifficulty === 'pro') nextStats.proAiWins += 1;
         if (tableTier === 'pro') nextStats.proTableWins += 1;
 
-        const prize = event.prizeChips ?? ev.roundPrizes[event.round];
-        const merit = event.meritGain ?? ev.roundMerit[event.round];
+        const prize = ev.roundPrizes[event.round];
+        const merit = ev.roundMerit[event.round];
         if (prize > 0) {
           nextEconomy.chips += prize;
           nextEconomy.lifetimeEarned += prize;
@@ -2218,21 +2600,28 @@ export function applyProgressEvent(
           nextEconomy.orderOfMerit += merit;
         }
 
-        if (event.wonTitle || event.round === 2) {
+        if (event.round === 2) {
           nextStats.tourTitles += 1;
-          const trophy = event.trophyId ?? ev.trophyId;
-          if (trophy && !nextEconomy.trophies.includes(trophy)) {
-            nextEconomy.trophies.push(trophy);
+          if (!nextEconomy.trophies.includes(ev.trophyId)) {
+            nextEconomy.trophies.push(ev.trophyId);
           }
+          nextEconomy.activeTour = null;
+        } else {
+          nextEconomy.activeTour = {
+            eventId: ev.id,
+            nextRound: (event.round + 1) as 0 | 1 | 2,
+            enteredAt: nextEconomy.activeTour?.enteredAt ?? now,
+          };
         }
       } else {
         nextStats.losses += 1;
         nextStats.aiLosses += 1;
         nextStats.currentWinStreak = 0;
+        nextEconomy.activeTour = null;
       }
 
-      const update = computeRatingUpdate(nextStats.ratings.ai[event.variant], opponentRating, event.won, true);
-      nextStats.ratings.ai[event.variant] = update.next;
+      const update = computeRatingUpdate(nextStats.ratings.ai[ev.variant], opponentRating, event.won, true);
+      nextStats.ratings.ai[ev.variant] = update.next;
       ratingDelta = update.delta;
       nextStats.rating = Math.max(MIN_RATING, nextStats.rating + ratingDelta);
       break;
@@ -2241,46 +2630,34 @@ export function applyProgressEvent(
     case 'economy_tx': {
       switch (event.action) {
         case 'buy_item': {
-          const itemKey = event.itemKey;
-          const price = itemKey !== undefined ? SHOP_PRICES[itemKey] : undefined;
-          if (
-            itemKey !== undefined &&
-            price !== undefined &&
-            !nextEconomy.ownedItems.includes(itemKey) &&
-            nextEconomy.chips >= price
-          ) {
-            nextEconomy.chips -= price;
-            nextEconomy.lifetimeSpent += price;
-            nextEconomy.ownedItems.push(itemKey);
-          }
+          const itemKey = event.itemKey!;
+          const price = SHOP_PRICES[itemKey];
+          nextEconomy.chips -= price;
+          nextEconomy.lifetimeSpent += price;
+          nextEconomy.ownedItems.push(itemKey);
           break;
         }
         case 'tour_buy_in': {
-          const ev = event.eventId ? getTourEvent(event.eventId) : null;
-          const fee = ev ? ev.buyIn : (event.amount ?? 0);
-          const meritOk = !ev || nextEconomy.orderOfMerit >= ev.minOrderOfMerit;
-          if (meritOk && fee > 0 && nextEconomy.chips >= fee) {
-            nextEconomy.chips -= fee;
-            nextEconomy.lifetimeSpent += fee;
-          }
+          const ev = getTourEvent(event.eventId!);
+          nextEconomy.chips -= ev.buyIn;
+          nextEconomy.lifetimeSpent += ev.buyIn;
+          nextEconomy.activeTour = {
+            eventId: ev.id,
+            nextRound: 0,
+            enteredAt: now,
+          };
           break;
         }
         case 'chalk_refill': {
-          const cost = event.amount ?? CHALK_REFILL_COST;
-          if (cost >= 0 && nextEconomy.chips >= cost) {
-            nextEconomy.chips -= cost;
-            nextEconomy.lifetimeSpent += cost;
-            nextEconomy.chalkCondition = 100;
-          }
+          nextEconomy.chips -= CHALK_REFILL_COST;
+          nextEconomy.lifetimeSpent += CHALK_REFILL_COST;
+          nextEconomy.chalkCondition = 100;
           break;
         }
         case 'tip_reshape': {
-          const cost = event.amount ?? TIP_RESHAPE_COST;
-          if (cost >= 0 && nextEconomy.chips >= cost) {
-            nextEconomy.chips -= cost;
-            nextEconomy.lifetimeSpent += cost;
-            nextEconomy.tipHealth = 100;
-          }
+          nextEconomy.chips -= TIP_RESHAPE_COST;
+          nextEconomy.lifetimeSpent += TIP_RESHAPE_COST;
+          nextEconomy.tipHealth = 100;
           break;
         }
         case 'club_stipend': {
@@ -2342,10 +2719,29 @@ export function applyProgressEvent(
   newlyUnlocked.chipsDelta = nextEconomy.chips - chipsBefore;
 
   return {
-    profile: nextProfile,
-    unlocks: afterUnlocks,
-    newlyUnlocked,
-    ratingDelta,
+    ok: true,
+    result: {
+      profile: nextProfile,
+      unlocks: afterUnlocks,
+      newlyUnlocked,
+      ratingDelta,
+      duplicate: false,
+    },
+  };
+}
+
+export function applyProgressEvent(
+  profile: UserProfile,
+  event: ProgressEvent,
+  now: number = Date.now(),
+): ProgressApplyResult {
+  const applied = tryApplyProgressEvent(profile, event, now);
+  if (applied.ok) return applied.result;
+  return {
+    profile,
+    unlocks: computeUnlockSnapshot(profile),
+    newlyUnlocked: emptyNewlyUnlocked(),
+    ratingDelta: 0,
     duplicate: false,
   };
 }
@@ -2390,6 +2786,38 @@ function sanitizeLoadoutWithUnlocks(profile: UserProfile, unlocks: UnlockSnapsho
 
 export function sanitizeLoadout(profile: UserProfile): UserLoadout {
   return sanitizeLoadoutWithUnlocks(profile, computeUnlockSnapshot(profile));
+}
+
+/**
+ * Resolves an online CueBagSpec against a player's unlocked inventory.
+ * Unregistered/guest players only get starter DEFAULT_CUE_BAG; locked items
+ * requested by registered players safely fall back to their authorized loadout.
+ */
+export function sanitizeCueBagForProfile(
+  profile: UserProfile | null,
+  requested: CueBagSpec,
+): CueBagSpec {
+  if (!profile) return { ...DEFAULT_CUE_BAG };
+  const unlocks = computeUnlockSnapshot(profile);
+  const safeLoadout = sanitizeLoadoutWithUnlocks(profile, unlocks);
+  return {
+    cueStyle:
+      isCueStyleId(requested.cueStyle) && isCueUnlocked(unlocks, requested.cueStyle)
+        ? requested.cueStyle
+        : safeLoadout.cueStyle,
+    breakCue:
+      isBreakCueId(requested.breakCue) && isBreakCueUnlocked(unlocks, requested.breakCue)
+        ? requested.breakCue
+        : safeLoadout.breakCue,
+    tipId:
+      isCueTipId(requested.tipId) && isCueTipUnlocked(unlocks, requested.tipId)
+        ? requested.tipId
+        : safeLoadout.tipId,
+    chalkId:
+      isChalkBrandId(requested.chalkId) && isChalkUnlocked(unlocks, requested.chalkId)
+        ? requested.chalkId
+        : safeLoadout.chalkId,
+  };
 }
 
 export function applyLoadoutPatch(
@@ -2901,7 +3329,7 @@ export function parseProgressEvent(raw: unknown): ProgressEvent | null {
       event.chaseDelta = raw.chaseDelta;
     }
     if (raw.prizeChips !== undefined) {
-      if (!isNonNegInt(raw.prizeChips, 100_000)) return null;
+      if (!isNonNegInt(raw.prizeChips, 0)) return null;
       event.prizeChips = raw.prizeChips;
     }
     return event;
@@ -2909,8 +3337,11 @@ export function parseProgressEvent(raw: unknown): ProgressEvent | null {
 
   if (raw.kind === 'exam') {
     if (!isExamId(raw.examId)) return null;
-    if (!isNonNegInt(raw.score, 200)) return null;
+    if (!isNonNegInt(raw.score, 100)) return null;
     if (!isExamGrade(raw.grade)) return null;
+    const def = getExamDef(raw.examId);
+    if (raw.variant !== def.variant) return null;
+    if (raw.grade !== gradeExamScore(raw.examId, raw.score)) return null;
     return {
       kind: 'exam',
       recordId: raw.recordId,
@@ -2923,6 +3354,7 @@ export function parseProgressEvent(raw: unknown): ProgressEvent | null {
 
   if (raw.kind === 'ghost') {
     if (!isGhostId(raw.ghostId)) return null;
+    if (raw.variant !== getGhostDef(raw.ghostId).variant) return null;
     if (typeof raw.won !== 'boolean') return null;
     if (!isNonNegInt(raw.playerRacks, 100)) return null;
     if (!isNonNegInt(raw.ghostRacks, 100)) return null;
@@ -2949,6 +3381,14 @@ export function parseProgressEvent(raw: unknown): ProgressEvent | null {
     if (!isNonNegInt(raw.shotsTaken, 500)) return null;
     if (!isExamGrade(raw.grade)) return null;
     if (typeof raw.cleared !== 'boolean') return null;
+    const meta = getDailyChallengeMeta(raw.dateKey);
+    if (raw.variant !== meta.variant) return null;
+    if (!raw.cleared) {
+      if (raw.grade !== 'none') return null;
+    } else {
+      const bestPossible = gradeDailyChallenge(raw.shotsTaken, meta.parShots, true, false);
+      if (EXAM_GRADE_RANK[raw.grade] > EXAM_GRADE_RANK[bestPossible]) return null;
+    }
     const event: Extract<ProgressEvent, { kind: 'daily' }> = {
       kind: 'daily',
       recordId: raw.recordId,
@@ -2959,7 +3399,9 @@ export function parseProgressEvent(raw: unknown): ProgressEvent | null {
       cleared: raw.cleared,
     };
     if (raw.rewardChips !== undefined) {
-      if (!isNonNegInt(raw.rewardChips, 10_000)) return null;
+      if (!isNonNegInt(raw.rewardChips, meta.rewardChips)) return null;
+      if (!raw.cleared && raw.rewardChips > 0) return null;
+      if (raw.cleared && raw.rewardChips !== meta.rewardChips) return null;
       event.rewardChips = raw.rewardChips;
     }
     return event;
@@ -2969,6 +3411,8 @@ export function parseProgressEvent(raw: unknown): ProgressEvent | null {
     if (!isTourEventId(raw.eventId)) return null;
     if (raw.round !== 0 && raw.round !== 1 && raw.round !== 2) return null;
     if (typeof raw.won !== 'boolean') return null;
+    const ev = getTourEvent(raw.eventId);
+    if (raw.variant !== ev.variant) return null;
     const event: Extract<ProgressEvent, { kind: 'tour_match' }> = {
       kind: 'tour_match',
       recordId: raw.recordId,
@@ -2979,6 +3423,7 @@ export function parseProgressEvent(raw: unknown): ProgressEvent | null {
     };
     if (raw.wonTitle !== undefined) {
       if (typeof raw.wonTitle !== 'boolean') return null;
+      if (raw.wonTitle && (!raw.won || raw.round !== 2)) return null;
       event.wonTitle = raw.wonTitle;
     }
     if (raw.opponentRating !== undefined) {
@@ -3001,15 +3446,18 @@ export function parseProgressEvent(raw: unknown): ProgressEvent | null {
       event.tableTier = raw.tableTier;
     }
     if (raw.prizeChips !== undefined) {
-      if (!isNonNegInt(raw.prizeChips, 100_000)) return null;
+      const expectedPrize = raw.won ? ev.roundPrizes[raw.round] : 0;
+      if (!isNonNegInt(raw.prizeChips, expectedPrize) || raw.prizeChips !== expectedPrize) return null;
       event.prizeChips = raw.prizeChips;
     }
     if (raw.meritGain !== undefined) {
-      if (!isNonNegInt(raw.meritGain, 100_000)) return null;
+      const expectedMerit = raw.won ? ev.roundMerit[raw.round] : 0;
+      if (!isNonNegInt(raw.meritGain, expectedMerit) || raw.meritGain !== expectedMerit) return null;
       event.meritGain = raw.meritGain;
     }
     if (raw.trophyId !== undefined && raw.trophyId !== null) {
       if (!isTrophyId(raw.trophyId)) return null;
+      if (!raw.won || raw.round !== 2 || raw.trophyId !== ev.trophyId) return null;
       event.trophyId = raw.trophyId;
     }
     return event;
@@ -3025,18 +3473,23 @@ export function parseProgressEvent(raw: unknown): ProgressEvent | null {
     };
     if (raw.action === 'buy_item') {
       if (typeof raw.itemKey !== 'string' || !(raw.itemKey in SHOP_PRICES)) return null;
+      if (raw.amount !== undefined) return null;
       event.itemKey = raw.itemKey;
-    } else if (raw.itemKey !== undefined) {
-      if (typeof raw.itemKey !== 'string' || !(raw.itemKey in SHOP_PRICES)) return null;
-      event.itemKey = raw.itemKey;
-    }
-    if (raw.eventId !== undefined) {
+    } else if (raw.action === 'tour_buy_in') {
       if (!isTourEventId(raw.eventId)) return null;
+      const ev = getTourEvent(raw.eventId);
+      if (raw.amount !== undefined && raw.amount !== ev.buyIn) return null;
       event.eventId = raw.eventId;
-    }
-    if (raw.amount !== undefined) {
-      if (!isNonNegInt(raw.amount, 100_000)) return null;
-      event.amount = raw.amount;
+    } else {
+      if (raw.amount !== undefined) return null;
+      if (raw.itemKey !== undefined) {
+        if (typeof raw.itemKey !== 'string' || !(raw.itemKey in SHOP_PRICES)) return null;
+        event.itemKey = raw.itemKey;
+      }
+      if (raw.eventId !== undefined) {
+        if (!isTourEventId(raw.eventId)) return null;
+        event.eventId = raw.eventId;
+      }
     }
     return event;
   }
@@ -3206,6 +3659,25 @@ function parseStoredEconomy(raw: unknown): UserEconomy | null {
     };
   }
 
+  let activeTour: ActiveTourEntry | null = null;
+  if (raw.activeTour !== undefined && raw.activeTour !== null) {
+    if (!isRecord(raw.activeTour)) return null;
+    if (
+      !isTourEventId(raw.activeTour.eventId) ||
+      (raw.activeTour.nextRound !== 0 && raw.activeTour.nextRound !== 1 && raw.activeTour.nextRound !== 2) ||
+      typeof raw.activeTour.enteredAt !== 'number' ||
+      !Number.isFinite(raw.activeTour.enteredAt) ||
+      raw.activeTour.enteredAt < 0
+    ) {
+      return null;
+    }
+    activeTour = {
+      eventId: raw.activeTour.eventId,
+      nextRound: raw.activeTour.nextRound,
+      enteredAt: raw.activeTour.enteredAt,
+    };
+  }
+
   return {
     chips: raw.chips,
     lifetimeEarned: raw.lifetimeEarned,
@@ -3218,6 +3690,7 @@ function parseStoredEconomy(raw: unknown): UserEconomy | null {
     examBest,
     ghostWinsById,
     dailyHistory,
+    activeTour,
   };
 }
 

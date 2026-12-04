@@ -22,6 +22,7 @@ import {
   parseLoadoutPatch,
   parseLoginPayload,
   parseProgressEvent,
+  tryApplyProgressEvent,
 } from '../shared/progression.ts';
 import type { NewlyUnlocked, UserKey, UserProfile } from '../shared/progression.ts';
 import {
@@ -117,9 +118,12 @@ function createMockApiBackend(now: () => number = () => 1_700_000_000_000): {
       if (!profile) return jsonResponse(404, { error: 'not_found' });
       const event = parseProgressEvent(parsedBody);
       if (!event) return jsonResponse(400, { error: 'invalid_progress_event' });
-      const res = applyProgressEvent(profile, event, now());
-      profiles.set(res.profile.key, res.profile);
-      return jsonResponse(200, res);
+      const applied = tryApplyProgressEvent(profile, event, now());
+      if (!applied.ok) {
+        return jsonResponse(applied.status, { error: applied.error, message: applied.message });
+      }
+      profiles.set(applied.result.profile.key, applied.result.profile);
+      return jsonResponse(200, applied.result);
     }
 
     return jsonResponse(404, { error: 'not_found' });
@@ -576,20 +580,37 @@ test('formatUnlockNotices covers all 10 reward kinds and refreshProfile diffs tr
   await manager.login('Ronnie');
   const norm = normalizeUsername('Ronnie')!;
   const serverProfile = api.profiles.get(norm.key)!;
-  const afterTour = applyProgressEvent(
-    serverProfile,
+  let progressed: UserProfile = {
+    ...serverProfile,
+    economy: { ...serverProfile.economy, chips: 2000, orderOfMerit: 1500 },
+  };
+  progressed = applyProgressEvent(
+    progressed,
     {
-      kind: 'tour_match',
-      recordId: 'tour:crucible:final',
+      kind: 'economy_tx',
+      recordId: 'tour:crucible:buyin',
       variant: 'snooker',
+      action: 'tour_buy_in',
       eventId: 'crucible_championship',
-      round: 2,
-      won: true,
-      wonTitle: true,
     },
-    1_700_000_010_000,
-  );
-  api.profiles.set(norm.key, afterTour.profile);
+    1_700_000_005_000,
+  ).profile;
+  for (const round of [0, 1, 2] as const) {
+    progressed = applyProgressEvent(
+      progressed,
+      {
+        kind: 'tour_match',
+        recordId: `tour:crucible:r${round}`,
+        variant: 'snooker',
+        eventId: 'crucible_championship',
+        round,
+        won: true,
+        wonTitle: round === 2,
+      },
+      1_700_000_008_000 + round * 1_000,
+    ).profile;
+  }
+  api.profiles.set(norm.key, progressed);
 
   const refreshed = await manager.refreshProfile();
   assert.ok(refreshed.view);
@@ -597,4 +618,52 @@ test('formatUnlockNotices covers all 10 reward kinds and refreshProfile diffs tr
   assert.ok(refreshed.newlyUnlocked.chipsDelta > 0);
   assert.equal(unlockEvents.length, 1);
   assert.ok(unlockEvents[0].trophies.includes('crucible_trophy'));
+});
+
+test('AccountManager blocks guest/unfunded tour buy-in without offline bypass and exposes cueMaintenance', async () => {
+  const storage = new MemoryStorage();
+  const api = createMockApiBackend();
+  const manager = new AccountManager({ fetchImpl: api.fetchImpl, storage });
+
+  // Guest cannot enter paid tour events (including club_open)
+  assert.equal(await manager.enterTourEvent('club_open'), null);
+  assert.equal(manager.getLastProgressError(), 'login_required');
+  assert.deepEqual(manager.getCueMaintenance(), { chalkCondition: 100, tipHealth: 100 });
+
+  await manager.login('TourApplicant');
+  // Lacks merit for china_open -> server 403 must NOT fall back to offline success
+  assert.equal(await manager.enterTourEvent('china_open'), null);
+  assert.equal(manager.getLastProgressError(), 'insufficient_merit');
+  assert.equal(manager.isOnlineMode(), true);
+  assert.equal(manager.getUser()?.economy.chips, INITIAL_CHIPS);
+
+  // Spend chips down below club_open buy-in (100) and below chalk refill cost (40)
+  const norm = normalizeUsername('TourApplicant')!;
+  const p = api.profiles.get(norm.key)!;
+  api.profiles.set(norm.key, {
+    ...p,
+    economy: { ...p.economy, chips: 20, chalkCondition: 50, tipHealth: 60 },
+  });
+  await manager.refreshProfile();
+  assert.deepEqual(manager.getCueMaintenance(), { chalkCondition: 50, tipHealth: 60 });
+
+  assert.equal(await manager.enterTourEvent('club_open'), null);
+  assert.equal(manager.getLastProgressError(), 'insufficient_chips');
+  assert.equal(manager.getUser()?.economy.chips, 20);
+
+  assert.equal(await manager.refillChalk(), null);
+  assert.equal(manager.getLastProgressError(), 'insufficient_chips');
+  assert.equal(manager.getUser()?.economy.chalkCondition, 50);
+
+  assert.equal(await manager.reshapeTip(), null);
+  assert.equal(manager.getLastProgressError(), 'insufficient_chips');
+  assert.equal(manager.getUser()?.economy.tipHealth, 60);
+
+  // After claiming stipend (chips = 100), club_open buy-in succeeds on server
+  await manager.claimClubStipend();
+  const entered = await manager.enterTourEvent('club_open');
+  assert.ok(entered);
+  assert.equal(entered.profile.economy.chips, 0);
+  assert.equal(entered.profile.economy.activeTour?.eventId, 'club_open');
+  assert.equal(entered.profile.economy.activeTour?.nextRound, 0);
 });

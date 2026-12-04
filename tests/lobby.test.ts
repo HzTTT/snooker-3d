@@ -440,3 +440,86 @@ test('Lobby emits authoritative shot telemetry, TPA, tableTier, handicap raceTar
   assert.ok(chMatch.seats.some((s) => s.chaseDelta > 0));
   assert.equal(chMatch.seats.reduce((sum, s) => sum + s.chaseDelta, 0), 0);
 });
+
+test('Lobby enforces resolvePlayerCueBag authorization hook and propagates seatMaintenance deterministically', () => {
+  const clock = { now: 4_000_000 };
+  const maintByName: Record<string, { chalkCondition: number; tipHealth: number }> = {
+    WornPlayer: { chalkCondition: 10, tipHealth: 20 },
+    FreshPlayer: { chalkCondition: 100, tipHealth: 100 },
+  };
+  const lobby = new Lobby(() => clock.now, {
+    resolvePlayerCueBag: (name, requested) =>
+      name === 'FreshPlayer' ? requested : { ...DEFAULT_CUE_BAG },
+    resolvePlayerMaintenance: (name) => maintByName[name] ?? { chalkCondition: 100, tipHealth: 100 },
+    onOnlineShot: (ev) => {
+      const m = maintByName[ev.playerName];
+      if (m) {
+        m.chalkCondition = Math.max(0, m.chalkCondition - 2);
+        m.tipHealth = Math.max(0, m.tipHealth - 1);
+      }
+    },
+  });
+
+  const p1 = new Peer();
+  const p2 = new Peer();
+  const forgedBag: CueBagSpec = {
+    cueStyle: 'carbon',
+    breakCue: 'carbon_breaker',
+    tipId: 'kamui_pro',
+    chalkId: 'taom_pro',
+  };
+  say(lobby, p1, {
+    t: 'create',
+    v: PROTOCOL,
+    name: 'WornPlayer',
+    bestOf: 1,
+    variant: 'snooker',
+    setupMode: 'open',
+    cueBag: forgedBag,
+  });
+  const created = p1.take('room');
+  assert.deepEqual(created.seatBags[0], DEFAULT_CUE_BAG, 'unauthorized cueBag must be sanitized by hook');
+  assert.deepEqual(created.seatMaintenance?.[0], { chalkCondition: 10, tipHealth: 20 });
+
+  say(lobby, p2, {
+    t: 'join',
+    v: PROTOCOL,
+    name: 'FreshPlayer',
+    code: created.code,
+    cueBag: forgedBag,
+  });
+  const startA = p1.take('room');
+  const startB = p2.take('room');
+  assert.ok(startA.state && startB.state);
+  assert.deepEqual(startA.seatBags, [DEFAULT_CUE_BAG, forgedBag]);
+  assert.deepEqual(startA.seatMaintenance, [
+    { chalkCondition: 10, tipHealth: 20 },
+    { chalkCondition: 100, tipHealth: 100 },
+  ]);
+
+  const strikerSeat = startA.state.turn;
+  const strikerPeer = strikerSeat === 0 ? p1 : p2;
+  const cue: [number, number] = [BAULK_X - 0.1, 0.18];
+  const xz = startA.state.xz.slice();
+  [xz[0], xz[1]] = cue;
+  const el = minElevation(xz, startA.state.on, 1, -0.08, 0.52, 0);
+  const cmd: ShotCmd = {
+    shot: { dx: 1, dz: -0.08, ec: Math.cos(el), es: Math.sin(el), oa: 0.52, ob: 0, speed: 3.0 },
+    nominated: -1,
+    cue,
+  };
+  say(lobby, strikerPeer, { t: 'shoot', cmd });
+  const shotMsg = p1.take('shot');
+  assert.deepEqual(p2.take('shot'), shotMsg);
+
+  // Replay using shotMaintenance matches server result.hash bit-for-bit
+  const clientWorld = World.forVariant(startA.variant, startA.tableTier);
+  const physics = resolveShotPhysics(startA.setupMode, startA.seatBags[strikerSeat], false, shotMsg.shotMaintenance);
+  assert.ok(startShot(clientWorld, startA.state, cmd, physics));
+  clientWorld.simulate(MAX_SHOT_SECONDS);
+  assert.equal(clientWorld.hash(), shotMsg.result.hash);
+  assert.equal(
+    shotMsg.seatMaintenance?.[strikerSeat].chalkCondition,
+    (shotMsg.shotMaintenance?.chalkCondition ?? 100) - 2,
+  );
+});

@@ -2,6 +2,7 @@ import type {
   BreakCueId,
   ChalkBrandId,
   ClothStyleId,
+  CuePhysicsProfile,
   CueTipId,
   RestStyleId,
   SetupMode,
@@ -136,6 +137,7 @@ export interface ShotRecord {
   seat: number;
   cmd: ShotCmd;
   result: ShotResult;
+  physics?: CuePhysicsProfile;
 }
 
 export interface Callout {

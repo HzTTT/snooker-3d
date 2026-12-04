@@ -169,7 +169,7 @@ function createClearedState(variant: GameVariant, seed: number): GameState {
   s.breaker = 0;
   if (variant === 'chinese8') {
     s.suits = ['solids', 'stripes'];
-    s.scores = [6, 6];
+    s.scores = [0, 0];
   }
   return s;
 }
@@ -740,15 +740,18 @@ export function applyGhostShotResult(
 }
 
 
-export interface DailyChallengeSpec {
+export interface DailyChallengeMeta {
   readonly dateKey: string;
   readonly seed: number;
-  readonly title: string;
-  readonly subtitle: string;
   readonly variant: GameVariant;
   readonly tableTier: TableTierId;
   readonly parShots: number;
   readonly rewardChips: number;
+}
+
+export interface DailyChallengeSpec extends DailyChallengeMeta {
+  readonly title: string;
+  readonly subtitle: string;
   readonly state: GameState;
 }
 
@@ -829,8 +832,42 @@ function placeRandomClearBall(
   placeBall(s, ball, fx, fz);
 }
 
-export function createDailyChallenge(dateKey: string): DailyChallengeSpec {
+export function getDailyChallengeMeta(dateKey: string): DailyChallengeMeta {
   const seed = hashDateKey(dateKey);
+  const template = seed % 3;
+  if (template === 0) {
+    return {
+      dateKey,
+      seed,
+      variant: 'snooker',
+      tableTier: 'tour',
+      parShots: 8,
+      rewardChips: 240,
+    };
+  }
+  if (template === 1) {
+    return {
+      dateKey,
+      seed,
+      variant: 'chinese8',
+      tableTier: 'tour',
+      parShots: 5,
+      rewardChips: 220,
+    };
+  }
+  return {
+    dateKey,
+    seed,
+    variant: 'chase9',
+    tableTier: 'tour',
+    parShots: 5,
+    rewardChips: 220,
+  };
+}
+
+export function createDailyChallenge(dateKey: string): DailyChallengeSpec {
+  const meta = getDailyChallengeMeta(dateKey);
+  const { seed } = meta;
   const rand = makeRng(seed);
   const template = seed % 3;
 
@@ -844,14 +881,9 @@ export function createDailyChallenge(dateKey: string): DailyChallengeSpec {
     s.nextColour = YELLOW;
     s.scores = [0, 24];
     return {
-      dateKey,
-      seed,
+      ...meta,
       title: `每日斯诺克残局 · ${dateKey}`,
       subtitle: '1 红 6 彩精准清台，在标准杆 8 杆内一杆收官夺得大师评级',
-      variant: 'snooker',
-      tableTier: 'tour',
-      parShots: 8,
-      rewardChips: 240,
       state: s,
     };
   }
@@ -877,14 +909,9 @@ export function createDailyChallenge(dateKey: string): DailyChallengeSpec {
     s.inHandZone = 'anywhere';
     s.on[CUE] = false;
     return {
-      dateKey,
-      seed,
+      ...meta,
       title: `每日中式八球清台 · ${dateKey}`,
       subtitle: '自由球起手清光 4 颗全色球与黑八，标准杆 5 杆挑战无犯规清台',
-      variant: 'chinese8',
-      tableTier: 'tour',
-      parShots: 5,
-      rewardChips: 220,
       state: s,
     };
   }
@@ -904,14 +931,9 @@ export function createDailyChallenge(dateKey: string): DailyChallengeSpec {
   s.inHandZone = 'anywhere';
   s.on[CUE] = false;
   return {
-    dateKey,
-    seed,
+    ...meta,
     title: `每日九球五球收官 · ${dateKey}`,
     subtitle: '自由球接手 5 至 9 号残局，按序清台冲刺 5 杆大师评级',
-    variant: 'chase9',
-    tableTier: 'tour',
-    parShots: 5,
-    rewardChips: 220,
     state: s,
   };
 }

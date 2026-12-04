@@ -1412,11 +1412,77 @@ export class Hud {
     const modeCtxHtml = this.renderModeContextTags(st);
 
     const scorebugEl = this.q('[data-role="scorebug"]');
-    scorebugEl.classList.toggle('chinese8', spec.family === 'eightBall');
-    scorebugEl.classList.toggle('chase', spec.family === 'chase' && st.mode !== 'ghost');
-    scorebugEl.classList.toggle('players-3', spec.family === 'chase' && g.playerCount === 3);
+    scorebugEl.classList.toggle('chinese8', spec.family === 'eightBall' && st.mode !== 'exam' && st.mode !== 'daily');
+    scorebugEl.classList.toggle('chase', spec.family === 'chase' && st.mode !== 'ghost' && st.mode !== 'exam' && st.mode !== 'daily');
+    scorebugEl.classList.toggle('players-3', spec.family === 'chase' && g.playerCount === 3 && st.mode !== 'exam' && st.mode !== 'daily');
 
-    if (st.mode === 'ghost' && st.activeGhost) {
+    if (st.mode === 'exam' && st.activeExam) {
+      const ex = st.activeExam;
+      const def = getExamDef(ex.examId);
+      const p0 = st.players[0]?.name || '考生';
+      scorebugEl.classList.remove('chinese8', 'chase', 'players-3');
+      this.setHtml(scorebugEl, `
+        <div class="sb-player active">
+          <span class="turn-pip"></span><span class="sb-name">${escapeHtml(p0)}</span>
+        </div>
+        <div class="sb-points">${ex.score}</div>
+        <div class="sb-center">考级 · ${ex.stepIndex + 1}/${ex.totalSteps}</div>
+        <div class="sb-points">100</div>
+        <div class="sb-player right">
+          <span class="sb-name">${escapeHtml(def.shortLabel)}</span><span class="turn-pip"></span>
+        </div>
+      `);
+      if (spec.family === 'snooker') {
+        const rem = pointsRemaining(g);
+        const targetInfo = describeTarget(g, st.nominated);
+        this.setHtml(this.q('[data-role="substrip"]'), `
+          ${modeCtxHtml}
+          <span>单杆 <strong>${g.breakPts}</strong></span>
+          <span>台面剩余 <strong>${rem}</strong></span>
+          <span>目标 <i class="ball-dot" style="background:${targetInfo.color}"></i><strong>${targetInfo.label}</strong></span>
+        `);
+      } else {
+        const targets = ballsOn(g);
+        const lowest = targets[0] ?? -1;
+        const ballIcons = targets.slice(0, 9).map((b) => renderMiniBall(spec, b, b === lowest ? 'target' : '')).join('');
+        this.setHtml(this.q('[data-role="substrip"]'), `
+          ${modeCtxHtml}
+          ${ballIcons ? `<span class="ball-strip">${ballIcons}</span>` : ''}
+        `);
+      }
+    } else if (st.mode === 'daily' && st.activeDaily) {
+      const d = st.activeDaily;
+      const p0 = st.players[0]?.name || '挑战者';
+      scorebugEl.classList.remove('chinese8', 'chase', 'players-3');
+      this.setHtml(scorebugEl, `
+        <div class="sb-player active">
+          <span class="turn-pip"></span><span class="sb-name">${escapeHtml(p0)}</span>
+        </div>
+        <div class="sb-points">${d.shotsTaken}</div>
+        <div class="sb-center">每日残局 · PAR ${d.spec.parShots}</div>
+        <div class="sb-points">${d.spec.parShots}</div>
+        <div class="sb-player right">
+          <span class="sb-name">标准杆</span><span class="turn-pip"></span>
+        </div>
+      `);
+      if (spec.family === 'snooker') {
+        const rem = pointsRemaining(g);
+        const targetInfo = describeTarget(g, st.nominated);
+        this.setHtml(this.q('[data-role="substrip"]'), `
+          ${modeCtxHtml}
+          <span>台面剩余 <strong>${rem}</strong></span>
+          <span>目标 <i class="ball-dot" style="background:${targetInfo.color}"></i><strong>${targetInfo.label}</strong></span>
+        `);
+      } else {
+        const targets = ballsOn(g);
+        const lowest = targets[0] ?? -1;
+        const ballIcons = targets.slice(0, 9).map((b) => renderMiniBall(spec, b, b === lowest ? 'target' : '')).join('');
+        this.setHtml(this.q('[data-role="substrip"]'), `
+          ${modeCtxHtml}
+          ${ballIcons ? `<span class="ball-strip">${ballIcons}</span>` : ''}
+        `);
+      }
+    } else if (st.mode === 'ghost' && st.activeGhost) {
       const gh = st.activeGhost.ghost;
       const p0 = st.players[0]?.name || '挑战者';
       scorebugEl.classList.remove('chinese8', 'chase', 'players-3');

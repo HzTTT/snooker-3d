@@ -40,6 +40,7 @@ import {
   isCueTipUnlocked,
   isCueUnlocked,
   isGestureUnlocked,
+  isOfficialShotMode,
   isRestUnlocked,
   normalizeUsername,
   parseLeaderboardScope,
@@ -48,7 +49,9 @@ import {
   parseLoginPayload,
   parseProgressEvent,
   parseStoredProfile,
+  sanitizeCueBagForProfile,
   sanitizeLoadout,
+  tryApplyProgressEvent,
   userKeyToFileSlug,
 } from '../shared/progression.ts';
 import type { CueStyleId, HandAccessoryId, HandGestureId, UserProfile } from '../shared/progression.ts';
@@ -579,7 +582,7 @@ test('bankroll sources & sinks: exam/ghost/daily/tour rewards, shop buy_item, to
       kind: 'daily',
       recordId: 'daily-1',
       variant: 'snooker',
-      dateKey: '2026-06-15',
+      dateKey: '2026-06-07',
       shotsTaken: 8,
       grade: 'master',
       cleared: true,
@@ -599,7 +602,7 @@ test('bankroll sources & sinks: exam/ghost/daily/tour rewards, shop buy_item, to
       kind: 'daily',
       recordId: 'daily-2',
       variant: 'snooker',
-      dateKey: '2026-06-15',
+      dateKey: '2026-06-07',
       shotsTaken: 7,
       grade: 'master',
       cleared: true,
@@ -611,7 +614,17 @@ test('bankroll sources & sinks: exam/ghost/daily/tour rewards, shop buy_item, to
   assert.equal(profile.stats.dailyClears, 1);
   assert.equal(d2.newlyUnlocked.chipsDelta, 0);
 
-  // Tour final win awards prize, Order of Merit, trophy, tour_champion, and carbon_breaker + taom_pro
+  // Tour progresses through rounds 0 -> 1 -> 2 after buyin-club, awarding prize, Order of Merit, trophy, tour_champion, and carbon_breaker + taom_pro
+  profile = applyProgressEvent(
+    profile,
+    { kind: 'tour_match', recordId: 'tour-r0', variant: 'chinese8', eventId: 'club_open', round: 0, won: true },
+    6_800,
+  ).profile;
+  profile = applyProgressEvent(
+    profile,
+    { kind: 'tour_match', recordId: 'tour-r1', variant: 'chinese8', eventId: 'club_open', round: 1, won: true },
+    6_900,
+  ).profile;
   const tourWin = applyProgressEvent(
     profile,
     {
@@ -628,7 +641,8 @@ test('bankroll sources & sinks: exam/ghost/daily/tour rewards, shop buy_item, to
   profile = tourWin.profile;
   assert.equal(profile.stats.tourTitles, 1);
   assert.deepEqual(profile.economy.trophies, ['club_cup']);
-  assert.equal(profile.economy.orderOfMerit, 140);
+  assert.equal(profile.economy.orderOfMerit, 40 + 70 + 140);
+  assert.equal(profile.economy.activeTour, null);
   assert.deepEqual(tourWin.newlyUnlocked.trophies, ['club_cup']);
   assert.ok(tourWin.newlyUnlocked.achievements.includes('tour_champion'));
   assert.equal(isBreakCueUnlocked(tourWin.unlocks, 'carbon_breaker'), true);
@@ -787,17 +801,24 @@ test('buildLeaderboard separates online vs AI ratings, filters per-variant, and 
   ).profile;
   aiGrinder = applyProgressEvent(
     aiGrinder,
-    {
-      kind: 'tour_match',
-      recordId: 'ag-tour',
-      variant: 'chinese8',
-      eventId: 'club_open',
-      round: 2,
-      won: true,
-      wonTitle: true,
-    },
-    2_200,
+    { kind: 'economy_tx', recordId: 'ag-buyin', variant: 'chinese8', action: 'tour_buy_in', eventId: 'club_open' },
+    2_150,
   ).profile;
+  for (const round of [0, 1, 2] as const) {
+    aiGrinder = applyProgressEvent(
+      aiGrinder,
+      {
+        kind: 'tour_match',
+        recordId: `ag-tour-${round}`,
+        variant: 'chinese8',
+        eventId: 'club_open',
+        round,
+        won: true,
+        wonTitle: round === 2,
+      },
+      2_200 + round,
+    ).profile;
+  }
 
   let onlinePro = createDefaultProfile(mustUser('OnlinePro'), 1_000);
   onlinePro = applyProgressEvent(
@@ -838,7 +859,7 @@ test('buildLeaderboard separates online vs AI ratings, filters per-variant, and 
   assert.ok(onlineAll.entries[1].rating < INITIAL_RATING, 'AI wins must never inflate online rating');
   assert.equal(onlineAll.entries[1].established, false);
   assert.equal(onlineAll.entries[1].trophyCount, 1);
-  assert.equal(onlineAll.entries[1].orderOfMerit, 140);
+  assert.equal(onlineAll.entries[1].orderOfMerit, 250);
 
   // Per-variant snooker online board only includes players who played snooker online
   const snookerOnline = buildLeaderboard(pool, 'online', onlinePro.key, 10, 'snooker');
@@ -912,7 +933,7 @@ test('boundary parsers validate all v2 ProgressEvent kinds, loadout patches, var
       kind: 'daily',
       recordId: 'd1',
       variant: 'snooker',
-      dateKey: '2026-06-15',
+      dateKey: '2026-06-07',
       shotsTaken: 8,
       grade: 'master',
       cleared: true,
@@ -954,16 +975,20 @@ test('boundary parsers validate all v2 ProgressEvent kinds, loadout patches, var
   }
 
   // Round-trip v2 stored profile & corruption checks
-  const progressed = applyProgressEvent(
+  let progressed = applyProgressEvent(
     createDefaultProfile(mustUser('RoundTrip'), 10_000),
+    { kind: 'economy_tx', recordId: 'rt-buyin', variant: 'chinese8', action: 'tour_buy_in', eventId: 'club_open' },
+    15_000,
+  ).profile;
+  progressed = applyProgressEvent(
+    progressed,
     {
       kind: 'tour_match',
-      recordId: 'rt-tour',
+      recordId: 'rt-tour-r0',
       variant: 'chinese8',
       eventId: 'club_open',
-      round: 2,
+      round: 0,
       won: true,
-      wonTitle: true,
     },
     20_000,
   ).profile;
@@ -972,4 +997,271 @@ test('boundary parsers validate all v2 ProgressEvent kinds, loadout patches, var
   assert.equal(parseStoredProfile({ ...serialized, schemaVersion: 99 }), null);
   assert.equal(parseStoredProfile({ ...serialized, economy: { ...serialized.economy, chips: -5 } }), null);
   assert.equal(parseStoredProfile({ ...serialized, loadout: { ...serialized.loadout, breakCue: 'laser' } }), null);
+});
+
+test('non-official exam/ghost/daily shots never pollute career stats, breaks, centuries, 147s, TPA, or gear unlocks', () => {
+  assert.equal(isOfficialShotMode('ai'), true);
+  assert.equal(isOfficialShotMode('tour'), true);
+  assert.equal(isOfficialShotMode('online'), true);
+  assert.equal(isOfficialShotMode('practice'), false);
+  assert.equal(isOfficialShotMode('exam'), false);
+  assert.equal(isOfficialShotMode('ghost'), false);
+  assert.equal(isOfficialShotMode('daily'), false);
+
+  let profile = createDefaultProfile(mustUser('ExamRunner'), 1_000);
+  for (const [idx, mode] of (['exam', 'ghost', 'daily'] as const).entries()) {
+    const res = applyProgressEvent(
+      profile,
+      {
+        kind: 'shot',
+        recordId: `non-official-${mode}-${idx}`,
+        variant: 'snooker',
+        mode,
+        pots: 15,
+        snookerBreak: 147,
+        potStreak: 15,
+        bigGold: true,
+        smallGold: true,
+        goldenBreak: true,
+        tags: ['century_break', 'maximum_147', 'bank_shot', 'long_pot', 'power_screw'],
+        longPotAttempt: true,
+        longPotMade: true,
+        safetyAttempt: true,
+        safetySuccess: true,
+        tpaMade: 15,
+        tpaErrors: 0,
+      },
+      2_000 + idx,
+    );
+    profile = res.profile;
+    assert.equal(res.duplicate, false);
+    assert.deepEqual(res.newlyUnlocked, emptyNewlyUnlocked());
+  }
+
+  assert.equal(profile.stats.practiceShots, 0);
+  assert.equal(profile.stats.totalShots, 0);
+  assert.equal(profile.stats.totalPots, 0);
+  assert.equal(profile.stats.bestSnookerBreak, 0);
+  assert.equal(profile.stats.bestPotStreak, 0);
+  assert.equal(profile.stats.centuries, 0);
+  assert.equal(profile.stats.maximum147s, 0);
+  assert.equal(profile.stats.tpaMade, 0);
+  assert.equal(profile.stats.tpaErrors, 0);
+  assert.equal(profile.stats.bankPots, 0);
+  assert.equal(profile.stats.longPotsMade, 0);
+  assert.equal(profile.stats.bigGolds, 0);
+  assert.equal(profile.economy.chalkCondition, 100);
+  assert.equal(profile.economy.tipHealth, 100);
+  assert.deepEqual(profile.stats.variantsPlayed, []);
+  assert.deepEqual(profile.unlockedAchievements, {});
+
+  // Exam completion itself still records examBest and awards exam_graduate without polluting career pots/breaks.
+  const examDone = applyProgressEvent(
+    profile,
+    {
+      kind: 'exam',
+      recordId: 'exam-done-1',
+      variant: 'snooker',
+      examId: 'snooker_lineup_exam',
+      score: 96,
+      grade: 'master',
+    },
+    5_000,
+  );
+  assert.equal(examDone.profile.economy.examBest.snooker_lineup_exam?.bestGrade, 'master');
+  assert.ok(examDone.newlyUnlocked.achievements.includes('exam_graduate'));
+  assert.equal(examDone.profile.stats.totalPots, 0);
+  assert.equal(examDone.profile.stats.bestSnookerBreak, 0);
+  assert.equal(examDone.profile.stats.tpaMade, 0);
+});
+
+test('authoritative progress validation rejects amount:0 maintenance, insufficient chips, forged rewards, won:false prizes, and unauthorized tour matches', () => {
+  // Parser rejects amount:0 / custom amount on maintenance & tour_buy_in
+  assert.equal(
+    parseProgressEvent({ kind: 'economy_tx', recordId: 'r1', variant: 'snooker', action: 'chalk_refill', amount: 0 }),
+    null,
+  );
+  assert.equal(
+    parseProgressEvent({ kind: 'economy_tx', recordId: 'r2', variant: 'snooker', action: 'tip_reshape', amount: 0 }),
+    null,
+  );
+  assert.equal(
+    parseProgressEvent({ kind: 'economy_tx', recordId: 'r3', variant: 'snooker', action: 'chalk_refill', amount: 1 }),
+    null,
+  );
+  assert.equal(
+    parseProgressEvent({
+      kind: 'economy_tx',
+      recordId: 'r4',
+      variant: 'chinese8',
+      action: 'tour_buy_in',
+      eventId: 'club_open',
+      amount: 0,
+    }),
+    null,
+  );
+  assert.equal(
+    parseProgressEvent({ kind: 'economy_tx', recordId: 'r5', variant: 'chinese8', action: 'tour_buy_in' }),
+    null,
+  );
+
+  // Parser rejects forged high rewards & won:false prizes
+  assert.equal(
+    parseProgressEvent({ kind: 'match', recordId: 'm1', variant: 'snooker', mode: 'ai', won: true, prizeChips: 100_000 }),
+    null,
+  );
+  assert.equal(
+    parseProgressEvent({ kind: 'match', recordId: 'm2', variant: 'snooker', mode: 'ai', won: false, prizeChips: 500 }),
+    null,
+  );
+  assert.equal(
+    parseProgressEvent({
+      kind: 'daily',
+      recordId: 'd-forged',
+      variant: 'snooker',
+      dateKey: '2026-06-07',
+      shotsTaken: 8,
+      grade: 'master',
+      cleared: true,
+      rewardChips: 10_000,
+    }),
+    null,
+  );
+  assert.equal(
+    parseProgressEvent({
+      kind: 'daily',
+      recordId: 'd-fail-reward',
+      variant: 'snooker',
+      dateKey: '2026-06-07',
+      shotsTaken: 10,
+      grade: 'none',
+      cleared: false,
+      rewardChips: 240,
+    }),
+    null,
+  );
+  assert.equal(
+    parseProgressEvent({
+      kind: 'tour_match',
+      recordId: 't-lose-prize',
+      variant: 'chinese8',
+      eventId: 'club_open',
+      round: 0,
+      won: false,
+      prizeChips: 80,
+    }),
+    null,
+  );
+  assert.equal(
+    parseProgressEvent({
+      kind: 'tour_match',
+      recordId: 't-high-prize',
+      variant: 'chinese8',
+      eventId: 'club_open',
+      round: 0,
+      won: true,
+      prizeChips: 100_000,
+    }),
+    null,
+  );
+
+  // Profile-level validation rejects insufficient chips, insufficient merit, missing buy-in, and skipped tour rounds
+  const base = createDefaultProfile(mustUser('StrictAuth'), 1_000);
+  const broke: UserProfile = {
+    ...base,
+    economy: { ...base.economy, chips: 20, chalkCondition: 10, tipHealth: 10 },
+  };
+  const chalkFail = tryApplyProgressEvent(
+    broke,
+    { kind: 'economy_tx', recordId: 'brk-c', variant: 'snooker', action: 'chalk_refill' },
+    2_000,
+  );
+  assert.equal(chalkFail.ok, false);
+  if (!chalkFail.ok) {
+    assert.equal(chalkFail.status, 409);
+    assert.equal(chalkFail.error, 'insufficient_chips');
+  }
+
+  const tipFail = tryApplyProgressEvent(
+    broke,
+    { kind: 'economy_tx', recordId: 'brk-t', variant: 'snooker', action: 'tip_reshape' },
+    2_000,
+  );
+  assert.equal(tipFail.ok, false);
+  if (!tipFail.ok) {
+    assert.equal(tipFail.status, 409);
+    assert.equal(tipFail.error, 'insufficient_chips');
+  }
+
+  const buyInBroke = tryApplyProgressEvent(
+    broke,
+    { kind: 'economy_tx', recordId: 'brk-b', variant: 'chinese8', action: 'tour_buy_in', eventId: 'club_open' },
+    2_000,
+  );
+  assert.equal(buyInBroke.ok, false);
+  if (!buyInBroke.ok) {
+    assert.equal(buyInBroke.status, 409);
+    assert.equal(buyInBroke.error, 'insufficient_chips');
+  }
+
+  const meritFail = tryApplyProgressEvent(
+    base,
+    { kind: 'economy_tx', recordId: 'merit-b', variant: 'chase9', action: 'tour_buy_in', eventId: 'china_open' },
+    2_000,
+  );
+  assert.equal(meritFail.ok, false);
+  if (!meritFail.ok) {
+    assert.equal(meritFail.status, 403);
+    assert.equal(meritFail.error, 'insufficient_merit');
+  }
+
+  const noBuyInTour = tryApplyProgressEvent(
+    base,
+    { kind: 'tour_match', recordId: 'tm-nobuyin', variant: 'chinese8', eventId: 'club_open', round: 0, won: true },
+    2_000,
+  );
+  assert.equal(noBuyInTour.ok, false);
+  if (!noBuyInTour.ok) {
+    assert.equal(noBuyInTour.status, 403);
+    assert.equal(noBuyInTour.error, 'tour_not_entered');
+  }
+
+  const entered = tryApplyProgressEvent(
+    base,
+    { kind: 'economy_tx', recordId: 'ok-buyin', variant: 'chinese8', action: 'tour_buy_in', eventId: 'club_open' },
+    2_100,
+  );
+  assert.equal(entered.ok, true);
+  if (entered.ok) {
+    const skipRound = tryApplyProgressEvent(
+      entered.result.profile,
+      { kind: 'tour_match', recordId: 'tm-skip', variant: 'chinese8', eventId: 'club_open', round: 2, won: true },
+      2_200,
+    );
+    assert.equal(skipRound.ok, false);
+    if (!skipRound.ok) {
+      assert.equal(skipRound.status, 403);
+      assert.equal(skipRound.error, 'invalid_tour_round');
+    }
+  }
+
+  // sanitizeCueBagForProfile blocks locked gear for guests and fresh profiles
+  const lockedReq = {
+    cueStyle: 'carbon',
+    breakCue: 'carbon_breaker' as const,
+    tipId: 'kamui_pro' as const,
+    chalkId: 'taom_pro' as const,
+  };
+  assert.deepEqual(sanitizeCueBagForProfile(null, lockedReq), {
+    cueStyle: 'classic',
+    breakCue: 'house_break',
+    tipId: 'medium_standard',
+    chalkId: 'club_blue',
+  });
+  assert.deepEqual(sanitizeCueBagForProfile(base, lockedReq), {
+    cueStyle: 'classic',
+    breakCue: 'house_break',
+    tipId: 'medium_standard',
+    chalkId: 'club_blue',
+  });
 });

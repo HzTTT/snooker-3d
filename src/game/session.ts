@@ -1,5 +1,14 @@
-import { DEFAULT_CUE_BAG } from '../../shared/equipment.ts';
-import type { CueBagSpec, SetupMode, TableTierId } from '../../shared/equipment.ts';
+import {
+  DEFAULT_CUE_BAG,
+  FULL_CUE_MAINTENANCE,
+  normalizeMaintenanceState,
+} from '../../shared/equipment.ts';
+import type {
+  CueBagSpec,
+  CueMaintenanceState,
+  SetupMode,
+  TableTierId,
+} from '../../shared/equipment.ts';
 import { Match } from '../../shared/match.ts';
 import type { ShotCmd, ShotResult } from '../../shared/match.ts';
 import type { HandicapPlan } from '../../shared/progression.ts';
@@ -22,6 +31,7 @@ export interface RoomSnapshot {
   handicap: boolean;
   handicapPlan: HandicapPlan | null;
   seatBags: CueBagSpec[];
+  seatMaintenance: CueMaintenanceState[];
   players: PlayerInfo[];
   state: GameState | null;
 }
@@ -30,7 +40,7 @@ export interface SessionCallbacks {
   onRoom(room: RoomSnapshot): void;
   onPlayers(players: PlayerInfo[]): void;
   onFrame(state: GameState): void;
-  onShot(seat: number, cmd: ShotCmd, result: ShotResult): void;
+  onShot(seat: number, cmd: ShotCmd, result: ShotResult, shotMaintenance?: CueMaintenanceState): void;
   onUpdate(state: GameState, calls: Call[]): void;
   onPose(pose: Pose, seat?: number): void;
   onReject(state: GameState | null): void;
@@ -47,6 +57,7 @@ export interface GameSession {
   readonly tableTier: TableTierId;
   readonly setupMode: SetupMode;
   readonly seatBags: readonly CueBagSpec[];
+  readonly seatMaintenance: readonly CueMaintenanceState[];
   readonly handicapPlan: HandicapPlan | null;
   readonly players: PlayerInfo[];
   readonly state: GameState | null;
@@ -55,6 +66,7 @@ export interface GameSession {
   concede(): void;
   next(): void;
   sendPose(pose: Pose): void;
+  setSeatMaintenance?(seat: number, maintenance: CueMaintenanceState): void;
   onShotPlaybackDone?(): void;
   undo?(): boolean;
   rerack?(drill: PracticeDrill): void;
@@ -68,6 +80,7 @@ export interface LocalSessionOptions {
   tableTier?: TableTierId;
   setupMode?: SetupMode;
   seatBags?: readonly CueBagSpec[];
+  seatMaintenance?: readonly CueMaintenanceState[];
   initialState?: GameState;
   opponentNames?: readonly string[];
   customModeTag?: string;
@@ -104,6 +117,7 @@ export class LocalSession implements GameSession {
   readonly tableTier: TableTierId;
   readonly setupMode: SetupMode;
   readonly seatBags: readonly CueBagSpec[];
+  readonly seatMaintenance: CueMaintenanceState[];
   readonly handicapPlan: HandicapPlan | null = null;
   readonly customModeTag: string | null;
   players: PlayerInfo[];
@@ -143,6 +157,9 @@ export class LocalSession implements GameSession {
     this.seatBags = Array.from({ length: playerCount }, (_, i) =>
       options?.seatBags?.[i] ? { ...options.seatBags[i] } : { ...DEFAULT_CUE_BAG },
     );
+    this.seatMaintenance = Array.from({ length: playerCount }, (_, i) => ({
+      ...normalizeMaintenanceState(options?.seatMaintenance?.[i] ?? FULL_CUE_MAINTENANCE),
+    }));
     this.customModeTag = options?.customModeTag ?? null;
 
     const seed = Math.floor(Math.random() * 0xffffffff);
@@ -152,6 +169,7 @@ export class LocalSession implements GameSession {
       tableTier: this.tableTier,
       setupMode: this.setupMode,
       seatBags: this.seatBags,
+      seatMaintenance: this.seatMaintenance,
     });
     if (options?.initialState) {
       this.match.state = cloneState(options.initialState);
@@ -201,9 +219,17 @@ export class LocalSession implements GameSession {
       handicap: false,
       handicapPlan: null,
       seatBags: this.seatBags.map((b) => ({ ...b })),
+      seatMaintenance: this.seatMaintenance.map((m) => ({ ...m })),
       players: this.players,
       state: this.state,
     });
+  }
+
+  setSeatMaintenance(seat: number, maintenance: CueMaintenanceState): void {
+    if (seat < 0 || seat >= this.playerCount) return;
+    const normalized = { ...normalizeMaintenanceState(maintenance) };
+    this.seatMaintenance[seat] = normalized;
+    this.match.setSeatMaintenance(seat, normalized);
   }
 
   shoot(cmd: ShotCmd): void {
@@ -214,6 +240,7 @@ export class LocalSession implements GameSession {
     }
     const pre = cloneState(this.match.state);
     const striker = this.match.state.turn;
+    const usedMaintenance = { ...(this.seatMaintenance[striker] ?? FULL_CUE_MAINTENANCE) };
     const res = this.match.shoot(striker, cmd);
     if (!res) {
       this.cb.onReject(cloneState(this.match.state));
@@ -230,7 +257,7 @@ export class LocalSession implements GameSession {
       }
     }
     this.state = cloneState(res.state);
-    this.cb.onShot(striker, cmd, { ...res, state: this.state });
+    this.cb.onShot(striker, cmd, { ...res, state: this.state }, usedMaintenance);
   }
 
   decide(what: 'putBack' | 'replace'): void {
@@ -390,10 +417,11 @@ export class LocalSession implements GameSession {
         if (step >= totalSteps) {
           this.clearAiTimers();
           if (this.disposed || this.match.state.phase === 'over' || this.match.state.turn !== activeSeat) return;
+          const usedMaintenance = { ...(this.seatMaintenance[activeSeat] ?? FULL_CUE_MAINTENANCE) };
           const res = this.match.shoot(activeSeat, cmd);
           if (res) {
             this.state = cloneState(res.state);
-            this.cb.onShot(activeSeat, cmd, { ...res, state: this.state });
+            this.cb.onShot(activeSeat, cmd, { ...res, state: this.state }, usedMaintenance);
           }
         }
       }, 65);
@@ -459,6 +487,7 @@ export class OnlineSession implements GameSession {
   handicap = false;
   handicapPlan: HandicapPlan | null = null;
   seatBags: CueBagSpec[] = [{ ...DEFAULT_CUE_BAG }, { ...DEFAULT_CUE_BAG }];
+  seatMaintenance: CueMaintenanceState[] = [{ ...FULL_CUE_MAINTENANCE }, { ...FULL_CUE_MAINTENANCE }];
   players: PlayerInfo[] = [];
   state: GameState | null = null;
   code = '';
@@ -487,6 +516,7 @@ export class OnlineSession implements GameSession {
       this.seatBags = Array.from({ length: this.playerCount }, (_, i) =>
         i === 0 && action.cueBag ? { ...action.cueBag } : { ...DEFAULT_CUE_BAG },
       );
+      this.seatMaintenance = Array.from({ length: this.playerCount }, () => ({ ...FULL_CUE_MAINTENANCE }));
     }
     this.connect(action);
   }
@@ -624,6 +654,9 @@ export class OnlineSession implements GameSession {
         this.seatBags = Array.isArray(msg.seatBags)
           ? msg.seatBags.map((b) => ({ ...b }))
           : Array.from({ length: msg.playerCount }, () => ({ ...DEFAULT_CUE_BAG }));
+        this.seatMaintenance = Array.isArray(msg.seatMaintenance)
+          ? msg.seatMaintenance.map((m) => ({ ...normalizeMaintenanceState(m) }))
+          : Array.from({ length: msg.playerCount }, () => ({ ...FULL_CUE_MAINTENANCE }));
         this.players = msg.players;
         this.state = msg.state;
         try {
@@ -645,6 +678,7 @@ export class OnlineSession implements GameSession {
           handicap: this.handicap,
           handicapPlan: this.handicapPlan,
           seatBags: this.seatBags.map((b) => ({ ...b })),
+          seatMaintenance: this.seatMaintenance.map((m) => ({ ...m })),
           players: msg.players,
           state: msg.state,
         });
@@ -657,10 +691,19 @@ export class OnlineSession implements GameSession {
         this.state = msg.state;
         this.cb.onFrame(msg.state);
         return;
-      case 'shot':
+      case 'shot': {
         this.state = msg.result.state;
-        this.cb.onShot(msg.seat, msg.cmd, msg.result);
+        const usedMaintenance = {
+          ...normalizeMaintenanceState(
+            msg.shotMaintenance ?? this.seatMaintenance[msg.seat] ?? FULL_CUE_MAINTENANCE,
+          ),
+        };
+        this.cb.onShot(msg.seat, msg.cmd, msg.result, usedMaintenance);
+        if (Array.isArray(msg.seatMaintenance)) {
+          this.seatMaintenance = msg.seatMaintenance.map((m) => ({ ...normalizeMaintenanceState(m) }));
+        }
         return;
+      }
       case 'update':
         this.state = msg.state;
         this.cb.onUpdate(msg.state, msg.calls);

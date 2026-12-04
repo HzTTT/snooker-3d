@@ -114,6 +114,22 @@ export interface CueBagSpec {
   readonly chalkId: ChalkBrandId;
 }
 
+export interface CueMaintenanceState {
+  /** Career chalk supply condition (0..100, 100 = freshly refilled). */
+  readonly chalkCondition: number;
+  /** Cue tip leather & dome health (0..100, 100 = freshly reshaped). */
+  readonly tipHealth: number;
+}
+
+export interface MaintenancePhysicsFactors {
+  /** Multiplicative factor on effective tip friction muTip (<= 1; 1 at 100/100). */
+  readonly muTipScale: number;
+  /** Multiplicative factor on tip restitution eTip (<= 1; 1 at tipHealth 100). */
+  readonly eTipScale: number;
+  /** Multiplicative factor on cueEndMass (>= 1 as worn tip adds squirt; 1 at tipHealth 100). */
+  readonly cueEndMassScale: number;
+}
+
 export const TABLE_TIER_DEFS: Readonly<Record<TableTierId, TableTierDef>> = {
   club: {
     id: 'club',
@@ -383,6 +399,20 @@ export const DEFAULT_CUE_BAG: Readonly<CueBagSpec> = {
   chalkId: 'club_blue',
 };
 
+export const FULL_CUE_MAINTENANCE: Readonly<CueMaintenanceState> = {
+  chalkCondition: 100,
+  tipHealth: 100,
+};
+
+export const IDENTITY_MAINTENANCE_FACTORS: Readonly<MaintenancePhysicsFactors> = {
+  muTipScale: 1,
+  eTipScale: 1,
+  cueEndMassScale: 1,
+};
+
+const MAINTENANCE_MIN_MU_TIP = 0.24;
+const MAINTENANCE_MAX_MU_TIP = 0.85;
+
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
@@ -447,12 +477,105 @@ export function getPlayingCuePhysics(cueStyle: string): PlayingCuePhysics {
   return PLAYING_CUE_PHYSICS[cueStyle] ?? PLAYING_CUE_PHYSICS.classic;
 }
 
+export function normalizeMaintenanceState(
+  maintenance?: Partial<CueMaintenanceState> | null,
+): CueMaintenanceState {
+  if (!maintenance) return FULL_CUE_MAINTENANCE;
+  const rawChalk = maintenance.chalkCondition;
+  const rawTip = maintenance.tipHealth;
+  const chalkCondition =
+    typeof rawChalk === 'number' && Number.isFinite(rawChalk) ? clamp(rawChalk, 0, 100) : 100;
+  const tipHealth =
+    typeof rawTip === 'number' && Number.isFinite(rawTip) ? clamp(rawTip, 0, 100) : 100;
+  if (chalkCondition === 100 && tipHealth === 100) return FULL_CUE_MAINTENANCE;
+  return { chalkCondition, tipHealth };
+}
+
+/**
+ * Pure, IEEE-754-deterministic maintenance factors from career chalkCondition & tipHealth (0..100).
+ * Uses only + - * / and Math.sqrt so simulation remains bit-reproducible and composes cleanly
+ * with per-frame dynamic chalk wear (e.g. shared/chalk.ts).
+ */
+export function computeMaintenanceFactors(
+  maintenance?: Partial<CueMaintenanceState> | null,
+): MaintenancePhysicsFactors {
+  const { chalkCondition, tipHealth } = normalizeMaintenanceState(maintenance);
+  if (chalkCondition === 100 && tipHealth === 100) return IDENTITY_MAINTENANCE_FACTORS;
+
+  const chalkNorm = chalkCondition / 100;
+  const tipNorm = tipHealth / 100;
+
+  // Low chalk supply sharply reduces tip-ball grip; glazed/mushroomed leather holds chalk worse too.
+  const chalkMuFactor = 0.72 + 0.28 * Math.sqrt(chalkNorm);
+  const tipMuFactor = 0.8 + 0.2 * Math.sqrt(tipNorm);
+  const muTipScale = chalkMuFactor * tipMuFactor;
+
+  // Worn tip loses elastic transfer and widens effective squirt end-mass on off-center English.
+  const eTipScale = 0.9 + 0.1 * tipNorm;
+  const cueEndMassScale = 1 + 0.22 * (1 - tipNorm);
+
+  return { muTipScale, eTipScale, cueEndMassScale };
+}
+
+/**
+ * Composes equipment base tip friction with career maintenance state and an optional
+ * per-frame chalk ratio (e.g. chalkToMuTip(chalk) / PHYS.muTip from dynamic chalk wear).
+ */
+export function composeEffectiveMuTip(
+  baseMuTip: number,
+  maintenance?: Partial<CueMaintenanceState> | null,
+  inFrameChalkRatio = 1,
+): number {
+  const factors = computeMaintenanceFactors(maintenance);
+  const ratio =
+    typeof inFrameChalkRatio === 'number' && Number.isFinite(inFrameChalkRatio)
+      ? clamp(inFrameChalkRatio, 0.25, 1.25)
+      : 1;
+  if (factors.muTipScale === 1 && ratio === 1) return baseMuTip;
+  return clamp(baseMuTip * factors.muTipScale * ratio, MAINTENANCE_MIN_MU_TIP, MAINTENANCE_MAX_MU_TIP);
+}
+
+/**
+ * Applies career cue maintenance (chalkCondition / tipHealth) and an optional per-frame
+ * chalk ratio onto a resolved CuePhysicsProfile. Returns `base` unchanged at 100/100 & ratio=1.
+ */
+export function applyMaintenanceToPhysics(
+  base: CuePhysicsProfile,
+  maintenance?: Partial<CueMaintenanceState> | null,
+  inFrameChalkRatio = 1,
+): CuePhysicsProfile {
+  const factors = computeMaintenanceFactors(maintenance);
+  const ratio =
+    typeof inFrameChalkRatio === 'number' && Number.isFinite(inFrameChalkRatio)
+      ? clamp(inFrameChalkRatio, 0.25, 1.25)
+      : 1;
+  if (
+    factors.muTipScale === 1 &&
+    factors.eTipScale === 1 &&
+    factors.cueEndMassScale === 1 &&
+    ratio === 1
+  ) {
+    return base;
+  }
+
+  return {
+    cueMass: base.cueMass,
+    cueEndMass: clamp(base.cueEndMass * factors.cueEndMassScale, 0.0025, 0.011),
+    eTip: clamp(base.eTip * factors.eTipScale, 0.55, 0.88),
+    muTip: clamp(base.muTip * factors.muTipScale * ratio, MAINTENANCE_MIN_MU_TIP, MAINTENANCE_MAX_MU_TIP),
+    maxCueSpeedScale: base.maxCueSpeedScale,
+  };
+}
+
 export function resolveShotPhysics(
   setupMode: SetupMode,
   bag: CueBagSpec,
   isBreakShot: boolean,
+  maintenance?: Partial<CueMaintenanceState> | null,
 ): CuePhysicsProfile {
-  if (setupMode === 'fixed') return FIXED_CUE_PHYSICS;
+  if (setupMode === 'fixed') {
+    return applyMaintenanceToPhysics(FIXED_CUE_PHYSICS, maintenance);
+  }
 
   let cueMass: number;
   let cueEndMass: number;
@@ -483,13 +606,15 @@ export function resolveShotPhysics(
   eTip = eTip + tip.eTipDelta;
   muTip = muTip + tip.muTipDelta + chalk.muTipDelta;
 
-  return {
+  const baseProfile: CuePhysicsProfile = {
     cueMass: clamp(cueMass, 0.42, 0.65),
     cueEndMass: clamp(cueEndMass, 0.0025, 0.008),
     eTip: clamp(eTip, 0.65, 0.88),
     muTip: clamp(muTip, 0.45, 0.82),
     maxCueSpeedScale: clamp(maxCueSpeedScale, 0.95, 1.12),
   };
+
+  return applyMaintenanceToPhysics(baseProfile, maintenance);
 }
 
 const tableSpecCache = new Map<string, TableSpec>();

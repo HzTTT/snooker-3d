@@ -1,4 +1,5 @@
 import {
+  FULL_CUE_MAINTENANCE,
   getBreakCue,
   getChalkBrand,
   getClothStyle,
@@ -9,22 +10,23 @@ import {
   isClothStyleId,
   isCueTipId,
   isRestStyleId,
+  normalizeMaintenanceState,
 } from '../../shared/equipment.ts';
 import type {
   BreakCueId,
   ChalkBrandId,
   ClothStyleId,
   CueBagSpec,
+  CueMaintenanceState,
   CueTipId,
   RestStyleId,
 } from '../../shared/equipment.ts';
-import { getTrophyDef, isTrophyId } from '../../shared/modes.ts';
-import type { TrophyId } from '../../shared/modes.ts';
+import { getTourEvent, getTrophyDef, isTrophyId } from '../../shared/modes.ts';
+import type { TourEventId, TrophyId } from '../../shared/modes.ts';
 import {
   DEFAULT_LOADOUT,
   SHOP_PRICES,
   applyLoadoutPatch,
-  applyProgressEvent,
   buildLeaderboard,
   computeUnlockSnapshot,
   createDefaultProfile,
@@ -43,6 +45,7 @@ import {
   parseLeaderboardVariant,
   parseStoredProfile,
   sanitizeLoadout,
+  tryApplyProgressEvent,
 } from '../../shared/progression.ts';
 import type {
   AchievementId,
@@ -371,6 +374,7 @@ export class AccountManager {
   private onlineMode = false;
   private sessionEpoch = 0;
   private economyTxSeq = 0;
+  private lastProgressError: string | null = null;
   private progressChain: Promise<unknown> = Promise.resolve();
 
   constructor(options: AccountManagerOptions = {}) {
@@ -398,6 +402,20 @@ export class AccountManager {
       tipId: loadout.tipId,
       chalkId: loadout.chalkId,
     };
+  }
+
+  getCueMaintenance(): CueMaintenanceState {
+    if (!this.profile) return { ...FULL_CUE_MAINTENANCE };
+    return {
+      ...normalizeMaintenanceState({
+        chalkCondition: this.profile.economy.chalkCondition,
+        tipHealth: this.profile.economy.tipHealth,
+      }),
+    };
+  }
+
+  getLastProgressError(): string | null {
+    return this.lastProgressError;
   }
 
   getRecentUsers(): readonly string[] {
@@ -613,7 +631,11 @@ export class AccountManager {
 
   recordLocalProgress(event: ProgressEvent): Promise<ProgressApplyResult | null> {
     const run = async (): Promise<ProgressApplyResult | null> => {
-      if (!this.profile) return null;
+      this.lastProgressError = null;
+      if (!this.profile) {
+        this.lastProgressError = 'login_required';
+        return null;
+      }
       const epoch = this.sessionEpoch;
       const username = this.profile.username;
       const url = `/api/users/${encodeURIComponent(username)}/progress`;
@@ -647,12 +669,18 @@ export class AccountManager {
           }
           return result;
         }
-      } else if (apiResult.kind === 'http' && apiResult.status === 400) {
+      } else if (apiResult.kind === 'http' && apiResult.status >= 400 && apiResult.status < 500) {
+        this.lastProgressError = apiResult.error ?? 'request_rejected';
         return null;
       }
 
       if (epoch !== this.sessionEpoch || !this.profile) return null;
-      const localResult = applyProgressEvent(this.profile, event, this.now());
+      const applied = tryApplyProgressEvent(this.profile, event, this.now());
+      if (!applied.ok) {
+        this.lastProgressError = applied.error;
+        return null;
+      }
+      const localResult = applied.result;
       this.onlineMode = false;
       this.commitProfile(localResult.profile, localResult.unlocks);
       if (!localResult.duplicate && hasNewlyUnlocked(localResult.newlyUnlocked)) {
@@ -664,6 +692,21 @@ export class AccountManager {
     const next = this.progressChain.then(run, run);
     this.progressChain = next.catch(() => null);
     return next;
+  }
+
+  async enterTourEvent(eventId: TourEventId): Promise<ProgressApplyResult | null> {
+    if (!this.profile) {
+      this.lastProgressError = 'login_required';
+      return null;
+    }
+    const ev = getTourEvent(eventId);
+    return this.recordLocalProgress({
+      kind: 'economy_tx',
+      recordId: this.nextEconomyRecordId(`tour_buyin:${eventId}`),
+      variant: ev.variant,
+      action: 'tour_buy_in',
+      eventId,
+    });
   }
 
   async buyShopItem(itemId: string, variant?: GameVariant): Promise<ProgressApplyResult | null> {
@@ -758,12 +801,27 @@ export class AccountManager {
   private async requestJson(
     url: string,
     init: RequestInit,
-  ): Promise<{ kind: 'ok'; data: unknown } | { kind: 'http'; status: number } | { kind: 'network' }> {
+  ): Promise<
+    | { kind: 'ok'; data: unknown }
+    | { kind: 'http'; status: number; error?: string; message?: string }
+    | { kind: 'network' }
+  > {
     if (!this.fetchImpl) return { kind: 'network' };
     try {
       const response = await this.fetchImpl(url, init);
       if (!response.ok) {
-        return { kind: 'http', status: response.status };
+        let error: string | undefined;
+        let message: string | undefined;
+        try {
+          const parsed: unknown = await response.json();
+          if (isRecord(parsed)) {
+            if (typeof parsed.error === 'string') error = parsed.error;
+            if (typeof parsed.message === 'string') message = parsed.message;
+          }
+        } catch {
+          // Non-JSON error body
+        }
+        return { kind: 'http', status: response.status, error, message };
       }
       const data: unknown = await response.json();
       return { kind: 'ok', data };

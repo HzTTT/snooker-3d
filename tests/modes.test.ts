@@ -324,6 +324,18 @@ test('scoreExamShot and gradeExamScore score pot_zone, pool_cut_rail, visit_brea
   );
 });
 
+test('Chinese 8-Ball exam steps initialize clean [0, 0] scoreboard scores while keeping valid solids/stripes rules', () => {
+  for (const examId of ['bu_straight_stop', 'bu_draw_follow'] as const) {
+    const def = getExamDef(examId);
+    for (let i = 0; i < def.totalSteps; i++) {
+      const step = createExamStep(examId, i, 7);
+      assert.deepEqual(step.state.scores, [0, 0], `${examId} step ${i} must start at [0, 0], not [6, 6]`);
+      assert.deepEqual(step.state.suits, ['solids', 'stripes']);
+      assert.equal(step.state.on[1], true);
+    }
+  }
+});
+
 test('real physics stop-shot on bu_straight_stop step 0 pots cleanly and scores into targetZone', () => {
   const step = createExamStep('bu_straight_stop', 0, 11);
   const world = World.forVariant('chinese8', 'tour');

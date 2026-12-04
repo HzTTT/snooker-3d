@@ -12,12 +12,17 @@ import type { AppServer } from '../server/index.ts';
 import { ProfileStore } from '../server/store.ts';
 import { BAULK_X } from '../shared/constants.ts';
 import { minElevation } from '../shared/cue.ts';
-import { DEFAULT_CUE_BAG } from '../shared/equipment.ts';
+import { DEFAULT_CUE_BAG, resolveShotPhysics } from '../shared/equipment.ts';
 import type { CueBagSpec } from '../shared/equipment.ts';
+import { MAX_SHOT_SECONDS, startShot } from '../shared/match.ts';
 import type { ShotCmd } from '../shared/match.ts';
+import { World } from '../shared/physics.ts';
 import {
+  CHALK_REFILL_COST,
   DEFAULT_LOADOUT,
+  INITIAL_CHIPS,
   INITIAL_RATING,
+  TIP_RESHAPE_COST,
   normalizeUsername,
   userKeyToFileSlug,
 } from '../shared/progression.ts';
@@ -665,11 +670,11 @@ test('WebSocket Lobby wires pro tableTier, open cueBag, online handicap, and sho
   try {
     app.store.login('Master');
     app.store.login('Rookie');
-    // Build a >75 rating lead for Master in online snooker so handicap triggers automatically.
-    for (let i = 1; i <= 5; i++) {
+    // Build a >75 rating lead & legitimately unlock Master's open cue bag (carbon, carbon_breaker, kamui_pro, taom_pro)
+    for (let i = 1; i <= 8; i++) {
       app.store.recordOnlineMatch(
         [
-          { name: 'Master', won: true },
+          { name: 'Master', won: true, matchTpa: 900 },
           { name: 'Sparring', won: false },
         ],
         'snooker',
@@ -677,6 +682,46 @@ test('WebSocket Lobby wires pro tableTier, open cueBag, online handicap, and sho
         'club',
       );
     }
+    app.store.recordProgress('Master', {
+      kind: 'shot',
+      recordId: 'seed-master-break',
+      variant: 'snooker',
+      mode: 'ai',
+      pots: 10,
+      snookerBreak: 60,
+      potStreak: 10,
+    });
+    for (let i = 1; i <= 3; i++) {
+      app.store.recordProgress('Master', {
+        kind: 'frame',
+        recordId: `seed-master-clean-${i}`,
+        variant: 'snooker',
+        mode: 'ai',
+        won: true,
+        cleanFrame: true,
+      });
+    }
+    // Rookie legitimately purchases soft_spin (180) and master_green (120) from starter 500 chips
+    assert.equal(
+      app.store.recordProgress('Rookie', {
+        kind: 'economy_tx',
+        recordId: 'rookie-buy-tip',
+        variant: 'snooker',
+        action: 'buy_item',
+        itemKey: 'tip:soft_spin',
+      }).ok,
+      true,
+    );
+    assert.equal(
+      app.store.recordProgress('Rookie', {
+        kind: 'economy_tx',
+        recordId: 'rookie-buy-chalk',
+        variant: 'snooker',
+        action: 'buy_item',
+        itemKey: 'chalk:master_green',
+      }).ok,
+      true,
+    );
     const masterPreRating = app.store.getVariantOnlineRating('Master', 'snooker');
     const rookiePreRating = app.store.getVariantOnlineRating('Rookie', 'snooker');
     assert.ok(masterPreRating - rookiePreRating >= 75);
@@ -742,9 +787,9 @@ test('WebSocket Lobby wires pro tableTier, open cueBag, online handicap, and sho
     const strikerView = strikerName === 'Master' ? masterView : rookieView;
 
     assert.equal(masterView.profile.stats.proTableWins, 1);
-    assert.equal(masterView.profile.stats.ratings.online.snooker.robustness, 6);
+    assert.equal(masterView.profile.stats.ratings.online.snooker.robustness, 9);
     assert.equal(rookieView.profile.stats.ratings.online.snooker.robustness, 1);
-    assert.equal(strikerView.profile.stats.totalShots, 1);
+    assert.equal(strikerView.profile.stats.totalShots, 1 + (strikerName === 'Master' ? 1 : 0));
     assert.ok(strikerView.profile.economy.chalkCondition < 100);
     assert.ok(strikerView.profile.economy.tipHealth < 100);
     assert.ok(
@@ -756,8 +801,308 @@ test('WebSocket Lobby wires pro tableTier, open cueBag, online handicap, and sho
     const snBoard = (await snBoardRes.json()) as LeaderboardResponse;
     assert.equal(snBoard.variant, 'snooker');
     assert.equal(snBoard.entries[0].username, 'Master');
-    assert.equal(snBoard.entries[0].robustness, 6);
+    assert.equal(snBoard.entries[0].robustness, 9);
     assert.equal(typeof snBoard.entries[0].tpa, 'number');
+  } finally {
+    for (const c of clients) c.close();
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('HTTP progress API enforces authoritative maintenance costs, 4xx errors on low balance/merit/forged rewards, and isolates exam/challenge shots', async () => {
+  const dir = makeTempDir();
+  const { app, baseUrl } = await startServer(dir);
+  try {
+    await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'Auditor' }),
+    });
+
+    // Invalid username / unregistered user checks
+    const badNameProg = await fetch(`${baseUrl}/api/users/${encodeURIComponent('   ')}/progress`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'economy_tx', recordId: 'x', variant: 'snooker', action: 'club_stipend' }),
+    });
+    assert.equal(badNameProg.status, 400);
+    assert.equal(((await badNameProg.json()) as { error: string }).error, 'invalid_username');
+
+    const badNameLoadout = await fetch(`${baseUrl}/api/users/${encodeURIComponent('   ')}/loadout`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cueStyle: 'classic' }),
+    });
+    assert.equal(badNameLoadout.status, 400);
+
+    // 1. Reject amount: 0 and custom amounts on maintenance & tour_buy_in
+    for (const payload of [
+      { kind: 'economy_tx', recordId: 'free-chalk', variant: 'snooker', action: 'chalk_refill', amount: 0 },
+      { kind: 'economy_tx', recordId: 'free-tip', variant: 'snooker', action: 'tip_reshape', amount: 0 },
+      { kind: 'economy_tx', recordId: 'cheap-tip', variant: 'snooker', action: 'tip_reshape', amount: 1 },
+      {
+        kind: 'economy_tx',
+        recordId: 'free-tour',
+        variant: 'chinese8',
+        action: 'tour_buy_in',
+        eventId: 'club_open',
+        amount: 0,
+      },
+    ]) {
+      const res = await fetch(`${baseUrl}/api/users/Auditor/progress`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(payload)}`);
+    }
+
+    // 2. Reject forged rewards & won:false prizes across match, daily, tour_match
+    for (const payload of [
+      { kind: 'match', recordId: 'm-huge', variant: 'snooker', mode: 'ai', won: true, prizeChips: 100_000 },
+      { kind: 'match', recordId: 'm-lose', variant: 'snooker', mode: 'ai', won: false, prizeChips: 500 },
+      {
+        kind: 'daily',
+        recordId: 'd-huge',
+        variant: 'snooker',
+        dateKey: '2026-06-07',
+        shotsTaken: 8,
+        grade: 'master',
+        cleared: true,
+        rewardChips: 10_000,
+      },
+      {
+        kind: 'daily',
+        recordId: 'd-unearned',
+        variant: 'snooker',
+        dateKey: '2026-06-07',
+        shotsTaken: 10,
+        grade: 'none',
+        cleared: false,
+        rewardChips: 240,
+      },
+      {
+        kind: 'tour_match',
+        recordId: 't-lose-prize',
+        variant: 'chinese8',
+        eventId: 'club_open',
+        round: 0,
+        won: false,
+        prizeChips: 80,
+      },
+      {
+        kind: 'tour_match',
+        recordId: 't-huge-prize',
+        variant: 'chinese8',
+        eventId: 'club_open',
+        round: 0,
+        won: true,
+        prizeChips: 100_000,
+      },
+    ]) {
+      const res = await fetch(`${baseUrl}/api/users/Auditor/progress`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(payload)}`);
+    }
+
+    // 3. Reject tour_match without tour_buy_in (403) and tour_buy_in without merit (403)
+    const noEntryTour = await fetch(`${baseUrl}/api/users/Auditor/progress`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'tour_match',
+        recordId: 't-no-entry',
+        variant: 'chinese8',
+        eventId: 'club_open',
+        round: 0,
+        won: true,
+      }),
+    });
+    assert.equal(noEntryTour.status, 403);
+    assert.equal(((await noEntryTour.json()) as { error: string }).error, 'tour_not_entered');
+
+    const noMeritBuyIn = await fetch(`${baseUrl}/api/users/Auditor/progress`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'economy_tx',
+        recordId: 't-no-merit',
+        variant: 'chase9',
+        action: 'tour_buy_in',
+        eventId: 'china_open',
+      }),
+    });
+    assert.equal(noMeritBuyIn.status, 403);
+    assert.equal(((await noMeritBuyIn.json()) as { error: string }).error, 'insufficient_merit');
+
+    // 4. Spend down chips (500 -> 20 via tip:kamui_pro 480) and verify 409 insufficient_chips (never silent 200!)
+    const buyKamui = await fetch(`${baseUrl}/api/users/Auditor/progress`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'economy_tx',
+        recordId: 'buy-kamui',
+        variant: 'snooker',
+        action: 'buy_item',
+        itemKey: 'tip:kamui_pro',
+      }),
+    });
+    assert.equal(buyKamui.status, 200);
+    assert.equal(((await buyKamui.json()) as ProgressApplyResult).profile.economy.chips, INITIAL_CHIPS - 480);
+
+    for (const tx of [
+      { kind: 'economy_tx', recordId: 'broke-chalk', variant: 'snooker', action: 'chalk_refill' },
+      { kind: 'economy_tx', recordId: 'broke-tip', variant: 'snooker', action: 'tip_reshape' },
+      { kind: 'economy_tx', recordId: 'broke-tour', variant: 'chinese8', action: 'tour_buy_in', eventId: 'club_open' },
+    ]) {
+      const res = await fetch(`${baseUrl}/api/users/Auditor/progress`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(tx),
+      });
+      assert.equal(res.status, 409, `expected 409 insufficient_chips for ${tx.action}`);
+      const body = (await res.json()) as { error: string; message?: string };
+      assert.equal(body.error, 'insufficient_chips');
+      assert.ok(typeof body.message === 'string' && body.message.length > 0);
+    }
+
+    // Top up via club_stipend (20 -> 100), verify authoritative maintenance deduction (-40 and -60)
+    await fetch(`${baseUrl}/api/users/Auditor/progress`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'economy_tx', recordId: 'stip-aud', variant: 'snooker', action: 'club_stipend' }),
+    });
+    const okChalk = await fetch(`${baseUrl}/api/users/Auditor/progress`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'economy_tx', recordId: 'ok-chalk', variant: 'snooker', action: 'chalk_refill' }),
+    });
+    assert.equal(okChalk.status, 200);
+    assert.equal(((await okChalk.json()) as ProgressApplyResult).profile.economy.chips, 100 - CHALK_REFILL_COST);
+
+    const okTip = await fetch(`${baseUrl}/api/users/Auditor/progress`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'economy_tx', recordId: 'ok-tip', variant: 'snooker', action: 'tip_reshape' }),
+    });
+    assert.equal(okTip.status, 200);
+    assert.equal(((await okTip.json()) as ProgressApplyResult).profile.economy.chips, 100 - CHALK_REFILL_COST - TIP_RESHAPE_COST);
+
+    // 5. Non-official exam/ghost/daily shots over HTTP must NOT pollute career stats
+    for (const mode of ['exam', 'ghost', 'daily'] as const) {
+      const res = await fetch(`${baseUrl}/api/users/Auditor/progress`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'shot',
+          recordId: `http-non-official-${mode}`,
+          variant: 'snooker',
+          mode,
+          pots: 15,
+          snookerBreak: 147,
+          potStreak: 15,
+          tags: ['century_break', 'maximum_147'],
+          tpaMade: 15,
+          tpaErrors: 0,
+        }),
+      });
+      assert.equal(res.status, 200);
+    }
+    const auditorView = (await (await fetch(`${baseUrl}/api/users/Auditor`)).json()) as UserProfileView;
+    assert.equal(auditorView.profile.stats.totalPots, 0);
+    assert.equal(auditorView.profile.stats.bestSnookerBreak, 0);
+    assert.equal(auditorView.profile.stats.centuries, 0);
+    assert.equal(auditorView.profile.stats.maximum147s, 0);
+    assert.equal(auditorView.profile.stats.tpaMade, 0);
+  } finally {
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('WebSocket Lobby blocks/sanitizes unauthorized Open Setup CueBags and enforces worn maintenance physics deterministically', async () => {
+  const dir = makeTempDir();
+  const { app, wsUrl } = await startServer(dir);
+  const clients: WsClient[] = [];
+  try {
+    // Registered fresh account with ONLY starter gear unlocked, plus worn chalk/tip after 45 official shots
+    app.store.login('FreshAccount');
+    for (let i = 0; i < 45; i++) {
+      app.store.recordProgress('FreshAccount', {
+        kind: 'shot',
+        recordId: `wear-${i}`,
+        variant: 'snooker',
+        mode: 'ai',
+        pots: 0,
+        snookerBreak: 0,
+        potStreak: 0,
+      });
+    }
+    const wornBefore = app.store.getPlayerMaintenance('FreshAccount');
+    assert.equal(wornBefore.chalkCondition, 10);
+    assert.equal(wornBefore.tipHealth, 55);
+
+    const p1 = await WsClient.connect(wsUrl);
+    const p2 = await WsClient.connect(wsUrl);
+    clients.push(p1, p2);
+
+    const forgedHighTierBag: CueBagSpec = {
+      cueStyle: 'carbon',
+      breakCue: 'carbon_breaker',
+      tipId: 'kamui_pro',
+      chalkId: 'taom_pro',
+    };
+
+    // Seat 0: registered account with locked items -> must fall back to DEFAULT_CUE_BAG
+    p1.send({
+      t: 'create',
+      v: PROTOCOL,
+      name: 'FreshAccount',
+      bestOf: 1,
+      variant: 'snooker',
+      setupMode: 'open',
+      cueBag: forgedHighTierBag,
+    });
+    const created = await p1.waitFor('room');
+    assert.deepEqual(created.seatBags[0], DEFAULT_CUE_BAG);
+    assert.deepEqual(created.seatMaintenance?.[0], wornBefore);
+
+    // Seat 1: unregistered guest requesting locked items -> must ALSO fall back to DEFAULT_CUE_BAG
+    p2.send({
+      t: 'join',
+      v: PROTOCOL,
+      name: 'UnregisteredGuest',
+      code: created.code,
+      cueBag: forgedHighTierBag,
+    });
+    const p1Start = await p1.waitFor('room');
+    const p2Start = await p2.waitFor('room');
+    assert.ok(p1Start.state && p2Start.state);
+    assert.deepEqual(p1Start.seatBags, [DEFAULT_CUE_BAG, DEFAULT_CUE_BAG]);
+    assert.deepEqual(p2Start.seatBags, [DEFAULT_CUE_BAG, DEFAULT_CUE_BAG]);
+
+    // Execute a shot and confirm client replay with authoritative shotMaintenance matches server hash bit-for-bit
+    const strikerSeat = p1Start.state.turn;
+    const strikerClient = strikerSeat === 0 ? p1 : p2;
+    const cmd = makeBreakShot(p1Start.state);
+    strikerClient.send({ t: 'shoot', cmd });
+    const shotMsg = await p1.waitFor('shot');
+    await p2.waitFor('shot');
+
+    const replayWorld = World.forVariant('snooker', p1Start.tableTier);
+    const physics = resolveShotPhysics(
+      p1Start.setupMode,
+      p1Start.seatBags[strikerSeat],
+      false,
+      shotMsg.shotMaintenance,
+    );
+    assert.ok(startShot(replayWorld, p1Start.state, cmd, physics));
+    replayWorld.simulate(MAX_SHOT_SECONDS);
+    assert.equal(replayWorld.hash(), shotMsg.result.hash);
   } finally {
     for (const c of clients) c.close();
     await app.close();

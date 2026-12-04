@@ -11,6 +11,7 @@ import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
 
 import {
+  normalizeUsername,
   parseLeaderboardScope,
   parseLeaderboardVariant,
   parseLoginPayload,
@@ -153,6 +154,12 @@ function createProgressionHooks(store: ProfileStore): LobbyHooks {
     resolvePlayerRating(name, variant) {
       return store.getVariantOnlineRating(name, variant);
     },
+    resolvePlayerCueBag(name, requested) {
+      return store.resolveAuthorizedCueBag(name, requested);
+    },
+    resolvePlayerMaintenance(name) {
+      return store.getPlayerMaintenance(name);
+    },
     onOnlineShot(event) {
       if (!store.isTrackableOnlinePlayer(event.playerName)) return;
       store.recordProgressForExistingOrEnsure(
@@ -265,7 +272,7 @@ async function serveApi(
       return;
     }
     const username = decodeSegment(parts[2]);
-    if (username === null) {
+    if (username === null || !normalizeUsername(username)) {
       sendJson(res, 400, { error: 'invalid_username' });
       return;
     }
@@ -284,7 +291,7 @@ async function serveApi(
       return;
     }
     const username = decodeSegment(parts[2]);
-    if (username === null) {
+    if (username === null || !normalizeUsername(username)) {
       sendJson(res, 400, { error: 'invalid_username' });
       return;
     }
@@ -310,8 +317,12 @@ async function serveApi(
       return;
     }
     const username = decodeSegment(parts[2]);
-    if (username === null) {
+    if (username === null || !normalizeUsername(username)) {
       sendJson(res, 400, { error: 'invalid_username' });
+      return;
+    }
+    if (!store.getUser(username)) {
+      sendJson(res, 404, { error: 'not_found' });
       return;
     }
     const body = await readJsonBody(req);
@@ -326,7 +337,10 @@ async function serveApi(
     }
     const recorded = store.recordProgress(username, event);
     if (!recorded.ok) {
-      sendJson(res, recorded.status, { error: recorded.error });
+      sendJson(res, recorded.status, {
+        error: recorded.error,
+        ...(recorded.message ? { message: recorded.message } : {}),
+      });
       return;
     }
     sendJson(res, 200, recorded.result);

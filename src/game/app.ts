@@ -4,6 +4,7 @@ import { BLACK, CUE, PHYS, RED_FIRST, YELLOW, isColour } from '../../shared/cons
 import { MAX_ELEVATION, minElevation } from '../../shared/cue.ts';
 import {
   DEFAULT_CUE_BAG,
+  FULL_CUE_MAINTENANCE,
   computeTableTdf,
   getBreakCue,
   getChalkBrand,
@@ -24,6 +25,7 @@ import type {
   BreakCueId,
   ChalkBrandId,
   ClothStyleId,
+  CueMaintenanceState,
   CuePhysicsProfile,
   CueTipId,
   RestStyleId,
@@ -324,7 +326,9 @@ export class SnookerApp {
   private strokeStartPull = 0.02;
   private strokeAlreadyDrawn = false;
   private strokePreState: GameState | null = null;
+  private strokePhysics: CuePhysicsProfile | null = null;
   private strokeElapsed = 0;
+  private tourBuyInPending = false;
   private idleClock = 0;
   private bridgeShadowSalt = 0;
   private restPreference: RestPreference = 'auto';
@@ -447,7 +451,9 @@ export class SnookerApp {
         onStartGhost: (ghostId, raceTo, tableTier, setupMode) =>
           this.startGhost(ghostId, raceTo, tableTier, setupMode),
         onStartDaily: () => this.startDailyChallenge(),
-        onStartTour: (eventId, setupMode) => this.startTourEvent(eventId, setupMode),
+        onStartTour: (eventId, setupMode) => {
+          void this.startTourEvent(eventId, setupMode);
+        },
         onAdvanceTourRound: () => this.advanceTourRound(),
         onRetryChallenge: () => this.retryChallenge(),
         onFetchLeaderboard: (scope: LeaderboardScope, variant: LeaderboardVariant = 'all') =>
@@ -656,12 +662,20 @@ export class SnookerApp {
     return this.game?.inHandZone ?? (spec.table.marking === 'baulkD' ? 'd' : 'kitchen');
   }
 
-  private resolvePhysicsForShot(state: GameState, seat: number): CuePhysicsProfile {
+  private resolvePhysicsForShot(
+    state: GameState,
+    seat: number,
+    maintenanceOverride?: CueMaintenanceState,
+  ): CuePhysicsProfile {
     const setupMode = this.session?.setupMode ?? this.activeSetupMode;
     const bag =
       this.session?.seatBags[seat] ?? (seat === this.seat ? this.account.getCueBag() : DEFAULT_CUE_BAG);
+    const maintenance =
+      maintenanceOverride ??
+      this.session?.seatMaintenance[seat] ??
+      (seat === this.seat ? this.account.getCueMaintenance() : FULL_CUE_MAINTENANCE);
     const isBreakShot = state.shotNo === 0 && getVariant(state.variant).family !== 'snooker';
-    return resolveShotPhysics(setupMode, bag, isBreakShot);
+    return resolveShotPhysics(setupMode, bag, isBreakShot, maintenance);
   }
 
   private maxActiveCueSpeed(): number {
@@ -887,6 +901,7 @@ export class SnookerApp {
       };
       saveSettings(this.settings);
     }
+    this.session?.setSeatMaintenance?.(this.seat, this.account.getCueMaintenance());
     this.applyLoadoutToStage();
     this.syncHud();
   }
@@ -953,6 +968,9 @@ export class SnookerApp {
     const seatBags = Array.from({ length: this.playerCount }, (_, i) =>
       i === 0 ? this.account.getCueBag() : { ...DEFAULT_CUE_BAG },
     );
+    const seatMaintenance = Array.from({ length: this.playerCount }, (_, i) =>
+      i === 0 ? this.account.getCueMaintenance() : { ...FULL_CUE_MAINTENANCE },
+    );
     this.session = new LocalSession(
       mode,
       activeName,
@@ -966,6 +984,7 @@ export class SnookerApp {
         tableTier: this.activeTableTier,
         setupMode: this.activeSetupMode,
         seatBags,
+        seatMaintenance,
       },
     );
   }
@@ -1007,6 +1026,7 @@ export class SnookerApp {
         tableTier: def.tableTier,
         setupMode: this.activeSetupMode,
         seatBags: [this.account.getCueBag(), { ...DEFAULT_CUE_BAG }],
+        seatMaintenance: [this.account.getCueMaintenance(), { ...FULL_CUE_MAINTENANCE }],
         initialState: step.state,
         customModeTag: 'exam',
         opponentNames: ['考官'],
@@ -1052,6 +1072,7 @@ export class SnookerApp {
         tableTier,
         setupMode,
         seatBags: [this.account.getCueBag(), { ...DEFAULT_CUE_BAG }],
+        seatMaintenance: [this.account.getCueMaintenance(), { ...FULL_CUE_MAINTENANCE }],
         initialState: game,
         customModeTag: 'ghost',
         opponentNames: ['幽灵 (Ghost)'],
@@ -1095,6 +1116,7 @@ export class SnookerApp {
         tableTier: spec.tableTier,
         setupMode: this.activeSetupMode,
         seatBags: [this.account.getCueBag(), { ...DEFAULT_CUE_BAG }],
+        seatMaintenance: [this.account.getCueMaintenance(), { ...FULL_CUE_MAINTENANCE }],
         initialState: spec.state,
         customModeTag: 'daily',
         opponentNames: ['每日标准'],
@@ -1103,10 +1125,19 @@ export class SnookerApp {
     this.hud.showCallout({ title: spec.title, subtitle: spec.subtitle, tone: 'gold' }, 2600);
   }
 
-  private startTourEvent(eventId: TourEventId, setupMode: SetupMode): void {
+  private async startTourEvent(eventId: TourEventId, setupMode: SetupMode): Promise<void> {
+    if (this.tourBuyInPending) return;
     const ev = getTourEvent(eventId);
     const user = this.account.getUser();
-    if (user) {
+    if (!user) {
+      if (ev.buyIn > 0 || ev.minOrderOfMerit > 0) {
+        const reqs: string[] = [];
+        if (ev.buyIn > 0) reqs.push(`报名费 ${ev.buyIn} 筹码`);
+        if (ev.minOrderOfMerit > 0) reqs.push(`${ev.minOrderOfMerit} 奖金积分`);
+        this.hud.showToast(`请先登录账号再报名「${ev.title}」（需${reqs.join('、')}）`, 3000);
+        return;
+      }
+    } else {
       if (user.economy.orderOfMerit < ev.minOrderOfMerit) {
         this.hud.showToast(`需要 ${ev.minOrderOfMerit} 奖金积分方可报名「${ev.title}」`, 2800);
         return;
@@ -1119,18 +1150,26 @@ export class SnookerApp {
         return;
       }
       if (ev.buyIn > 0) {
-        void this.account.recordLocalProgress({
-          kind: 'economy_tx',
-          recordId: `tour:buyin:${eventId}:${Date.now().toString(36)}`,
-          variant: ev.variant,
-          action: 'tour_buy_in',
-          eventId,
-          amount: ev.buyIn,
-        });
+        this.tourBuyInPending = true;
+        let buyInRes = null;
+        try {
+          buyInRes = await this.account.enterTourEvent(eventId);
+        } finally {
+          this.tourBuyInPending = false;
+        }
+        if (!buyInRes) {
+          const reason = this.account.getLastProgressError();
+          const msg =
+            reason === 'insufficient_chips'
+              ? `报名扣费失败：筹码不足（需 ${ev.buyIn} 筹码）`
+              : reason === 'insufficient_merit'
+                ? `报名失败：需要 ${ev.minOrderOfMerit} 奖金积分方可报名「${ev.title}」`
+                : `报名「${ev.title}」未通过服务端校验，请稍后重试`;
+          this.hud.showToast(msg, 3000);
+          this.syncHud();
+          return;
+        }
       }
-    } else if (ev.minOrderOfMerit > 0) {
-      this.hud.showToast(`请先登录账号并累计 ${ev.minOrderOfMerit} 奖金积分后报名「${ev.title}」`, 2800);
-      return;
     }
 
     const run = createTourRun(eventId);
@@ -1165,6 +1204,7 @@ export class SnookerApp {
         tableTier: ev.tableTier,
         setupMode,
         seatBags: [this.account.getCueBag(), { ...DEFAULT_CUE_BAG }],
+        seatMaintenance: [this.account.getCueMaintenance(), { ...FULL_CUE_MAINTENANCE }],
         opponentNames: [opp.name],
       },
     );
@@ -1193,7 +1233,7 @@ export class SnookerApp {
     } else if (this.mode === 'daily') {
       this.startDailyChallenge();
     } else if (this.mode === 'tour' && this.activeTour) {
-      this.startTourEvent(this.activeTour.run.eventId, this.activeTourSetupMode);
+      void this.startTourEvent(this.activeTour.run.eventId, this.activeTourSetupMode);
     }
   }
 
@@ -1231,7 +1271,7 @@ export class SnookerApp {
         if (!this.activeTour.run.completed) {
           this.advanceTourRound();
         } else {
-          this.startTourEvent(this.activeTour.run.eventId, this.activeTourSetupMode);
+          void this.startTourEvent(this.activeTour.run.eventId, this.activeTourSetupMode);
         }
         return;
       }
@@ -1361,13 +1401,14 @@ export class SnookerApp {
           1800,
         );
       },
-      onShot: (seat: number, cmd: ShotCmd, result: ShotResult) => {
+      onShot: (seat: number, cmd: ShotCmd, result: ShotResult, shotMaintenance?: CueMaintenanceState) => {
         if (this.phase.kind === 'stroke' && !this.phase.replay) {
           this.game = this.phase.result.state;
         }
         const pre = this.game ? cloneStateShallow(this.game) : result.state;
-        this.lastShot = { preState: pre, seat, cmd, result };
-        this.beginStrokePlayback(pre, seat, cmd, result, false);
+        const physics = this.resolvePhysicsForShot(pre, seat, shotMaintenance);
+        this.lastShot = { preState: pre, seat, cmd, result, physics };
+        this.beginStrokePlayback(pre, seat, cmd, result, false, physics);
       },
       onUpdate: (state: GameState, calls: Call[]) => {
         const prevFrameNo = this.game?.frameNo ?? state.frameNo;
@@ -1842,6 +1883,9 @@ export class SnookerApp {
       this.sound.playUiTick();
       this.hud.showToast(`购买成功！已花费 ${price} 筹码解锁装备`, 2200);
       this.syncHud();
+    } else if (!res) {
+      this.hud.showToast('购买未通过服务端校验，请检查余额后重试', 2400);
+      this.syncHud();
     }
   }
 
@@ -1875,8 +1919,12 @@ export class SnookerApp {
     }
     const res = await this.account.refillChalk(this.variant);
     if (res) {
+      this.session?.setSeatMaintenance?.(this.seat, this.account.getCueMaintenance());
       this.sound.playUiTick();
       this.hud.showToast('巧克已补充至 100%', 1800);
+      this.syncHud();
+    } else {
+      this.hud.showToast(`补充巧粉失败（需 ${CHALK_REFILL_COST} 筹码）`, 2200);
       this.syncHud();
     }
   }
@@ -1893,8 +1941,12 @@ export class SnookerApp {
     }
     const res = await this.account.reshapeTip(this.variant);
     if (res) {
+      this.session?.setSeatMaintenance?.(this.seat, this.account.getCueMaintenance());
       this.sound.playUiTick();
       this.hud.showToast('皮头已修整至 100%', 1800);
+      this.syncHud();
+    } else {
+      this.hud.showToast(`修整皮头失败（需 ${TIP_RESHAPE_COST} 筹码）`, 2200);
       this.syncHud();
     }
   }
@@ -2041,9 +2093,6 @@ export class SnookerApp {
               opponentRating: opp.rating,
               aiDifficulty: opp.difficulty,
               tableTier: ev.tableTier,
-              prizeChips: adv.prizeChips,
-              meritGain: adv.meritGain,
-              trophyId: adv.trophyAwarded,
             },
             true,
           );
@@ -2249,6 +2298,7 @@ export class SnookerApp {
     this.spaceCharging = false;
     this.applyGestureActions(this.gestures.reset());
     this.stage.effects.clearHighlights();
+    this.session.setSeatMaintenance?.(this.seat, this.account.getCueMaintenance());
     this.session.shoot(cmd);
   }
 
@@ -2298,12 +2348,20 @@ export class SnookerApp {
     }
   }
 
-  private beginStrokePlayback(preState: GameState, seat: number, cmd: ShotCmd, result: ShotResult, replay: boolean): void {
+  private beginStrokePlayback(
+    preState: GameState,
+    seat: number,
+    cmd: ShotCmd,
+    result: ShotResult,
+    replay: boolean,
+    physicsOverride?: CuePhysicsProfile,
+  ): void {
     if (preState.variant !== this.variant || preState.playerCount !== this.playerCount) {
       this.setActiveVariant(preState.variant, preState.playerCount, this.activeTableTier);
     }
     const spec = resolveTableSpec(preState.variant, this.activeTableTier);
-    const physics = this.resolvePhysicsForShot(preState, seat);
+    const physics = physicsOverride ?? this.resolvePhysicsForShot(preState, seat);
+    this.strokePhysics = physics;
     this.strokePreState = preState;
     this.strokeElapsed = 0;
     this.simAccum = 0;
@@ -2390,6 +2448,7 @@ export class SnookerApp {
       this.lastShot.cmd,
       this.lastShot.result,
       true,
+      this.lastShot.physics,
     );
   }
 
@@ -2654,8 +2713,13 @@ export class SnookerApp {
     const frames =
       this.mode === 'ghost' && this.activeGhost
         ? [this.activeGhost.ghost.playerRacks, this.activeGhost.ghost.ghostRacks]
-        : Array.from({ length: g.playerCount }, (_, i) => g.frames[i] ?? 0);
-    const points = Array.from({ length: g.playerCount }, (_, i) => g.scores[i] ?? 0);
+        : this.mode === 'exam' && this.activeExam
+          ? [this.activeExam.stepIndex + 1, this.activeExam.totalSteps]
+          : Array.from({ length: g.playerCount }, (_, i) => g.frames[i] ?? 0);
+    const points =
+      this.mode === 'exam' && this.activeExam
+        ? [this.activeExam.score, 100]
+        : Array.from({ length: g.playerCount }, (_, i) => g.scores[i] ?? 0);
     const remaining = pointsRemaining(g);
 
     let title = spec.shortNameEn;
@@ -3293,6 +3357,7 @@ export class SnookerApp {
     this.accumulatePlayerShotTelemetry(tel);
 
     if (!this.account.isLoggedIn() || this.mode === 'online') return;
+    if (this.mode === 'exam' || this.mode === 'ghost' || this.mode === 'daily') return;
     this.localShotSeq += 1;
     const recordId = `${this.localSessionId}:m${this.localMatchSeq}:f${preState.frameNo}:s${this.localShotSeq}`;
     void this.recordLocalEvent({
@@ -3342,7 +3407,7 @@ export class SnookerApp {
 
     if (frame.impactTriggered) {
       this.strokeImpacted = true;
-      const physics = this.resolvePhysicsForShot(preState, seat);
+      const physics = this.strokePhysics ?? this.resolvePhysicsForShot(preState, seat);
       const started = startShot(this.world, preState, cmd, physics);
       if (!started) {
         this.stage.setHandGesture(this.settings.handGesture);
@@ -3676,7 +3741,6 @@ export class SnookerApp {
             shotsTaken,
             grade,
             cleared,
-            rewardChips: daily.spec.rewardChips,
           },
           true,
         );

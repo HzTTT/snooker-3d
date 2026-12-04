@@ -5,10 +5,12 @@ import { CUE, PHYS } from '../shared/constants.ts';
 import { minElevation } from '../shared/cue.ts';
 import {
   BREAK_CUE_DEFS, BREAK_CUE_IDS, CHALK_BRAND_DEFS, CHALK_BRAND_IDS, CLOTH_STYLE_DEFS, CLOTH_STYLE_IDS,
-  CUE_TIP_DEFS, CUE_TIP_IDS, DEFAULT_CUE_BAG, FIXED_CUE_PHYSICS, REST_STYLE_DEFS, REST_STYLE_IDS, SETUP_MODES,
-  TABLE_TIERS, TABLE_TIER_DEFS, computeTableTdf, getBreakCue, getChalkBrand, getClothStyle, getCueTip,
-  getRestStyle, getSetupMode, getTableTier, isBreakCueId, isChalkBrandId, isClothStyleId, isCueTipId,
-  isRestStyleId, isSetupMode, isTableTierId, resolveShotPhysics, resolveTableSpec,
+  CUE_TIP_DEFS, CUE_TIP_IDS, DEFAULT_CUE_BAG, FIXED_CUE_PHYSICS, FULL_CUE_MAINTENANCE,
+  IDENTITY_MAINTENANCE_FACTORS, REST_STYLE_DEFS, REST_STYLE_IDS, SETUP_MODES, TABLE_TIERS, TABLE_TIER_DEFS,
+  applyMaintenanceToPhysics, composeEffectiveMuTip, computeMaintenanceFactors, computeTableTdf,
+  getBreakCue, getChalkBrand, getClothStyle, getCueTip, getRestStyle, getSetupMode, getTableTier,
+  isBreakCueId, isChalkBrandId, isClothStyleId, isCueTipId, isRestStyleId, isSetupMode, isTableTierId,
+  resolveShotPhysics, resolveTableSpec,
 } from '../shared/equipment.ts';
 import type { CueBagSpec } from '../shared/equipment.ts';
 import { MAX_SHOT_STEPS, Match, startShot } from '../shared/match.ts';
@@ -323,4 +325,87 @@ test('Match replays deterministically with tableTier, open CueBag, scaled break 
   hMatch.concede(0);
   assert.deepEqual(hMatch.state.frames, [0, 2]);
   assert.equal(hMatch.winner, 1, 'raceTargets lets seat 1 win at 2 frames');
+});
+
+test('chalkCondition and tipHealth measurably affect miscue tolerance, ball speed, squirt deflection, and compose with in-frame chalk ratio', () => {
+  // Identity at 100/100 or omitted maintenance
+  assert.equal(computeMaintenanceFactors(undefined), IDENTITY_MAINTENANCE_FACTORS);
+  assert.equal(computeMaintenanceFactors(FULL_CUE_MAINTENANCE), IDENTITY_MAINTENANCE_FACTORS);
+  assert.equal(applyMaintenanceToPhysics(FIXED_CUE_PHYSICS, FULL_CUE_MAINTENANCE), FIXED_CUE_PHYSICS);
+  assert.equal(resolveShotPhysics('fixed', DEFAULT_CUE_BAG, false, FULL_CUE_MAINTENANCE), FIXED_CUE_PHYSICS);
+
+  // Degraded chalkCondition lowers muTip and triggers miscue at heavy English where fresh chalk holds cleanly
+  const freshPhys = resolveShotPhysics('fixed', DEFAULT_CUE_BAG, false, { chalkCondition: 100, tipHealth: 100 });
+  const dryChalkPhys = resolveShotPhysics('fixed', DEFAULT_CUE_BAG, false, { chalkCondition: 0, tipHealth: 100 });
+  assert.ok(dryChalkPhys.muTip < freshPhys.muTip * 0.8);
+
+  const strikeWith = (shot: Shot, physics: typeof freshPhys) => {
+    const w = World.forVariant('snooker');
+    const xz = new Array<number>(w.numBalls * 2).fill(0);
+    const on = new Array<boolean>(w.numBalls).fill(false);
+    on[CUE] = true;
+    w.setLayout(xz, on);
+    assert.ok(w.strike(shot, physics));
+    return {
+      miscued: w.events.some((e) => e.kind === EV_MISCUE),
+      speed: Math.hypot(w.vel[0], w.vel[1], w.vel[2]),
+      squirtRad: Math.abs(Math.atan2(w.vel[2], w.vel[0])),
+    };
+  };
+
+  const heavyEnglish = level(1, 0, 3.2, 0.56, 0);
+  assert.equal(strikeWith(heavyEnglish, freshPhys).miscued, false, 'fresh chalk grips 0.56 side English cleanly');
+  assert.equal(strikeWith(heavyEnglish, dryChalkPhys).miscued, true, 'depleted chalk miscues at 0.56 side English');
+
+  // Degraded tipHealth lowers muTip & eTip (ball speed) and raises cueEndMass (more squirt deflection)
+  const wornTipPhys = resolveShotPhysics('open', { ...DEFAULT_CUE_BAG, cueStyle: 'carbon' }, false, {
+    chalkCondition: 100,
+    tipHealth: 0,
+  });
+  const freshCarbonPhys = resolveShotPhysics('open', { ...DEFAULT_CUE_BAG, cueStyle: 'carbon' }, false, {
+    chalkCondition: 100,
+    tipHealth: 100,
+  });
+  assert.ok(wornTipPhys.muTip < freshCarbonPhys.muTip);
+  assert.ok(wornTipPhys.eTip < freshCarbonPhys.eTip);
+  assert.ok(wornTipPhys.cueEndMass > freshCarbonPhys.cueEndMass);
+
+  const centerHitFresh = strikeWith(level(1, 0, 3.5, 0, 0), freshCarbonPhys);
+  const centerHitWorn = strikeWith(level(1, 0, 3.5, 0, 0), wornTipPhys);
+  assert.ok(centerHitWorn.speed < centerHitFresh.speed * 0.97, 'worn tip transfers less speed');
+
+  const spinHitFresh = strikeWith(level(1, 0, 3.2, 0.4, 0), freshCarbonPhys);
+  const spinHitWorn = strikeWith(level(1, 0, 3.2, 0.4, 0), wornTipPhys);
+  assert.equal(spinHitFresh.miscued, false);
+  assert.equal(spinHitWorn.miscued, false);
+  assert.ok(
+    spinHitWorn.squirtRad > spinHitFresh.squirtRad * 1.1,
+    `worn tip increases squirt (${spinHitWorn.squirtRad.toFixed(5)} vs ${spinHitFresh.squirtRad.toFixed(5)})`,
+  );
+
+  // Composes cleanly with per-frame dynamic chalk ratio (Stage 2 shared/chalk.ts integration hook)
+  const muFresh = composeEffectiveMuTip(PHYS.muTip, { chalkCondition: 80, tipHealth: 90 }, 1);
+  const muInFrameWorn = composeEffectiveMuTip(PHYS.muTip, { chalkCondition: 80, tipHealth: 90 }, 0.65);
+  assert.ok(muInFrameWorn < muFresh && muInFrameWorn >= 0.24);
+
+  // Match honors seatMaintenance deterministically and replays bit-for-bit
+  const mFresh = new Match(3, 88, {
+    variant: 'snooker',
+    setupMode: 'fixed',
+    seatMaintenance: [{ chalkCondition: 100, tipHealth: 100 }, { chalkCondition: 100, tipHealth: 100 }],
+  });
+  const mWorn = new Match(3, 88, {
+    variant: 'snooker',
+    setupMode: 'fixed',
+    seatMaintenance: [{ chalkCondition: 0, tipHealth: 0 }, { chalkCondition: 0, tipHealth: 0 }],
+  });
+  const turn = mFresh.state.turn;
+  const cue = defaultCuePlacement(mFresh.state);
+  const cmd = strokeFor(mFresh.state, 1, -0.05, 3.0, cue, 0.52, 0);
+  const resFresh = mFresh.shoot(turn, cmd);
+  const resWorn = mWorn.shoot(turn, cmd);
+  assert.ok(resFresh && resWorn);
+  assert.equal(resFresh.telemetry.miscued, false);
+  assert.equal(resWorn.telemetry.miscued, true);
+  assert.notEqual(resFresh.hash, resWorn.hash);
 });
