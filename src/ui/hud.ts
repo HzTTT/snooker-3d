@@ -1565,11 +1565,12 @@ export class Hud {
       }
       const consec = g.consecFouls[g.turn] ?? 0;
       const foulTag = consec > 0 ? `<span class="foul-warn">连犯 ${consec}/3</span>` : '';
+      const hideChasePayout = st.mode === 'exam' || st.mode === 'ghost' || st.mode === 'daily';
       this.setHtml(this.q('[data-role="substrip"]'), `
         ${modeCtxHtml}
         <span>目标 <strong>${lowest > 0 ? `${lowest}号球` : '本盘结束'}</strong></span>
         <span class="ball-strip">${ballIcons.join('')}</span>
-        <span class="payout-tag">普胜${cfg.winPts} · 小金${cfg.smallGoldPts} · 大金${cfg.bigGoldPts} · 犯规${cfg.foulPts}</span>
+        ${hideChasePayout ? '' : `<span class="payout-tag">普胜${cfg.winPts} · 小金${cfg.smallGoldPts} · 大金${cfg.bigGoldPts} · 犯规${cfg.foulPts}</span>`}
         ${foulTag}
         ${netTag}
       `);

@@ -742,6 +742,10 @@ input {
   font-weight: 700;
 }
 
+.sub-strip > span {
+  white-space: nowrap;
+}
+
 .ball-dot {
   width: 11px;
   height: 11px;
