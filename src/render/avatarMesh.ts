@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
+import type { CigaretteBrandId } from '../../shared/cigarettes.ts';
+import type { DisruptionKind, SeatDisruptionState } from '../../shared/disruption.ts';
 import type { CueStyleId } from '../../shared/progression.ts';
 import type { PlayerInfo } from '../../shared/protocol.ts';
 import { isPointInSightlineCone } from '../game/smartZones.ts';
@@ -13,6 +15,13 @@ import {
 } from './avatarKinematics.ts';
 import type { HumanoidBoneName, SolvedAvatarPose } from './avatarKinematics.ts';
 import { CueView } from './cueMesh.ts';
+import {
+  applyCigaretteBrand,
+  applyCigaretteLength,
+  buildBrandCigaretteGroup,
+  disposeCigaretteProp,
+} from './disruptionEffects.ts';
+import type { CigarettePropHandles } from './disruptionEffects.ts';
 import type { MaterialTier, QualityName } from './engine.ts';
 import { labelTexture } from './textures.ts';
 
@@ -605,6 +614,7 @@ export class AvatarWorldModel {
   private readonly nameTag: THREE.Sprite;
   private readonly emoteBadge: THREE.Sprite;
   private readonly emoteTextureCache = new Map<string, THREE.Texture | null>();
+  private readonly cigaretteProp: CigarettePropHandles;
 
   private materials: AvatarMaterialSet;
   private tier: MaterialTier;
@@ -616,6 +626,11 @@ export class AvatarWorldModel {
   private currentEmoteLabel: string | null = null;
   private shadowSalt = 0;
   private currentEnvMap: THREE.Texture | null = null;
+  private cigaretteRemainingRatio = 1;
+  private cigaretteStubbedOut = false;
+  private disruptionAnimKind: DisruptionKind | null = null;
+  private disruptionAnimElapsed = 0;
+  private disruptionAnimDuration = 0;
   private disposed = false;
 
   constructor(
@@ -651,6 +666,11 @@ export class AvatarWorldModel {
     this.buildBodyMeshes();
     this.buildChalkProp();
     this.buildRestProp();
+
+    this.cigaretteProp = buildBrandCigaretteGroup('hongtashan');
+    this.cigaretteProp.root.position.set(0.016, 0.088, 0.014);
+    this.cigaretteProp.root.rotation.set(0.32, 0.2, -0.45);
+    this.boneNodes.rightHand.add(this.cigaretteProp.root);
 
     this.contactShadowTex = createContactShadowTexture();
     const shadowGeo = new THREE.PlaneGeometry(0.68, 0.68).rotateX(-Math.PI / 2);
@@ -1127,6 +1147,22 @@ export class AvatarWorldModel {
     this.syncChalkMaterialTint();
   }
 
+  setCigaretteState(state: Pick<SeatDisruptionState, 'cigaretteId' | 'puffsRemaining' | 'puffsTotal' | 'stubbedOut'>): void {
+    if (this.cigaretteProp.brandId !== state.cigaretteId) {
+      applyCigaretteBrand(this.cigaretteProp, state.cigaretteId);
+    }
+    this.cigaretteRemainingRatio = state.puffsTotal > 0 ? state.puffsRemaining / state.puffsTotal : 1;
+    this.cigaretteStubbedOut = state.stubbedOut;
+    this.cigaretteProp.root.visible = !state.stubbedOut;
+    applyCigaretteLength(this.cigaretteProp, this.cigaretteRemainingRatio, !state.stubbedOut, 1);
+  }
+
+  triggerDisruptionAnim(kind: DisruptionKind, durationSec: number): void {
+    this.disruptionAnimKind = kind;
+    this.disruptionAnimElapsed = 0;
+    this.disruptionAnimDuration = Math.max(0.8, durationSec);
+  }
+
   getCueStyle(): CueStyleId {
     return this.cue.getStyle();
   }
@@ -1247,6 +1283,30 @@ export class AvatarWorldModel {
       node.quaternion.copy(pose.boneWorldQuat[name]);
     }
 
+    if (this.disruptionAnimKind !== null) {
+      this.disruptionAnimElapsed += Math.max(0, options.dt || 0);
+      const u = this.disruptionAnimElapsed / Math.max(0.01, this.disruptionAnimDuration);
+      if (u >= 1) {
+        this.disruptionAnimKind = null;
+      } else if (this.disruptionAnimKind === 'smoke') {
+        const inhale = Math.sin(Math.min(1, u * 1.45) * Math.PI);
+        this.boneNodes.rightUpperArm.rotateX(-0.72 * inhale);
+        this.boneNodes.rightLowerArm.rotateX(-0.95 * inhale);
+        this.boneNodes.head.rotateX(-0.18 * inhale);
+      } else {
+        const rub = Math.sin(u * Math.PI * 10);
+        this.boneNodes.rightUpperArm.rotateX(-0.55);
+        this.boneNodes.rightLowerArm.rotateX(-0.65 + 0.18 * rub);
+        this.boneNodes.rightHand.rotateZ(0.28 * rub);
+      }
+    }
+
+    this.cigaretteProp.root.visible = !this.cigaretteStubbedOut && !pose.cue.visible && fade < 0.96;
+    if (this.cigaretteProp.root.visible) {
+      const emberPulse = 0.88 + 0.22 * Math.sin(this.disruptionAnimElapsed * 12 + this.seat);
+      applyCigaretteLength(this.cigaretteProp, this.cigaretteRemainingRatio, true, emberPulse);
+    }
+
     this.cue.setWorldTransform(
       pose.cue.tipPos,
       pose.cue.dir,
@@ -1349,6 +1409,7 @@ export class AvatarWorldModel {
     if (this.disposed) return;
     this.disposed = true;
     this.cue.dispose();
+    disposeCigaretteProp(this.cigaretteProp);
     disposeAvatarMaterials(this.materials);
     for (const geo of this.geometries) {
       geo.dispose();
@@ -1402,6 +1463,14 @@ export class AvatarPool {
         const info = players[seat];
         slot.setName(info.name);
         slot.setCueStyle(info.cueStyle ?? 'classic');
+        if (info.cigaretteId) {
+          slot.setCigaretteState({
+            cigaretteId: info.cigaretteId,
+            puffsTotal: 7,
+            puffsRemaining: 7,
+            stubbedOut: false,
+          });
+        }
         slot.setVisible(info.online && (localSeat === null || seat !== localSeat));
       } else {
         slot.setVisible(false);
@@ -1415,6 +1484,17 @@ export class AvatarPool {
 
   setSeatChalkColor(seat: number, hexColor?: number | null): void {
     this.getSeat(seat)?.setChalkColor(hexColor);
+  }
+
+  setSeatCigaretteState(
+    seat: number,
+    state: Pick<SeatDisruptionState, 'cigaretteId' | 'puffsRemaining' | 'puffsTotal' | 'stubbedOut'>,
+  ): void {
+    this.getSeat(seat)?.setCigaretteState(state);
+  }
+
+  triggerDisruptionAnim(seat: number, kind: DisruptionKind, durationSec: number): void {
+    this.getSeat(seat)?.triggerDisruptionAnim(kind, durationSec);
   }
 
   setSeatVisible(seat: number, visible: boolean): void {

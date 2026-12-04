@@ -1285,6 +1285,127 @@ input {
   flex-shrink: 0;
 }
 
+.disrupt-bar {
+  position: fixed;
+  left: max(var(--sp-4), var(--sal));
+  bottom: max(var(--sp-4), var(--sab));
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-1);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  z-index: var(--z-hud);
+  transition: opacity 0.2s ease, bottom 0.2s ease;
+}
+
+.disrupt-bar.with-emote {
+  bottom: calc(max(var(--sp-4), var(--sab)) + 48px);
+}
+
+.disrupt-bar .ui-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: var(--sp-1) var(--sp-2);
+  font-size: var(--fs-xs);
+  color: var(--ivory);
+}
+
+.disrupt-bar .ui-seg:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cig-stick,
+.cig-swatch-stick {
+  display: inline-flex;
+  align-items: center;
+  height: 6px;
+  border-radius: 2px;
+  overflow: visible;
+}
+
+.cig-filter {
+  width: 9px;
+  height: 6px;
+  border-radius: 2px 0 0 2px;
+  flex-shrink: 0;
+}
+
+.cig-band {
+  width: 2px;
+  height: 6px;
+  flex-shrink: 0;
+}
+
+.cig-paper {
+  height: 6px;
+  transition: width 0.2s ease;
+}
+
+.cig-ember {
+  width: 4px;
+  height: 6px;
+  border-radius: 0 2px 2px 0;
+  background: radial-gradient(circle, #ffdf88 0%, #ff6522 65%, #3a231c 100%);
+  box-shadow: 0 0 6px rgba(255, 118, 42, 0.8);
+  flex-shrink: 0;
+}
+
+.cig-ember.is-out {
+  background: #2b2623;
+  box-shadow: none;
+}
+
+.disrupt-count {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--gold);
+}
+
+.disrupt-chalk-btn.is-empty .disrupt-count {
+  color: var(--crimson-bright);
+}
+
+.disrupt-key {
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--muted);
+}
+
+.chalk-dust-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: #5ea2e8;
+  box-shadow: 0 0 6px rgba(94, 162, 232, 0.65);
+  flex-shrink: 0;
+}
+
+.cig-swatch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  border-radius: var(--r-xs);
+  background: rgba(8, 12, 10, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.cig-smoke-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  border: 1px solid currentColor;
+  background: rgba(255, 255, 255, 0.04);
+}
+
 .spin-widget {
   grid-area: bottom-right;
   justify-self: end;
@@ -1489,6 +1610,7 @@ input {
 .hud-stage[data-declutter="drawing"] .hud-topright,
 .hud-stage[data-declutter="drawing"] .nom-bar,
 .hud-stage[data-declutter="drawing"] .emote-bar,
+.hud-stage[data-declutter="drawing"] .disrupt-bar,
 .hud-stage[data-declutter="drawing"] .card-hud,
 .hud-stage[data-declutter="drawing"] .spin-widget,
 .hud-stage[data-declutter="drawing"] .hud-banner-lane,
@@ -1497,7 +1619,8 @@ input {
   pointer-events: none;
 }
 
-.hud-stage[data-declutter="focus"] .emote-bar {
+.hud-stage[data-declutter="focus"] .emote-bar,
+.hud-stage[data-declutter="focus"] .disrupt-bar {
   display: none;
 }
 

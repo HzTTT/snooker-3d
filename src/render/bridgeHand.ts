@@ -2,6 +2,8 @@ import * as THREE from 'three';
 
 import { getRestStyle } from '../../shared/equipment.ts';
 import type { RestStyleId } from '../../shared/equipment.ts';
+import { getCigaretteBrand } from '../../shared/cigarettes.ts';
+import type { CigaretteBrandId } from '../../shared/cigarettes.ts';
 import type { HandGestureId } from '../../shared/progression.ts';
 import { TABLE_SPECS } from '../../shared/variants.ts';
 import type { TableSpec } from '../../shared/variants.ts';
@@ -1967,6 +1969,14 @@ export class BridgeHandView {
   private readonly cigaretteGroup = new THREE.Group();
   private readonly chalkCubeGroup = new THREE.Group();
   private readonly emberTip = new THREE.Object3D();
+  private cigFilterMesh: THREE.Mesh | null = null;
+  private cigPaperMesh: THREE.Mesh | null = null;
+  private cigCharMesh: THREE.Mesh | null = null;
+  private cigAshMesh: THREE.Mesh | null = null;
+  private cigEmberOuter: THREE.Mesh | null = null;
+  private cigEmberCore: THREE.Mesh | null = null;
+  private cigRemainingRatio = 1;
+  private cigStubbedOut = false;
 
   private readonly crossRestGroup = new THREE.Group();
   private readonly crossHeadGroup = new THREE.Group();
@@ -2127,6 +2137,44 @@ export class BridgeHandView {
 
   getAccessory(): BridgeAccessoryId {
     return this.accessory;
+  }
+
+  setCigaretteState(
+    brandId: CigaretteBrandId,
+    remainingRatio: number,
+    stubbedOut: boolean,
+  ): void {
+    const brand = getCigaretteBrand(brandId);
+    const filterMat = this.materials.cigFilter;
+    if (filterMat instanceof THREE.MeshStandardMaterial || filterMat instanceof THREE.MeshLambertMaterial) {
+      filterMat.color.setHex(brand.filterColor);
+    }
+    const paperMat = this.materials.cigPaper;
+    if (paperMat instanceof THREE.MeshStandardMaterial || paperMat instanceof THREE.MeshLambertMaterial) {
+      paperMat.color.setHex(brand.paperColor);
+    }
+    this.cigRemainingRatio = Math.max(0.08, Math.min(1, Number.isFinite(remainingRatio) ? remainingRatio : 1));
+    this.cigStubbedOut = stubbedOut;
+
+    if (this.cigPaperMesh) {
+      const baseLen = 0.044;
+      const len = baseLen * this.cigRemainingRatio;
+      this.cigPaperMesh.scale.y = this.cigRemainingRatio;
+      this.cigPaperMesh.position.y = 0.0057 + len * 0.5;
+      const tipBase = 0.0057 + len;
+      if (this.cigCharMesh) this.cigCharMesh.position.y = tipBase + 0.0011;
+      if (this.cigAshMesh) this.cigAshMesh.position.y = tipBase + 0.0064;
+      if (this.cigEmberOuter) this.cigEmberOuter.position.y = tipBase + 0.0126;
+      if (this.cigEmberCore) this.cigEmberCore.position.y = tipBase + 0.014;
+      this.emberTip.position.set(0, tipBase + 0.0152, 0);
+    }
+    this.cigaretteGroup.scale.set(brand.radiusScale, 1, brand.radiusScale);
+    if (stubbedOut) {
+      this.cigaretteGroup.visible = false;
+      this.smokeSpawnAccum = 0;
+    } else if (!this.chalkingMode && this.accessory === 'cigarette') {
+      this.cigaretteGroup.visible = true;
+    }
   }
 
   setGesture(id: HandGestureId): void {
@@ -2397,7 +2445,11 @@ export class BridgeHandView {
       }
     }
 
-    const cigActive = handActive && this.handVisualGroup.visible && this.accessory === 'cigarette';
+    const cigActive =
+      handActive &&
+      this.handVisualGroup.visible &&
+      this.accessory === 'cigarette' &&
+      !this.cigStubbedOut;
     if (cigActive) {
       const pulse = 0.92 + 0.15 * Math.sin(this.clock * 4.3) + 0.09 * Math.sin(this.clock * 11.7 + 0.8);
       this.materials.cigEmberOuter.color.setRGB(1.85 * pulse, 0.42 * pulse, 0.08 * pulse);
@@ -2668,7 +2720,7 @@ export class BridgeHandView {
     this.signetRingGroup.visible = this.accessory === 'watch';
     this.beadsGroup.visible = this.accessory === 'beads';
     this.jadeRingGroup.visible = this.accessory === 'beads';
-    this.cigaretteGroup.visible = !this.chalkingMode && this.accessory === 'cigarette';
+    this.cigaretteGroup.visible = !this.chalkingMode && this.accessory === 'cigarette' && !this.cigStubbedOut;
   }
 
   private buildChalkCube(): void {
@@ -2936,6 +2988,7 @@ export class BridgeHandView {
     const filterGeo = this.trackGeo(new THREE.CylinderGeometry(r, r * 0.98, 0.024, 16));
     const filterMesh = this.makeMesh(filterGeo, 'cigFilter');
     filterMesh.position.y = -0.008;
+    this.cigFilterMesh = filterMesh;
 
     const seamGeo = this.trackGeo(new THREE.CylinderGeometry(r * 1.015, r * 1.015, 0.0018, 16));
     const seamMesh = this.makeMesh(seamGeo, 'gold');
@@ -2944,23 +2997,28 @@ export class BridgeHandView {
     const paperGeo = this.trackGeo(new THREE.CylinderGeometry(r * 0.99, r, 0.044, 16));
     const paperMesh = this.makeMesh(paperGeo, 'cigPaper');
     paperMesh.position.y = 0.0277;
+    this.cigPaperMesh = paperMesh;
 
     const charGeo = this.trackGeo(new THREE.CylinderGeometry(r * 0.96, r * 0.985, 0.0022, 16));
     const charMesh = this.makeMesh(charGeo, 'cigChar');
     charMesh.position.y = 0.0507;
+    this.cigCharMesh = charMesh;
 
     const ashGeo = this.trackGeo(new THREE.CylinderGeometry(r * 0.88, r * 0.96, 0.0085, 16));
     const ashMesh = this.makeMesh(ashGeo, 'cigAsh');
     ashMesh.position.y = 0.056;
+    this.cigAshMesh = ashMesh;
 
     const emberOuterGeo = this.trackGeo(new THREE.CylinderGeometry(r * 0.42, r * 0.86, 0.0046, 16));
     const emberOuter = this.makeMesh(emberOuterGeo, 'cigEmberOuter', undefined, false);
     emberOuter.position.y = 0.0622;
+    this.cigEmberOuter = emberOuter;
 
     const emberCoreGeo = this.trackGeo(new THREE.SphereGeometry(r * 0.56, 12, 10));
     const emberCore = this.makeMesh(emberCoreGeo, 'cigEmberCore', undefined, false);
     emberCore.position.y = 0.0636;
     emberCore.scale.set(1, 0.72, 1);
+    this.cigEmberCore = emberCore;
 
     this.emberTip.position.set(0, 0.0648, 0);
     this.cigaretteGroup.add(

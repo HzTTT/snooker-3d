@@ -1,5 +1,12 @@
 import { isRed } from './constants.ts';
 import {
+  CIGARETTE_BRAND_IDS,
+  DEFAULT_CIGARETTE_ID,
+  getCigaretteBrand,
+  isCigaretteBrandId,
+} from './cigarettes.ts';
+import type { CigaretteBrandId } from './cigarettes.ts';
+import {
   BREAK_CUE_IDS,
   CHALK_BRAND_IDS,
   CLOTH_STYLE_IDS,
@@ -250,6 +257,7 @@ export interface UserLoadout {
   clothStyle: ClothStyleId;
   bridgeAccessory: HandAccessoryId;
   handGesture: HandGestureId;
+  cigaretteId?: CigaretteBrandId;
 }
 
 export const DEFAULT_LOADOUT: Readonly<UserLoadout> = {
@@ -261,6 +269,7 @@ export const DEFAULT_LOADOUT: Readonly<UserLoadout> = {
   clothStyle: 'variant_default',
   bridgeAccessory: 'none',
   handGesture: 'classic-open',
+  cigaretteId: DEFAULT_CIGARETTE_ID,
 };
 
 export interface UserProfile {
@@ -407,6 +416,7 @@ export interface UnlockSnapshot {
   cloths: UnlockItemStatus<ClothStyleId>[];
   gestures: UnlockItemStatus<HandGestureId>[];
   accessories: UnlockItemStatus<HandAccessoryId>[];
+  cigarettes: UnlockItemStatus<CigaretteBrandId>[];
   achievements: AchievementStatus[];
   unlockedAchievementCount: number;
   totalAchievementCount: number;
@@ -427,6 +437,7 @@ export interface NewlyUnlocked {
   cloths: ClothStyleId[];
   gestures: HandGestureId[];
   accessories: HandAccessoryId[];
+  cigarettes?: CigaretteBrandId[];
   trophies: TrophyId[];
   chipsDelta: number;
 }
@@ -1161,6 +1172,62 @@ export const CLOTH_UNLOCKS: readonly EquipmentUnlockDef<ClothStyleId>[] = [
       { current: (s, _a, eco) => Math.max(s.tourTitles, eco?.trophies.length ?? 0), target: 1 },
       { current: (s) => s.proTableWins, target: 1 },
       { current: (s) => s.wins, target: 5 },
+    ]),
+  },
+];
+
+export const CIGARETTE_UNLOCKS: readonly EquipmentUnlockDef<CigaretteBrandId>[] = [
+  { id: 'hongtashan', unlock: starterCondition() },
+  {
+    id: 'liqun',
+    unlock: anyOfCondition('完成 1 场正式对局或累计进袋 10 球', [
+      { current: (s) => s.matchesPlayed, target: 1 },
+      { current: (s) => s.totalPots, target: 10 },
+    ]),
+  },
+  {
+    id: 'yuxi',
+    unlock: anyOfCondition('累计赢下 2 场或单杆 25+ 分', [
+      { current: (s) => s.wins, target: 2 },
+      { current: (s) => s.bestSnookerBreak, target: 25 },
+    ]),
+  },
+  {
+    id: 'marlboro',
+    unlock: anyOfCondition('远台进袋 3 球或体验 2 种正式玩法', [
+      { current: (s) => s.longPotsMade, target: 3 },
+      { current: (s) => (hasRankedPlay(s) ? s.variantsPlayed.length : 0), target: 2 },
+    ]),
+  },
+  {
+    id: 'furongwang',
+    unlock: anyOfCondition('累计 4 胜或零封赢下 1 局（零失误）', [
+      { current: (s) => s.wins, target: 4 },
+      { current: (s) => s.cleanFramesWon, target: 1 },
+    ]),
+  },
+  {
+    id: 'zhonghua',
+    unlock: anyOfCondition('累计 6 胜、完成 1 次大金/小金或单杆 50+', [
+      { current: (s) => s.wins, target: 6 },
+      { current: (s) => s.bigGolds + s.smallGolds, target: 1 },
+      { current: (s) => s.bestSnookerBreak, target: 50 },
+    ]),
+  },
+  {
+    id: 'huanghelou',
+    unlock: anyOfCondition('击败职业 AI、巡回赛夺冠或每日挑战通关 2 次', [
+      { current: (s) => s.proAiWins, target: 1 },
+      { current: (s, _a, eco) => Math.max(s.tourTitles, eco?.trophies.length ?? 0), target: 1 },
+      { current: (s) => s.dailyClears, target: 2 },
+    ]),
+  },
+  {
+    id: 'cohiba',
+    unlock: anyOfCondition('累计 10 胜、解锁 8 项成就或打出单杆破百', [
+      { current: (s) => s.wins, target: 10 },
+      { current: (_s, ach) => ach, target: 8 },
+      { current: (s) => s.centuries + s.maximum147s, target: 1 },
     ]),
   },
 ];
@@ -2015,6 +2082,13 @@ export function computeUnlockSnapshot(profile: UserProfile): UnlockSnapshot {
     };
   });
 
+  const cigarettes: UnlockItemStatus<CigaretteBrandId>[] = evaluateEquipmentUnlocks(
+    CIGARETTE_UNLOCKS,
+    profile.stats,
+    unlockedAchievementCount,
+    profile.economy,
+  );
+
   return {
     cues,
     breakCues,
@@ -2024,6 +2098,7 @@ export function computeUnlockSnapshot(profile: UserProfile): UnlockSnapshot {
     cloths,
     gestures,
     accessories,
+    cigarettes,
     achievements,
     unlockedAchievementCount,
     totalAchievementCount: ACHIEVEMENTS.length,
@@ -2060,6 +2135,10 @@ export function isGestureUnlocked(snapshot: UnlockSnapshot, id: HandGestureId): 
 
 export function isAccessoryUnlocked(snapshot: UnlockSnapshot, id: HandAccessoryId): boolean {
   return snapshot.accessories.some((item) => item.id === id && item.unlocked);
+}
+
+export function isCigaretteUnlocked(snapshot: UnlockSnapshot, id: CigaretteBrandId): boolean {
+  return snapshot.cigarettes.some((item) => item.id === id && item.unlocked);
 }
 
 export function emptyNewlyUnlocked(): NewlyUnlocked {
@@ -2112,6 +2191,7 @@ function newlyUpgradedAchievements(
 }
 
 export function diffUnlockSnapshots(before: UnlockSnapshot, after: UnlockSnapshot): NewlyUnlocked {
+  const cigarettes = newlyUnlockedIds(before.cigarettes, after.cigarettes);
   return {
     achievements: newlyUpgradedAchievements(before.achievements, after.achievements),
     cues: newlyUnlockedIds(before.cues, after.cues),
@@ -2122,6 +2202,7 @@ export function diffUnlockSnapshots(before: UnlockSnapshot, after: UnlockSnapsho
     cloths: newlyUnlockedIds(before.cloths, after.cloths),
     gestures: newlyUnlockedIds(before.gestures, after.gestures),
     accessories: newlyUnlockedIds(before.accessories, after.accessories),
+    ...(cigarettes.length > 0 ? { cigarettes } : {}),
     trophies: [],
     chipsDelta: 0,
   };
@@ -2961,6 +3042,11 @@ function sanitizeLoadoutWithUnlocks(profile: UserProfile, unlocks: UnlockSnapsho
       isHandGestureId(profile.loadout.handGesture) && isGestureUnlocked(unlocks, profile.loadout.handGesture)
         ? profile.loadout.handGesture
         : DEFAULT_LOADOUT.handGesture,
+    cigaretteId:
+      isCigaretteBrandId(profile.loadout.cigaretteId) &&
+      isCigaretteUnlocked(unlocks, profile.loadout.cigaretteId)
+        ? profile.loadout.cigaretteId
+        : DEFAULT_LOADOUT.cigaretteId,
   };
 }
 
@@ -3047,6 +3133,14 @@ export function applyLoadoutPatch(
       return { ok: false, error: 'locked', item: patch.handGesture };
     }
   }
+  if (patch.cigaretteId !== undefined) {
+    if (!isCigaretteBrandId(patch.cigaretteId)) {
+      return { ok: false, error: 'invalid', item: String(patch.cigaretteId) };
+    }
+    if (!isCigaretteUnlocked(unlocks, patch.cigaretteId)) {
+      return { ok: false, error: 'locked', item: patch.cigaretteId };
+    }
+  }
 
   const baseLoadout = sanitizeLoadoutWithUnlocks(profile, unlocks);
   const nextLoadout: UserLoadout = {
@@ -3058,6 +3152,7 @@ export function applyLoadoutPatch(
     clothStyle: patch.clothStyle ?? baseLoadout.clothStyle,
     bridgeAccessory: patch.bridgeAccessory ?? baseLoadout.bridgeAccessory,
     handGesture: patch.handGesture ?? baseLoadout.handGesture,
+    cigaretteId: patch.cigaretteId ?? baseLoadout.cigaretteId,
   };
 
   const nextProfile: UserProfile = {
@@ -3327,6 +3422,11 @@ export function parseLoadoutPatch(raw: unknown): Partial<UserLoadout> | null {
   if (raw.handGesture !== undefined) {
     if (!isHandGestureId(raw.handGesture)) return null;
     patch.handGesture = raw.handGesture;
+    hasField = true;
+  }
+  if (raw.cigaretteId !== undefined) {
+    if (!isCigaretteBrandId(raw.cigaretteId)) return null;
+    patch.cigaretteId = raw.cigaretteId;
     hasField = true;
   }
 
@@ -4082,8 +4182,14 @@ export function parseStoredProfile(raw: unknown): UserProfile | null {
       : isClothStyleId(raw.loadout.clothStyle)
         ? raw.loadout.clothStyle
         : null;
+  const cigaretteId =
+    raw.loadout.cigaretteId === undefined
+      ? DEFAULT_LOADOUT.cigaretteId
+      : isCigaretteBrandId(raw.loadout.cigaretteId)
+        ? raw.loadout.cigaretteId
+        : null;
 
-  if (!breakCue || !tipId || !chalkId || !restStyle || !clothStyle) return null;
+  if (!breakCue || !tipId || !chalkId || !restStyle || !clothStyle || !cigaretteId) return null;
 
   if (!Array.isArray(raw.recentRecordIds)) return null;
   const recentRecordIds: string[] = [];
@@ -4170,6 +4276,7 @@ export function parseStoredProfile(raw: unknown): UserProfile | null {
       clothStyle,
       bridgeAccessory: raw.loadout.bridgeAccessory,
       handGesture: raw.loadout.handGesture,
+      cigaretteId,
     },
     recentRecordIds: recentRecordIds.slice(-MAX_RECENT_RECORD_IDS),
   };
@@ -4180,4 +4287,13 @@ export function parseStoredProfile(raw: unknown): UserProfile | null {
   };
 }
 
-export { BREAK_CUE_IDS, CHALK_BRAND_IDS, CLOTH_STYLE_IDS, CUE_TIP_IDS, REST_STYLE_IDS };
+export {
+  BREAK_CUE_IDS,
+  CHALK_BRAND_IDS,
+  CIGARETTE_BRAND_IDS,
+  CLOTH_STYLE_IDS,
+  CUE_TIP_IDS,
+  REST_STYLE_IDS,
+  getCigaretteBrand,
+  isCigaretteBrandId,
+};

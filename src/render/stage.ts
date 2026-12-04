@@ -12,6 +12,7 @@ import { disposeCueSurfaceMapCache } from './cueMaps.ts';
 import { CueView } from './cueMesh.ts';
 import { CuePreviewBaker } from './cuePreview.ts';
 import type { CuePreviewMap } from './cuePreview.ts';
+import { DisruptionEffects } from './disruptionEffects.ts';
 import { TableEffects } from './effects.ts';
 import type { Engine, MaterialTier, Quality, QualityName } from './engine.ts';
 import { createMaterials, disposeMaterials, setLightLevel, setVariantUniforms } from './materials.ts';
@@ -40,6 +41,7 @@ export class Stage {
   readonly bridgeHand: BridgeHandView;
   readonly avatars: AvatarPool;
   readonly effects: TableEffects;
+  readonly disruption: DisruptionEffects;
   readonly rivalTag: THREE.Sprite;
   private readonly engine: Engine;
   private variant: VariantSpec = VARIANTS.snooker;
@@ -67,6 +69,7 @@ export class Stage {
     this.materials = createMaterials(q.materialTier, q.textureScale, this.activeClothTheme);
     this.balls = new BallsView(q.materialTier, this.variant, q.textureScale);
     this.effects = new TableEffects(this.variant);
+    this.disruption = new DisruptionEffects();
     setLightLevel(BED_RADIANCE);
     this.room = buildRoom(this.materials, this.textureScale);
     this.tableGroup = buildTable(this.materials, this.activeTableSpec, getChalkBrand(this.chalkBrand).color);
@@ -83,7 +86,7 @@ export class Stage {
     this.scene.background = new THREE.Color(0x040404);
     this.scene.add(
       this.room.group, this.tableGroup, this.balls.group, this.cue.group, this.rivalCue.group,
-      this.bridgeHand.group, this.avatars.group, this.effects.group, this.rivalTag,
+      this.bridgeHand.group, this.avatars.group, this.effects.group, this.disruption.group, this.rivalTag,
     );
     this.collectEnvMaterials();
     this.applyQuality();
@@ -470,6 +473,7 @@ export class Stage {
       this.bridgeHand.group,
       this.avatars.group,
       this.effects.group,
+      this.disruption.group,
       this.rivalTag,
     ];
     const was = hidden.map((o) => o.visible);

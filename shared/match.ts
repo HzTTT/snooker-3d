@@ -3,6 +3,13 @@ import { CHALK_INITIAL, applyChalk } from './chalk.ts';
 import { CUE, NUM_BALLS, PHYS } from './constants.ts';
 import { MAX_ELEVATION, cueClear } from './cue.ts';
 import {
+  CHALK_DUST_STOCK_COST,
+  CHALK_STOCK_INITIAL,
+  canDustChalk,
+  chalkStockCostForTipRub,
+  consumeChalkStock,
+} from './disruption.ts';
+import {
   DEFAULT_CUE_BAG,
   FULL_CUE_MAINTENANCE,
   applyInFrameChalkToPhysics,
@@ -309,6 +316,7 @@ export class Match {
       lastDeltas: new Array<number>(this.playerCount).fill(0),
       lastChaseKind: null,
       chalk: s.chalk.slice(),
+      chalkStock: s.chalkStock ? s.chalkStock.slice() : new Array<number>(this.playerCount).fill(CHALK_STOCK_INITIAL),
     };
     const calls: Call[] = [];
     const nextSeat = (seat + 1) % this.playerCount;
@@ -341,10 +349,41 @@ export class Match {
     ) {
       return null;
     }
+    const prevStockArr =
+      this.state.chalkStock ?? new Array<number>(this.playerCount).fill(CHALK_STOCK_INITIAL);
+    const curStock = prevStockArr[seat] ?? CHALK_STOCK_INITIAL;
+    if (curStock <= 0) {
+      return null;
+    }
+    const prevTip = this.state.chalk[seat] ?? CHALK_INITIAL;
     const nextChalk = this.state.chalk.slice();
-    nextChalk[seat] = applyChalk(nextChalk[seat] ?? CHALK_INITIAL, amount);
-    this.state = { ...this.state, chalk: nextChalk };
+    nextChalk[seat] = applyChalk(prevTip, amount);
+    const cost = chalkStockCostForTipRub(prevTip, amount);
+    const nextStock = prevStockArr.slice();
+    nextStock[seat] = consumeChalkStock(curStock, cost);
+    this.state = { ...this.state, chalk: nextChalk, chalkStock: nextStock };
     return nextChalk[seat];
+  }
+
+  dustChalk(seat: number): number | null {
+    if (
+      this.state.phase === 'over' ||
+      !Number.isInteger(seat) ||
+      seat < 0 ||
+      seat >= this.playerCount
+    ) {
+      return null;
+    }
+    const prevStockArr =
+      this.state.chalkStock ?? new Array<number>(this.playerCount).fill(CHALK_STOCK_INITIAL);
+    const curStock = prevStockArr[seat] ?? CHALK_STOCK_INITIAL;
+    if (!canDustChalk(curStock)) {
+      return null;
+    }
+    const nextStock = prevStockArr.slice();
+    nextStock[seat] = consumeChalkStock(curStock, CHALK_DUST_STOCK_COST);
+    this.state = { ...this.state, chalkStock: nextStock };
+    return nextStock[seat];
   }
 
   playCard(seat: number, cardId: string): { state: GameState; cardId: string } | null {
