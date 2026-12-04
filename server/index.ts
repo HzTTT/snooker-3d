@@ -244,10 +244,28 @@ function checkHttpEtiquetteRateLimit(
   if (!entry) return true;
   entry.allTimestamps = entry.allTimestamps.filter((ts) => ts > cutoff);
   entry.ackTimestamps = entry.ackTimestamps.filter((ts) => ts > cutoff);
+  if (entry.allTimestamps.length === 0) {
+    limiter.delete(userKey);
+    return true;
+  }
   if (currentNow - entry.lastAt < HTTP_ETIQUETTE_MIN_INTERVAL_MS) return false;
   if (entry.allTimestamps.length >= HTTP_ETIQUETTE_MAX_TOTAL) return false;
   if (outcome === 'acknowledged' && entry.ackTimestamps.length >= HTTP_ETIQUETTE_MAX_ACKS) return false;
   return true;
+}
+
+export function pruneHttpEtiquetteLimiter(
+  limiter: Map<string, HttpEtiquetteWindow>,
+  currentNow: number,
+): void {
+  const cutoff = currentNow - HTTP_ETIQUETTE_WINDOW_MS;
+  for (const [key, entry] of limiter) {
+    entry.allTimestamps = entry.allTimestamps.filter((ts) => ts > cutoff);
+    entry.ackTimestamps = entry.ackTimestamps.filter((ts) => ts > cutoff);
+    if (entry.allTimestamps.length === 0) {
+      limiter.delete(key);
+    }
+  }
 }
 
 function recordHttpEtiquetteUsage(
@@ -585,7 +603,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     ws.on('error', () => ws.terminate());
   });
 
-  const sweepTimer = setInterval(() => lobby.sweep(), 60_000);
+  const sweepTimer = setInterval(() => {
+    lobby.sweep();
+    pruneHttpEtiquetteLimiter(httpEtiquetteLimiter, now());
+  }, 60_000);
   sweepTimer.unref();
   const etiquetteTickTimer = setInterval(() => lobby.tick(), 350);
   etiquetteTickTimer.unref();

@@ -108,6 +108,7 @@ export interface GameSession {
   triggerAiReaction?(calls: readonly Call[], shooterSeat: number): void;
   setSeatMaintenance?(seat: number, maintenance: CueMaintenanceState): void;
   syncSportsmanship?(sr: SportsmanshipState): void;
+  flushPendingFluke?(): void;
   onShotPlaybackDone?(): void;
   undo?(): boolean;
   rerack?(drill: PracticeDrill): void;
@@ -417,9 +418,14 @@ export class LocalSession implements GameSession {
     }
   }
 
-  concede(): void {
+  flushPendingFluke(): void {
     if (this.disposed) return;
     this.resolveLocalFluke('snubbed');
+  }
+
+  concede(): void {
+    if (this.disposed) return;
+    this.flushPendingFluke();
     this.clearAiTimers();
     this.humanPotRun = 0;
     const ruling = this.match.concede(this.seat);
@@ -430,7 +436,7 @@ export class LocalSession implements GameSession {
 
   next(): void {
     if (this.disposed) return;
-    this.resolveLocalFluke('snubbed');
+    this.flushPendingFluke();
     this.clearAiTimers();
     this.humanPotRun = 0;
     if (this.mode === 'practice') {

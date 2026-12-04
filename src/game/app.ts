@@ -412,6 +412,7 @@ export class SnookerApp {
   private pendingEtiquetteReply = false;
   private localMatchHadFlukeSnub = false;
   private pendingLocalMatchEvent: Extract<ProgressEvent, { kind: 'match' | 'tour_match' }> | null = null;
+  private lastLocalProgressPromise: Promise<void> = Promise.resolve();
   private lastAvatarShadowAt = 0;
   private lastAvatarShadowSalt = Number.NaN;
   private idleAimSeconds = 0;
@@ -1258,24 +1259,39 @@ export class SnookerApp {
         outcome: ev.kind,
         reason: ev.reason,
       });
-      this.flushPendingLocalMatchEvent();
-    } else if (this.mode === 'online' && isLocal && this.account.isLoggedIn()) {
-      void this.account.refreshProfile().then(() => this.syncHud());
+      void this.flushPendingLocalMatchEvent();
+    } else if (this.mode === 'online' && this.role === 'player' && this.account.isLoggedIn()) {
+      if (this.phase.kind === 'frameOver' && this.phase.matchWinner >= 0) {
+        void this.syncOnlineProfileAfterEvent(true, true);
+      } else if (isLocal) {
+        void this.account.refreshProfile().then(() => this.syncHud());
+      }
     }
     this.syncHud();
   }
 
-  private flushPendingLocalMatchEvent(): void {
+  private flushPendingLocalMatchEvent(): Promise<void> {
     const ev = this.pendingLocalMatchEvent;
-    if (!ev) return;
+    if (!ev) return Promise.resolve();
     this.pendingLocalMatchEvent = null;
-    void this.recordLocalEvent(
+    return this.recordLocalEvent(
       {
         ...ev,
         hadFlukeSnub: this.localMatchHadFlukeSnub,
       },
       true,
     );
+  }
+
+  private async flushPendingLocalProgress(): Promise<void> {
+    this.session?.flushPendingFluke?.();
+    if (this.pendingLocalMatchEvent) {
+      if (this.flukeApology.getPending()) {
+        this.localMatchHadFlukeSnub = true;
+      }
+      await this.flushPendingLocalMatchEvent();
+    }
+    await this.lastLocalProgressPromise;
   }
 
   private resetTransientState(): void {
@@ -1617,41 +1633,44 @@ export class SnookerApp {
 
   private async startTourEvent(eventId: TourEventId, setupMode: SetupMode): Promise<void> {
     if (this.tourBuyInPending) return;
-    const user = this.requireAuthenticatedUser();
-    if (!user) return;
-    const ev = getTourEvent(eventId);
-    if (user.economy.orderOfMerit < ev.minOrderOfMerit) {
-      this.hud.showToast(`需要 ${ev.minOrderOfMerit} 奖金积分方可报名「${ev.title}」`, 2800);
-      return;
-    }
-    if (ev.buyIn > 0 && user.economy.chips < ev.buyIn) {
-      this.hud.showToast(
-        `筹码不足（报名费 ${ev.buyIn} 筹码），可通过考级/幽灵赛/每日残局赚取或领取免费补贴`,
-        3200,
-      );
-      return;
-    }
-    if (ev.buyIn > 0) {
-      this.tourBuyInPending = true;
-      let buyInRes = null;
-      try {
-        buyInRes = await this.account.enterTourEvent(eventId);
-      } finally {
-        this.tourBuyInPending = false;
-      }
-      if (!buyInRes) {
-        const reason = this.account.getLastProgressError();
-        const msg =
-          reason === 'insufficient_chips'
-            ? `报名扣费失败：筹码不足（需 ${ev.buyIn} 筹码）`
-            : reason === 'insufficient_merit'
-              ? `报名失败：需要 ${ev.minOrderOfMerit} 奖金积分方可报名「${ev.title}」`
-              : `报名「${ev.title}」未通过服务端校验，请稍后重试`;
-        this.hud.showToast(msg, 3000);
-        this.syncHud();
+    this.tourBuyInPending = true;
+    let shouldLaunch = false;
+    try {
+      await this.flushPendingLocalProgress();
+      const user = this.requireAuthenticatedUser();
+      if (!user) return;
+      const ev = getTourEvent(eventId);
+      if (user.economy.orderOfMerit < ev.minOrderOfMerit) {
+        this.hud.showToast(`需要 ${ev.minOrderOfMerit} 奖金积分方可报名「${ev.title}」`, 2800);
         return;
       }
+      if (ev.buyIn > 0 && user.economy.chips < ev.buyIn) {
+        this.hud.showToast(
+          `筹码不足（报名费 ${ev.buyIn} 筹码），可通过考级/幽灵赛/每日残局赚取或领取免费补贴`,
+          3200,
+        );
+        return;
+      }
+      if (ev.buyIn > 0) {
+        const buyInRes = await this.account.enterTourEvent(eventId);
+        if (!buyInRes) {
+          const reason = this.account.getLastProgressError();
+          const msg =
+            reason === 'insufficient_chips'
+              ? `报名扣费失败：筹码不足（需 ${ev.buyIn} 筹码）`
+              : reason === 'insufficient_merit'
+                ? `报名失败：需要 ${ev.minOrderOfMerit} 奖金积分方可报名「${ev.title}」`
+                : `报名「${ev.title}」未通过服务端校验，请稍后重试`;
+          this.hud.showToast(msg, 3000);
+          this.syncHud();
+          return;
+        }
+      }
+      shouldLaunch = true;
+    } finally {
+      this.tourBuyInPending = false;
     }
+    if (!shouldLaunch) return;
 
     const run = createTourRun(eventId);
     this.activeTourSetupMode = setupMode;
@@ -1756,8 +1775,9 @@ export class SnookerApp {
 
     if (this.mode === 'tour' && this.activeTour) {
       if (this.phase.kind === 'frameOver' && this.phase.matchWinner >= 0) {
-        this.session?.next();
         if (!this.activeTour.run.completed) {
+          this.session?.flushPendingFluke?.();
+          void this.flushPendingLocalMatchEvent();
           this.advanceTourRound();
         } else {
           void this.startTourEvent(this.activeTour.run.eventId, this.activeTourSetupMode);
@@ -2705,7 +2725,16 @@ export class SnookerApp {
     }
   }
 
-  private async recordLocalEvent(event: ProgressEvent, captureMatchSummary = false): Promise<void> {
+  private recordLocalEvent(event: ProgressEvent, captureMatchSummary = false): Promise<void> {
+    const task = this.runRecordLocalEvent(event, captureMatchSummary);
+    this.lastLocalProgressPromise = this.lastLocalProgressPromise.then(
+      () => task,
+      () => task,
+    );
+    return task;
+  }
+
+  private async runRecordLocalEvent(event: ProgressEvent, captureMatchSummary = false): Promise<void> {
     const res = await this.account.recordLocalProgress(event);
     if (!res || res.duplicate) return;
     this.session?.syncSportsmanship?.(res.profile.sportsmanship);

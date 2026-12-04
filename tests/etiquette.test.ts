@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { FLUKE_PLAYBACK_BUFFER_MS } from '../server/flukeWindow.ts';
-import { createAppServer } from '../server/index.ts';
+import { createAppServer, pruneHttpEtiquetteLimiter } from '../server/index.ts';
 import { Lobby } from '../server/lobby.ts';
 import type { Conn, OnlineEtiquetteEvent, OnlineMatchEvent } from '../server/lobby.ts';
 import { ProfileStore } from '../server/store.ts';
@@ -42,6 +42,7 @@ import {
   parseProgressEvent,
   parseStoredProfile,
 } from '../shared/progression.ts';
+import { getTourEvent } from '../shared/modes.ts';
 import { PROTOCOL } from '../shared/protocol.ts';
 import type { ClientMsg, ServerMsg } from '../shared/protocol.ts';
 import { applyShot, newFrame } from '../shared/rules.ts';
@@ -1043,4 +1044,153 @@ test('HTTP progress endpoint blocks forged online/tour etiquette and rate-limits
     await app.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('LocalSession.flushPendingFluke avoids ghost onFrame and Tour final fluke flushes trophy before re-entry', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'snooker-tour-fluke-'));
+  let now = 100_000;
+  const app = createAppServer({ dataDir: dir, now: () => now });
+  await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = app.server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const loginRes = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'TourChamp' }),
+    });
+    assert.equal(loginRes.status, 200);
+
+    const postProgress = (event: Record<string, unknown>) =>
+      fetch(`${base}/api/users/TourChamp/progress`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(event),
+      });
+
+    const ev = getTourEvent('club_open');
+    const buyIn = await postProgress({
+      kind: 'economy_tx',
+      recordId: 'tour:buyin:1',
+      variant: ev.variant,
+      action: 'tour_buy_in',
+      eventId: ev.id,
+    });
+    assert.equal(buyIn.status, 200);
+
+    for (let round = 0; round < 2; round++) {
+      now += 2000;
+      const rRes = await postProgress({
+        kind: 'tour_match',
+        recordId: `tour:r${round}`,
+        variant: ev.variant,
+        eventId: ev.id,
+        round,
+        won: true,
+        wonTitle: false,
+        opponentRating: ev.opponents[round].rating,
+        aiDifficulty: ev.opponents[round].difficulty,
+        tableTier: ev.tableTier,
+        hadFlukeSnub: false,
+      });
+      assert.equal(rRes.status, 200);
+    }
+
+    const finalState = sparseSnooker([
+      [CUE, 0, HW - 0.16],
+      [BLACK, 0, HW - 0.05],
+    ]);
+    finalState.phase = 'respot';
+    finalState.nextColour = BLACK;
+    finalState.scores = [50, 50];
+    finalState.chalk = [0, 0];
+    finalState.turn = 0;
+
+    let frameEvents = 0;
+    const settledEvents: EtiquetteResolutionEvent[] = [];
+    const session = new LocalSession('ai', 'TourChamp', 1, 'club', 'lineup', {
+      onRoom: () => {},
+      onPlayers: () => {},
+      onFrame: () => {
+        frameEvents += 1;
+      },
+      onShot: () => {},
+      onUpdate: () => {},
+      onPose: () => {},
+      onEtiquette: (e) => settledEvents.push(e),
+      onReject: () => {},
+      onError: () => {},
+    }, { initialState: finalState });
+
+    try {
+      session.shoot(strokeFor(finalState, 0, 1, 2.0, 0, -0.45));
+      session.onShotPlaybackDone();
+      assert.equal(session.state?.phase, 'over');
+
+      session.flushPendingFluke();
+      assert.equal(frameEvents, 0, 'flushPendingFluke settles etiquette without advancing to a ghost frame');
+      assert.equal(settledEvents.length, 1);
+      assert.equal(settledEvents[0].kind, 'snubbed');
+
+      now += 2000;
+      const etiRes = await postProgress({
+        kind: 'etiquette',
+        recordId: 'tour:final:etiquette',
+        variant: ev.variant,
+        mode: 'tour',
+        outcome: settledEvents[0].kind,
+        reason: settledEvents[0].reason,
+      });
+      assert.equal(etiRes.status, 200);
+
+      const champRes = await postProgress({
+        kind: 'tour_match',
+        recordId: 'tour:r2:champ',
+        variant: ev.variant,
+        eventId: ev.id,
+        round: 2,
+        won: true,
+        wonTitle: true,
+        opponentRating: ev.opponents[2].rating,
+        aiDifficulty: ev.opponents[2].difficulty,
+        tableTier: ev.tableTier,
+        hadFlukeSnub: true,
+      });
+      assert.equal(champRes.status, 200);
+
+      const reenterRes = await postProgress({
+        kind: 'economy_tx',
+        recordId: 'tour:buyin:2',
+        variant: ev.variant,
+        action: 'tour_buy_in',
+        eventId: ev.id,
+      });
+      assert.equal(reenterRes.status, 200);
+      const afterView = (await reenterRes.json()) as {
+        profile: {
+          economy: { trophies: string[]; orderOfMerit: number; activeTour: { nextRound: number } | null };
+          sportsmanship: { recentSnubStreak: number };
+        };
+      };
+      assert.ok(afterView.profile.economy.trophies.includes(ev.trophyId));
+      assert.ok(afterView.profile.economy.orderOfMerit >= ev.roundMerit[2]);
+      assert.equal(afterView.profile.economy.activeTour?.nextRound, 0);
+      assert.equal(afterView.profile.sportsmanship.recentSnubStreak, 1);
+    } finally {
+      session.dispose();
+    }
+  } finally {
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('pruneHttpEtiquetteLimiter removes expired entries and keeps active ones', () => {
+  const limiter = new Map<string, { lastAt: number; allTimestamps: number[]; ackTimestamps: number[] }>();
+  limiter.set('stale', { lastAt: 1000, allTimestamps: [1000], ackTimestamps: [1000] });
+  limiter.set('fresh', { lastAt: 55_000, allTimestamps: [55_000], ackTimestamps: [] });
+  pruneHttpEtiquetteLimiter(limiter, 70_000);
+  assert.equal(limiter.has('stale'), false);
+  assert.equal(limiter.has('fresh'), true);
 });
