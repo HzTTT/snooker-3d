@@ -1,6 +1,6 @@
 import { BALL_COLOR, SPOTS } from './constants.ts';
 
-export const GAME_VARIANTS = ['snooker', 'chinese8', 'chase9', 'chase6', 'chase4'] as const;
+export const GAME_VARIANTS = ['snooker', 'chinese8', 'chase9', 'chase6', 'chase4', 'cards'] as const;
 export type GameVariant = (typeof GAME_VARIANTS)[number];
 
 export function isGameVariant(v: unknown): v is GameVariant {
@@ -258,6 +258,18 @@ export const VARIANTS: Record<GameVariant, VariantSpec> = {
     family: 'eightBall',
     nameZh: '中式八球',
     shortNameEn: 'CHINESE 8-BALL',
+    table: TABLE_SPECS.chinese8_9,
+    balls: CHINESE8_BALLS,
+    numBalls: 16,
+    supportedPlayers: [2],
+    defaultPlayers: 2,
+    carryScores: false,
+  },
+  cards: {
+    id: 'cards',
+    family: 'eightBall',
+    nameZh: '卡牌八球',
+    shortNameEn: 'Cards',
     table: TABLE_SPECS.chinese8_9,
     balls: CHINESE8_BALLS,
     numBalls: 16,

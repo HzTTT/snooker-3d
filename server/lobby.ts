@@ -180,6 +180,7 @@ export class Lobby {
         msg.t === 'decide' ||
         msg.t === 'concede' ||
         msg.t === 'chalk' ||
+        msg.t === 'play_card' ||
         msg.t === 'next'
       ) {
         conn.send({ t: 'reject', state: at.room.match?.state ?? null });
@@ -278,6 +279,20 @@ export class Lobby {
           return;
         }
         this.broadcast(room, { t: 'chalk', seat, chalk: next });
+        return;
+      }
+      case 'play_card': {
+        const cardId = msg.cardId;
+        if (typeof cardId !== 'string' || cardId.length === 0) {
+          this.fail(conn, 'bad');
+          return;
+        }
+        const played = this.now() >= room.busyUntil ? match.playCard(seat, cardId) : null;
+        if (!played) {
+          conn.send({ t: 'reject', state: match.state });
+          return;
+        }
+        this.broadcast(room, { t: 'card_played', seat, cardId: played.cardId, state: played.state });
         return;
       }
       case 'next': {

@@ -41,6 +41,7 @@ export type ClientMsg =
   | { t: 'next' }
   | { t: 'pose'; p: Pose }
   | { t: 'chalk'; amount: number }
+  | { t: 'play_card'; cardId: string }
   | { t: 'ping'; ts: number };
 
 export type RoomMsg = {
@@ -67,5 +68,6 @@ export type ServerMsg =
   | { t: 'reject'; state: GameState | null }
   | { t: 'pose'; seat: number; p: Pose }
   | { t: 'chalk'; seat: number; chalk: number }
+  | { t: 'card_played'; seat: number; cardId: string; state: GameState }
   | { t: 'error'; code: RoomError }
   | { t: 'pong'; ts: number };

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 
+import { getCardDef } from '../../shared/cards.ts';
 import { CHALK_INITIAL, applyChalk, chalkMiscueOffset, chalkWarnOffset } from '../../shared/chalk.ts';
 import { BLACK, CUE, PHYS, RED_FIRST, YELLOW, isColour } from '../../shared/constants.ts';
 import { MAX_ELEVATION, minElevation } from '../../shared/cue.ts';
@@ -388,6 +389,7 @@ export class SnookerApp {
         onToggleSightFocus: () => this.toggleSightFocus(),
         onToggleFineAim: () => this.toggleFineAim(),
         onFeather: () => this.triggerFeather(),
+        onPlayCard: (cardId) => this.session?.playCard?.(cardId),
         onTogglePause: () => {
           if (this.screen === 'table') {
             this.paused = !this.paused;
@@ -919,6 +921,18 @@ export class SnookerApp {
           }
         } else {
           this.stage.rivalCue.setChalkLevel(chalk);
+        }
+        this.syncHud();
+      },
+      onCardPlayed: (seat: number, cardId: string, state: GameState) => {
+        this.game = state;
+        if (this.phase.kind === 'stroke' && !this.phase.replay) {
+          this.phase.result.state.cardState = state.cardState;
+        }
+        const def = getCardDef(cardId);
+        const actor = this.players[seat]?.name || `玩家 ${seat + 1}`;
+        if (def) {
+          this.hud.showToast(`${actor} 打出「${def.nameZh}」· ${def.descZh}`, 2600);
         }
         this.syncHud();
       },
@@ -1545,7 +1559,10 @@ export class SnookerApp {
     if (this.phase.kind !== 'aim' || !this.game || !this.session) return;
     this.cancelChalk();
     const maxSpeed = this.currentSpec().table.maxCueSpeed;
-    const clampedSpeed = THREE.MathUtils.clamp(speed, MIN_CUE_SPEED + 0.04, maxSpeed);
+    const mods = this.game.cardState?.pendingModifiers;
+    const minAllowed = Math.max(MIN_CUE_SPEED + 0.04, mods?.minSpeed ?? 0);
+    const maxAllowed = Math.min(maxSpeed, mods?.maxSpeed ?? maxSpeed);
+    const clampedSpeed = THREE.MathUtils.clamp(speed, minAllowed, Math.max(minAllowed, maxAllowed));
     this.feather.stop();
     this.fineAim = false;
     this.strokeStartPull = this.phase.pull;
@@ -2955,6 +2972,16 @@ export class SnookerApp {
         }
       }
 
+      const isLocalTurn =
+        this.role === 'player' &&
+        (this.mode === 'practice' || (this.seat !== null && this.game.turn === this.seat));
+      if (this.game.variant === 'cards' && isLocalTurn) {
+        const sightScale = this.game.cardState?.pendingModifiers.aimSightScale ?? 1;
+        this.stage.effects.setAimGuide(true, cx, cz, dx, dz, 0.85 * sightScale);
+      } else {
+        this.stage.effects.setAimGuide(false);
+      }
+
       if (this.mode === 'online' && this.role === 'player' && this.session) {
         const [ex, ey, ez] = this.cameraRig.getEyePosition();
         this.session.sendPose({
@@ -2976,6 +3003,7 @@ export class SnookerApp {
     } else if (this.phase.kind !== 'stroke' && !chalkActive) {
       this.stage.cue.hide();
       this.stage.bridgeHand.hide();
+      this.stage.effects.setAimGuide(false);
     }
 
     const showRivalPose =

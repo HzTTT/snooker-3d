@@ -1,3 +1,5 @@
+import { canPlayCard, getCardDef } from '../../shared/cards.ts';
+import type { CardCategory, CardRarity, CardState } from '../../shared/cards.ts';
 import { BALL_COLOR, BALL_VALUE, BLACK, PHYS, YELLOW } from '../../shared/constants.ts';
 import {
   CUE_STYLES,
@@ -228,6 +230,9 @@ interface HudNodes {
   readonly btnNudgeRight: HTMLButtonElement;
   readonly btnEnterAim: HTMLButtonElement;
   readonly dockStatus: HTMLElement;
+  readonly cardHud: HTMLElement;
+  readonly cardStatus: HTMLElement;
+  readonly cardHand: HTMLElement;
 }
 
 function drillsForVariant(variant: GameVariant): readonly (readonly [PracticeDrill, string])[] {
@@ -238,7 +243,7 @@ function drillsForVariant(variant: GameVariant): readonly (readonly [PracticeDri
       ['colours', '六彩清台'],
     ];
   }
-  if (variant === 'chinese8') {
+  if (variant === 'chinese8' || variant === 'cards') {
     return [
       ['standard', '标准开局'],
       ['endgame', '残局清台'],
@@ -257,6 +262,9 @@ function brandMeta(variant: GameVariant, players: number): { eyebrow: string; ti
   if (variant === 'chinese8') {
     return { eyebrow: 'JOY GOLD LEG Q8 · 9FT', title: 'CHINESE 8-BALL · 中式八球' };
   }
+  if (variant === 'cards') {
+    return { eyebrow: 'JOY GOLD LEG Q8 · 9FT · CARDS', title: 'CARDS 8-BALL · 卡牌八球' };
+  }
   if (variant === 'chase9') {
     return {
       eyebrow: `JOY GOLD LEG Q8 · 9FT · ${players}P`,
@@ -267,6 +275,62 @@ function brandMeta(variant: GameVariant, players: number): { eyebrow: string; ti
     return { eyebrow: `JOY GOLD LEG Q8 · 9FT · ${players}P`, title: '6-BALL CHASE · 六球追分' };
   }
   return { eyebrow: `JOY GOLD LEG Q8 · 9FT · ${players}P`, title: '4-BALL CHASE · 四球追分' };
+}
+
+const CARD_CATEGORY_LABEL: Record<CardCategory, string> = {
+  interfere: '干扰',
+  assist: '解局',
+  field: '场地',
+  counter: '反制',
+};
+
+const CARD_RARITY_LABEL: Record<CardRarity, string> = {
+  common: '普通',
+  rare: '稀有',
+  epic: '史诗',
+};
+
+function describeActiveModifiers(cs: CardState): string[] {
+  const tags: string[] = [];
+  if (cs.activeField) {
+    const fDef = getCardDef(cs.activeField.cardId);
+    tags.push(`${fDef?.nameZh ?? '场地'} (剩余${cs.activeField.remainingShots}杆)`);
+  }
+  const m = cs.pendingModifiers;
+  if (m.pocketScale !== undefined && Math.abs(m.pocketScale - 1) > 0.01) {
+    const pct = Math.round(m.pocketScale * 100);
+    tags.push(m.pocketScale < 1 ? `袋口缩小 ${pct}%` : `袋口放大 ${pct}%`);
+  }
+  if (m.frictionScale !== undefined && Math.abs(m.frictionScale - 1) > 0.01) {
+    tags.push(m.frictionScale < 1 ? '台面顺滑' : '台面高阻');
+  }
+  if (m.restitutionScale !== undefined && Math.abs(m.restitutionScale - 1) > 0.01) {
+    tags.push(m.restitutionScale > 1 ? '库边高弹' : '库边吸能');
+  }
+  if ((m.windX !== undefined && m.windX !== 0) || (m.windZ !== undefined && m.windZ !== 0)) {
+    tags.push('侧风');
+  }
+  if (m.spinScale !== undefined && Math.abs(m.spinScale - 1) > 0.01) {
+    tags.push(m.spinScale < 1 ? '旋转受限' : '旋转增强');
+  }
+  if (m.forcedSpinX !== undefined && m.forcedSpinX !== 0) {
+    tags.push(m.forcedSpinX < 0 ? '强制左塞' : '强制右塞');
+  }
+  if (m.minSpeed !== undefined) {
+    tags.push(`最小力度 ${m.minSpeed.toFixed(1)}`);
+  }
+  if (m.maxSpeed !== undefined) {
+    tags.push(`限速 ${m.maxSpeed.toFixed(1)}`);
+  }
+  if (m.aimSightScale !== undefined && Math.abs(m.aimSightScale - 1) > 0.01) {
+    const pct = Math.round(m.aimSightScale * 100);
+    tags.push(m.aimSightScale < 1 ? `瞄准缩短 ${pct}%` : `瞄准延长 ${pct}%`);
+  }
+  if (m.foulShield) tags.push('摔袋护盾');
+  if (m.ghostFirstHit) tags.push('幽灵首触');
+  if (m.mustBankFirst) tags.push('强制翻库');
+  if (m.scoreDouble) tags.push('双倍得分');
+  return tags;
 }
 
 function hexCss(hex: number): string {
@@ -356,6 +420,7 @@ export interface HudActions {
   onToggleSightFocus(): void;
   onToggleFineAim(): void;
   onFeather(): void;
+  onPlayCard(cardId: string): void;
   onTogglePause(): void;
 }
 
@@ -435,6 +500,7 @@ export class Hud {
   private lastHubBodyKey = '';
   private helpOpen = false;
   private lastHelpKey = '';
+  private lastCardHudKey = '';
   private leaderboardScope: LeaderboardScope = 'all';
   private leaderboardData: LeaderboardResponse | null = null;
   private leaderboardLoading = false;
@@ -613,6 +679,10 @@ export class Hud {
           <div class="nom-bar interactive hidden" data-role="nombar">
             <span class="nom-label" data-role="nom-label">指定彩球</span>
             ${nomBtnsHtml}
+          </div>
+          <div class="card-hud interactive hidden" data-role="card-hud">
+            <div class="card-status-row" data-role="card-status"></div>
+            <div class="card-hand-row" data-role="card-hand"></div>
           </div>
           <div class="action-dock interactive hidden" data-role="action-dock">
             <button class="ui-btn ui-btn--primary ui-btn--sm hidden" data-act="confirm-place">${ICONS.check}<span>确认摆球</span></button>
@@ -796,6 +866,9 @@ export class Hud {
       btnNudgeRight: this.qb('[data-role="action-dock"] button[data-act="nudge-right"]'),
       btnEnterAim: this.qb('[data-role="action-dock"] button[data-role="enter-aim"]'),
       dockStatus: this.q('[data-role="dock-status"]'),
+      cardHud: this.q('[data-role="card-hud"]'),
+      cardStatus: this.q('[data-role="card-status"]'),
+      cardHand: this.q('[data-role="card-hand"]'),
     };
 
     this.bindSpinPad();
@@ -1217,6 +1290,7 @@ export class Hud {
         <div class="ui-seg-group menu-family-group">
           <button class="ui-seg ${this.selectedVariant === 'snooker' ? 'is-active' : ''}" data-preset="snooker">斯诺克</button>
           <button class="ui-seg ${this.selectedVariant === 'chinese8' ? 'is-active' : ''}" data-preset="chinese8">中式八球</button>
+          <button class="ui-seg ${this.selectedVariant === 'cards' ? 'is-active' : ''}" data-preset="cards">卡牌八球</button>
           <button class="ui-seg ${isChase ? 'is-active' : ''}" data-family="chase">追分</button>
         </div>
         <div class="chase-subrow ${isChase ? '' : 'hidden'}" data-role="chase-options">
@@ -1619,6 +1693,83 @@ export class Hud {
 
     const dockVisible = isPlace || isAim || statusText.length > 0;
     n.actionDock.classList.toggle('hidden', !dockVisible);
+
+    this.renderCardHud(st);
+  }
+
+  private renderCardHud(st: HudState): void {
+    const g = st.game;
+    const n = this.nodes;
+    if (!g || g.variant !== 'cards' || !g.cardState) {
+      n.cardHud.classList.add('hidden');
+      this.lastCardHudKey = '';
+      return;
+    }
+    n.cardHud.classList.remove('hidden');
+
+    const cs = g.cardState;
+    const localSeat = st.mode === 'practice' ? g.turn : (st.seat ?? 0);
+    const key = [
+      g.turn,
+      g.phase,
+      st.phase.kind,
+      st.mode,
+      st.role,
+      localSeat,
+      JSON.stringify(cs.hands),
+      JSON.stringify(cs.playedThisShot),
+      JSON.stringify(cs.activeField),
+      JSON.stringify(cs.pendingModifiers),
+    ].join('|');
+    if (key === this.lastCardHudKey) return;
+    this.lastCardHudKey = key;
+
+    const modTags = describeActiveModifiers(cs);
+    const modsHtml = modTags.length > 0
+      ? modTags.map((t) => `<span class="card-mod-pill">${escapeHtml(t)}</span>`).join('')
+      : '<span class="card-mod-pill is-idle">无生效效果</span>';
+
+    const oppSeat = cs.hands.length > 1 ? (localSeat + 1) % cs.hands.length : -1;
+    let oppHtml = '';
+    if (oppSeat >= 0) {
+      const oppHand = cs.hands[oppSeat] ?? [];
+      if (st.mode === 'practice') {
+        const oppNames = oppHand.map((id) => escapeHtml(getCardDef(id)?.nameZh ?? id)).join(' / ');
+        oppHtml = `<span class="card-opp-badge">对手手牌 ${oppHand.length}${oppNames ? ` (${oppNames})` : ''}</span>`;
+      } else {
+        oppHtml = `<span class="card-opp-badge">对手手牌 ${oppHand.length}</span>`;
+      }
+    }
+    n.cardStatus.innerHTML = `${modsHtml}${oppHtml}`;
+
+    if (st.role === 'spectator') {
+      n.cardHand.innerHTML = '<span class="card-spectate-note">观战视角 · 卡牌八球对局中</span>';
+      return;
+    }
+
+    const hand = cs.hands[localSeat] ?? [];
+    if (hand.length === 0) {
+      n.cardHand.innerHTML = '<span class="card-spectate-note">当前无手牌</span>';
+      return;
+    }
+
+    n.cardHand.innerHTML = hand
+      .map((cardId) => {
+        const def = getCardDef(cardId);
+        if (!def) return '';
+        const playable = g.phase !== 'over' && st.phase.kind !== 'stroke' && canPlayCard(cs, localSeat, g.turn, cardId);
+        return `
+          <button class="card-item card-cat--${def.category} card-rar--${def.rarity}" data-play-card="${escapeAttr(cardId)}" ${playable ? '' : 'disabled'}>
+            <div class="card-item-head">
+              <span class="card-cat">${CARD_CATEGORY_LABEL[def.category]}</span>
+              <span class="card-rar">${CARD_RARITY_LABEL[def.rarity]}</span>
+            </div>
+            <div class="card-item-name">${escapeHtml(def.nameZh)}</div>
+            <div class="card-item-desc">${escapeHtml(def.descZh)}</div>
+          </button>
+        `;
+      })
+      .join('');
   }
 
   private renderHelpPopover(st: HudState): void {
@@ -2738,6 +2889,7 @@ export class Hud {
         if (
           preset === 'snooker' ||
           preset === 'chinese8' ||
+          preset === 'cards' ||
           preset === 'chase9' ||
           preset === 'chase6' ||
           preset === 'chase4'
@@ -2828,6 +2980,10 @@ export class Hud {
       }
       if (btn.dataset.nom) {
         this.actions.onNominate(Number(btn.dataset.nom));
+        return;
+      }
+      if (btn.dataset.playCard) {
+        this.actions.onPlayCard(btn.dataset.playCard);
         return;
       }
       if (btn.dataset.decide) {

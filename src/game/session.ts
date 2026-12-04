@@ -1,3 +1,4 @@
+import { canPlayCard } from '../../shared/cards.ts';
 import { CHALK_AI_THRESHOLD, CHALK_INITIAL } from '../../shared/chalk.ts';
 import { Match } from '../../shared/match.ts';
 import type { ShotCmd, ShotResult } from '../../shared/match.ts';
@@ -30,6 +31,7 @@ export interface SessionCallbacks {
   onUpdate(state: GameState, calls: Call[]): void;
   onPose(pose: Pose, seat?: number): void;
   onChalk?(seat: number, chalk: number): void;
+  onCardPlayed?(seat: number, cardId: string, state: GameState): void;
   onReject(state: GameState | null): void;
   onError(code: RoomError | 'disconnected'): void;
   onConnection?(status: 'connected' | 'connecting' | 'offline', rttMs: number): void;
@@ -50,6 +52,7 @@ export interface GameSession {
   concede(): void;
   next(): void;
   chalk(amount: number): void;
+  playCard?(cardId: string): void;
   sendPose(pose: Pose): void;
   onShotPlaybackDone?(): void;
   undo?(): boolean;
@@ -76,6 +79,20 @@ function cloneState(s: GameState): GameState {
     snapshot: s.snapshot
       ? { ...s.snapshot, xz: s.snapshot.xz.slice(), on: s.snapshot.on.slice(), chalk: s.snapshot.chalk.slice() }
       : null,
+    cardState: s.cardState
+      ? {
+          ...s.cardState,
+          deck: s.cardState.deck.slice(),
+          discard: s.cardState.discard.slice(),
+          hands: s.cardState.hands.map((h) => h.slice()),
+          playedThisShot: s.cardState.playedThisShot.map((p) => ({
+            ...p,
+            ...(p.overrideModifiers ? { overrideModifiers: { ...p.overrideModifiers } } : {}),
+          })),
+          activeField: s.cardState.activeField ? { ...s.cardState.activeField } : null,
+          pendingModifiers: { ...s.cardState.pendingModifiers },
+        }
+      : undefined,
   };
 }
 
@@ -243,6 +260,18 @@ export class LocalSession implements GameSession {
     this.cb.onChalk?.(this.seat, next);
   }
 
+  playCard(cardId: string): void {
+    if (this.disposed) return;
+    const seat = this.mode === 'practice' ? this.match.state.turn : this.seat;
+    const res = this.match.playCard(seat, cardId);
+    if (!res) {
+      this.cb.onReject(cloneState(this.match.state));
+      return;
+    }
+    this.state = cloneState(res.state);
+    this.cb.onCardPlayed?.(seat, cardId, this.state);
+  }
+
   sendPose(_pose: Pose): void {
     return;
   }
@@ -317,6 +346,19 @@ export class LocalSession implements GameSession {
         if (next !== null) {
           this.state = cloneState(this.match.state);
           this.cb.onChalk?.(activeSeat, next);
+        }
+      }
+
+      if (this.match.state.variant === 'cards' && this.match.state.cardState) {
+        const cs = this.match.state.cardState;
+        const hand = cs.hands[activeSeat] ?? [];
+        const playable = hand.find((id) => canPlayCard(cs, activeSeat, this.match.state.turn, id));
+        if (playable) {
+          const played = this.match.playCard(activeSeat, playable);
+          if (played) {
+            this.state = cloneState(played.state);
+            this.cb.onCardPlayed?.(activeSeat, playable, this.state);
+          }
         }
       }
 
@@ -463,6 +505,11 @@ export class OnlineSession implements GameSession {
   chalk(amount: number): void {
     if (this.role !== 'player') return;
     this.send({ t: 'chalk', amount });
+  }
+
+  playCard(cardId: string): void {
+    if (this.role !== 'player') return;
+    this.send({ t: 'play_card', cardId });
   }
 
   sendPose(pose: Pose): void {
@@ -634,6 +681,10 @@ export class OnlineSession implements GameSession {
           this.state = { ...this.state, chalk };
           this.cb.onChalk?.(msg.seat, msg.chalk);
         }
+        return;
+      case 'card_played':
+        this.state = msg.state;
+        this.cb.onCardPlayed?.(msg.seat, msg.cardId, msg.state);
         return;
       case 'error':
         if (msg.code === 'noRoom') {

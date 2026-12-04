@@ -1,3 +1,4 @@
+import { canPlayCard, playCard as applyPlayCard } from './cards.ts';
 import { CHALK_INITIAL, applyChalk, chalkToMuTip, chalkWearForShot } from './chalk.ts';
 import { CUE, NUM_BALLS, PHYS, TOUCH_EPS, isColour } from './constants.ts';
 import { MAX_ELEVATION, cueClear } from './cue.ts';
@@ -75,9 +76,38 @@ export function startShot(world: World, s: GameState, cmd: ShotCmd): GameState |
     if (elev < MAX_ELEVATION - 2 * ELEVATION_SLACK) return null;
   }
   world.setLayout(pre.xz, pre.on);
+  const mods = s.cardState?.pendingModifiers;
+  if (mods) world.setModifiers(mods);
   world.events.length = 0;
   const muTip = chalkToMuTip(s.chalk[s.turn] ?? CHALK_INITIAL);
-  return world.strike(shot, muTip) ? pre : null;
+  let effectiveShot = shot;
+  if (
+    mods &&
+    (mods.minSpeed !== undefined ||
+      mods.maxSpeed !== undefined ||
+      mods.spinScale !== undefined ||
+      mods.forcedSpinX !== undefined)
+  ) {
+    let speed = shot.speed;
+    if (mods.minSpeed !== undefined) speed = Math.max(speed, mods.minSpeed);
+    if (mods.maxSpeed !== undefined) speed = Math.min(speed, mods.maxSpeed);
+    let oa = shot.oa;
+    let ob = shot.ob;
+    if (mods.spinScale !== undefined) {
+      oa *= mods.spinScale;
+      ob *= mods.spinScale;
+    }
+    if (mods.forcedSpinX !== undefined) {
+      oa += mods.forcedSpinX * 0.004;
+    }
+    const om = Math.hypot(oa, ob);
+    if (om > PHYS.maxOffset) {
+      oa *= PHYS.maxOffset / om;
+      ob *= PHYS.maxOffset / om;
+    }
+    effectiveShot = { ...shot, speed, oa, ob };
+  }
+  return world.strike(effectiveShot, muTip) ? pre : null;
 }
 
 function observe(world: World, pre: GameState, nominated: number, cmd: ShotCmd): { outcome: ShotOutcome; nominated: number } {
@@ -101,6 +131,7 @@ function observe(world: World, pre: GameState, nominated: number, cmd: ShotCmd):
   let cuePotted = false;
   let cushionAny = false;
   let cushionAfterHit = false;
+  let cushionBeforeFirstHit = false;
   const breakRailBalls = new Set<number>();
 
   for (const e of events) {
@@ -115,6 +146,7 @@ function observe(world: World, pre: GameState, nominated: number, cmd: ShotCmd):
     } else if (e.kind === EV_CUSHION || e.kind === EV_POCKET) {
       cushionAny = true;
       if (firstHit >= 0) cushionAfterHit = true;
+      else if (e.a === CUE) cushionBeforeFirstHit = true;
       if (e.a > CUE) breakRailBalls.add(e.a);
     }
   }
@@ -164,6 +196,7 @@ function observe(world: World, pre: GameState, nominated: number, cmd: ShotCmd):
     xz,
     on,
     cushionAfterFirstHit: touchingOn >= 0 ? cushionAny : cushionAfterHit,
+    cushionBeforeFirstHit,
     breakRailCount: breakRailBalls.size,
     chalkWear,
   };
@@ -297,6 +330,14 @@ export class Match {
     nextChalk[seat] = applyChalk(nextChalk[seat] ?? CHALK_INITIAL, amount);
     this.state = { ...this.state, chalk: nextChalk };
     return nextChalk[seat];
+  }
+
+  playCard(seat: number, cardId: string): { state: GameState; cardId: string } | null {
+    if (this.state.phase === 'over' || !this.state.cardState) return null;
+    if (!canPlayCard(this.state.cardState, seat, this.state.turn, cardId)) return null;
+    const cardState = applyPlayCard(this.state.cardState, seat, this.state.turn, cardId);
+    this.state = { ...this.state, cardState };
+    return { state: this.state, cardId };
   }
 
   next(): GameState | null {

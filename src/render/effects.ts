@@ -106,6 +106,9 @@ export class TableEffects {
   private readonly chalkMat: THREE.PointsMaterial;
   private readonly chalkPool: ChalkParticle[] = [];
   private readonly tmpChalkColor = new THREE.Color();
+  private readonly aimGuidePos = new Float32Array(6);
+  private readonly aimGuideAttr: THREE.BufferAttribute;
+  private readonly aimGuideLine: THREE.Line;
   private chalkCursor = 0;
   private clock = 0;
 
@@ -178,6 +181,19 @@ export class TableEffects {
 
     this.targetRingGeo = new THREE.RingGeometry(table.ballR * 1.16, table.ballR * 1.42, 40).rotateX(-Math.PI / 2);
     this.buildTargetRings(spec.numBalls);
+
+    const aimGeo = new THREE.BufferGeometry();
+    this.aimGuideAttr = new THREE.BufferAttribute(this.aimGuidePos, 3);
+    this.aimGuideAttr.setUsage(THREE.DynamicDrawUsage);
+    aimGeo.setAttribute('position', this.aimGuideAttr);
+    this.aimGuideLine = new THREE.Line(
+      aimGeo,
+      new THREE.LineBasicMaterial({ color: 0xe8c97a, transparent: true, opacity: 0.55, depthWrite: false }),
+    );
+    this.aimGuideLine.visible = false;
+    this.aimGuideLine.renderOrder = 4;
+    this.aimGuideLine.frustumCulled = false;
+    this.group.add(this.aimGuideLine);
 
     const pocketGeo = new THREE.RingGeometry(0.032, 0.056, 32).rotateX(-Math.PI / 2);
     this.pocketTimers = new Float32Array(geo.pockets.length);
@@ -274,6 +290,7 @@ export class TableEffects {
     this.targetRingGeo.dispose();
     this.targetRingGeo = new THREE.RingGeometry(table.ballR * 1.16, table.ballR * 1.42, 40).rotateX(-Math.PI / 2);
     this.buildTargetRings(spec.numBalls);
+    this.aimGuideLine.visible = false;
 
     this.pocketTimers.fill(0);
     for (let i = 0; i < this.pocketRings.length && i < geo.pockets.length; i++) {
@@ -327,8 +344,23 @@ export class TableEffects {
     }
   }
 
+  setAimGuide(active: boolean, cx = 0, cz = 0, dx = 1, dz = 0, length = 0): void {
+    const show = active && length > 0.01;
+    this.aimGuideLine.visible = show;
+    if (!show) return;
+    const y = LIFT * 1.5;
+    this.aimGuidePos[0] = cx;
+    this.aimGuidePos[1] = y;
+    this.aimGuidePos[2] = cz;
+    this.aimGuidePos[3] = cx + dx * length;
+    this.aimGuidePos[4] = y;
+    this.aimGuidePos[5] = cz + dz * length;
+    this.aimGuideAttr.needsUpdate = true;
+  }
+
   clearHighlights(): void {
     for (const r of this.targetRings) r.visible = false;
+    this.aimGuideLine.visible = false;
   }
 
   private setPowderTint(colorHex: number): void {

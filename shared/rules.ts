@@ -1,3 +1,5 @@
+import { createInitialCardState, onShotResolved } from './cards.ts';
+import type { CardState } from './cards.ts';
 import { CHALK_INITIAL, consumeChalk } from './chalk.ts';
 import {
   BALL_R, BALL_VALUE, BAULK_X, BLACK, CUE, D_RADIUS, HL, NUM_BALLS, PINK, RED_FIRST, RED_LAST, SPOTS, YELLOW,
@@ -70,6 +72,7 @@ export interface GameState {
   lastDeltas: number[];
   lastChaseKind: ChaseOutcomeKind | null;
   chalk: number[];
+  cardState?: CardState;
 }
 
 export interface ShotOutcome {
@@ -84,6 +87,7 @@ export interface ShotOutcome {
   xz: number[];
   on: boolean[];
   cushionAfterFirstHit?: boolean;
+  cushionBeforeFirstHit?: boolean;
   breakRailCount?: number;
   chalkWear?: number;
 }
@@ -187,7 +191,7 @@ export function newFrame(
   const footX = spec.table.hl / 2;
   const ballR = spec.table.ballR;
 
-  if (variant === 'chinese8') {
+  if (variant === 'chinese8' || variant === 'cards') {
     const solids = shuffle([1, 2, 3, 4, 5, 6, 7], rand);
     const stripes = shuffle([9, 10, 11, 12, 13, 14, 15], rand);
     const bottomLeft = solids.pop()!;
@@ -221,6 +225,7 @@ export function newFrame(
     nextColour: 0, breakPts: 0, inHand: true, inHandZone: 'kitchen', freeBall: false, canPutBack: false,
     missed: false, missCount: 0, winner: -1, shotNo: 0, frameNo, seed, snapshot: null, suits, breaker,
     turnChanges: 0, consecFouls, lastDeltas, lastChaseKind: null, chalk,
+    ...(variant === 'cards' ? { cardState: createInitialCardState(seed, playerCount) } : {}),
   };
 }
 
@@ -590,12 +595,27 @@ function updateEightBallScores(s: GameState, wonBy8Seat = -1): void {
 }
 
 function applyEightBallShot(prev: GameState, o: ShotOutcome): { state: GameState; calls: Call[] } {
+  const res = applyEightBallShotCore(prev, o);
+  if (res.state.cardState) {
+    res.state.cardState = onShotResolved(res.state.cardState, prev.turn, o.potted.length);
+  }
+  return res;
+}
+
+function applyEightBallShotCore(prev: GameState, o: ShotOutcome): { state: GameState; calls: Call[] } {
   const calls: Call[] = [];
   const s = cloneForShot(prev, o);
   const striker = prev.turn;
   const other = 1 - striker;
   const first = o.touchingOn >= 0 ? o.touchingOn : o.firstHit;
   const eightDown = o.potted.includes(EIGHT) || o.off.includes(EIGHT);
+  const mods = prev.cardState?.pendingModifiers;
+  const shieldedCuePot = Boolean(mods?.foulShield && o.cuePotted);
+  if (shieldedCuePot) {
+    s.on[CUE] = false;
+    s.inHand = true;
+    s.inHandZone = prev.shotNo === 0 ? 'kitchen' : 'anywhere';
+  }
 
   const failToInHand = (reason: FoulReason, zone: InHandZone = 'anywhere'): { state: GameState; calls: Call[] } => {
     s.on[CUE] = false;
@@ -612,7 +632,7 @@ function applyEightBallShot(prev: GameState, o: ShotOutcome): { state: GameState
   if (prev.shotNo === 0) {
     const breakRails = o.breakRailCount ?? 0;
     const reasons: FoulReason[] = [];
-    if (o.cuePotted) reasons.push('inOff');
+    if (o.cuePotted && !mods?.foulShield) reasons.push('inOff');
     if (o.cueOff) reasons.push('cueOff');
     if (o.push) reasons.push('push');
     if (o.off.length > 0) reasons.push('offTable');
@@ -648,10 +668,11 @@ function applyEightBallShot(prev: GameState, o: ShotOutcome): { state: GameState
   const cushion = o.cushionAfterFirstHit ?? false;
   const mySuit = prev.suits[striker];
   const reasons: FoulReason[] = [];
-  if (o.cuePotted) reasons.push('inOff');
+  if (o.cuePotted && !mods?.foulShield) reasons.push('inOff');
   if (o.cueOff) reasons.push('cueOff');
   if (o.push) reasons.push('push');
   if (o.off.length > 0) reasons.push('offTable');
+  if (mods?.mustBankFirst && first > CUE && !o.cushionBeforeFirstHit) reasons.push('noRail');
 
   if (mySuit === 'open') {
     if (first <= CUE) reasons.push('noHit');

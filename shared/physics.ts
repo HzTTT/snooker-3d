@@ -37,6 +37,14 @@ export interface Shot {
   speed: number;
 }
 
+export interface PhysicsModifiers {
+  pocketScale?: number;
+  frictionScale?: number;
+  restitutionScale?: number;
+  windX?: number;
+  windZ?: number;
+}
+
 export interface WorldSnapshot {
   pos: Float64Array; vel: Float64Array; ang: Float64Array; quat: Float64Array; state: Uint8Array;
   offTable: Uint8Array; steps: number;
@@ -80,6 +88,11 @@ export class World {
   private pendNz = 0;
   private pendPen = 0;
   private pendJaw = false;
+  private modPocket = 1;
+  private modFriction = 1;
+  private modRestitution = 1;
+  private modWindX = 0;
+  private modWindZ = 0;
 
   constructor(spec: TableSpec = TABLE_SPECS.snooker12, numBalls = NUM_BALLS) {
     this.spec = spec;
@@ -126,7 +139,24 @@ export class World {
     return false;
   }
 
+  setModifiers(mods?: PhysicsModifiers): void {
+    this.modPocket = mods?.pocketScale !== undefined && Number.isFinite(mods.pocketScale) && mods.pocketScale > 0 ? mods.pocketScale : 1;
+    this.modFriction = mods?.frictionScale !== undefined && Number.isFinite(mods.frictionScale) && mods.frictionScale > 0 ? mods.frictionScale : 1;
+    this.modRestitution = mods?.restitutionScale !== undefined && Number.isFinite(mods.restitutionScale) && mods.restitutionScale > 0 ? mods.restitutionScale : 1;
+    this.modWindX = mods?.windX !== undefined && Number.isFinite(mods.windX) ? mods.windX : 0;
+    this.modWindZ = mods?.windZ !== undefined && Number.isFinite(mods.windZ) ? mods.windZ : 0;
+  }
+
+  resetModifiers(): void {
+    this.modPocket = 1;
+    this.modFriction = 1;
+    this.modRestitution = 1;
+    this.modWindX = 0;
+    this.modWindZ = 0;
+  }
+
   setLayout(xz: ArrayLike<number>, on: ArrayLike<boolean | number>): void {
+    this.resetModifiers();
     const r = this.ballR;
     for (let i = 0; i < this.numBalls; i++) {
       const k = i * 3;
@@ -299,7 +329,7 @@ export class World {
       else if (this.state[i] === ST_AIR) {
         const x = this.pos[k], z = this.pos[k + 2];
         if (this.offTable[i]) this.state[i] = ST_OFF;
-        else if (geo.holeAt(x, z) >= 0) this.state[i] = ST_POTTED;
+        else if (this.holeAt(x, z) >= 0) this.state[i] = ST_POTTED;
         else if (geo.surfaceAt(x, z) === SURF_BED) {
           this.pos[k + 1] = ballR;
           this.state[i] = ST_REST;
@@ -330,7 +360,7 @@ export class World {
     const uz = vz - r * wx;
     const us = Math.sqrt(ux * ux + uz * uz);
     if (us > 1e-9) {
-      const mg = PHYS.muSlide * GRAVITY;
+      const mg = this.modFriction === 1 ? PHYS.muSlide * GRAVITY : PHYS.muSlide * GRAVITY * this.modFriction;
       const tSlide = us / (3.5 * mg);
       const t = tSlide < rem ? tSlide : rem;
       const ex = ux / us, ez = uz / us;
@@ -351,7 +381,7 @@ export class World {
     if (rem > 0) {
       const sp = Math.sqrt(vx * vx + vz * vz);
       if (sp > 0) {
-        const dec = PHYS.muRoll * GRAVITY;
+        const dec = this.modFriction === 1 ? PHYS.muRoll * GRAVITY : PHYS.muRoll * GRAVITY * this.modFriction;
         const tStop = sp / dec;
         if (tStop <= rem) {
           px += 0.5 * vx * tStop;
@@ -374,6 +404,10 @@ export class World {
     if (wy !== 0) {
       const d = PHYS.spinDecel * dt;
       wy = wy > d ? wy - d : wy < -d ? wy + d : 0;
+    }
+    if ((this.modWindX !== 0 || this.modWindZ !== 0) && (vx !== 0 || vz !== 0)) {
+      vx += this.modWindX * 0.2 * dt;
+      vz += this.modWindZ * 0.2 * dt;
     }
     vel[k] = vx;
     vel[k + 2] = vz;
@@ -534,7 +568,8 @@ export class World {
     const uy = rvy + r * (sz * nx - sx * nz) - vn * ny;
     const uz = rvz + r * (sx * ny - sy * nx) - vn * nz;
     const ut = Math.sqrt(ux * ux + uy * uy + uz * uz);
-    const jn = 0.5 * (1 + PHYS.eBall) * m * vn;
+    const eBall = this.modRestitution === 1 ? PHYS.eBall : Math.min(0.99, Math.max(0.1, PHYS.eBall * this.modRestitution));
+    const jn = 0.5 * (1 + eBall) * m * vn;
     let jx = -jn * nx, jy = -jn * ny, jz = -jn * nz;
     if (ut > 1e-12) {
       const x = PHYS.muBallC * ut;
@@ -617,7 +652,8 @@ export class World {
     const vIn = -vn;
     const dP = (m * vIn) / (c * CUSHION_STEPS);
     const stick = (2 * m) / 7;
-    const eRest = jaw ? PHYS.eJaw : PHYS.eCushion;
+    const baseE = jaw ? PHYS.eJaw : PHYS.eCushion;
+    const eRest = this.modRestitution === 1 ? baseE : Math.min(0.99, Math.max(0.1, baseE * this.modRestitution));
     const muWall = jaw ? PHYS.muJaw : PHYS.muCushion;
     const target = eRest * eRest;
     let wc = 0, wr = 0;
@@ -705,7 +741,7 @@ export class World {
       const k = i * 3;
       if (s === ST_MOVE) {
         const x = pos[k], z = pos[k + 2];
-        if ((x > hl || x < -hl || z > hw || z < -hw) && geo.holeAt(x, z) >= 0) {
+        if ((x > hl || x < -hl || z > hw || z < -hw) && this.holeAt(x, z) >= 0) {
           state[i] = ST_AIR;
         } else if (
           vel[k] === 0 && vel[k + 2] === 0 && ang[k] === 0 && ang[k + 1] === 0 && ang[k + 2] === 0
@@ -828,7 +864,7 @@ export class World {
     }
 
     const x = pos[k], z = pos[k + 2];
-    const h = geo.holeAt(x, z);
+    const h = this.holeAt(x, z);
     if (h >= 0) {
       this.pocketContacts(i, h);
       return;
@@ -900,16 +936,30 @@ export class World {
     if (sp > 0.1) this.emit(EV_CUSHION, i, -1, sp);
   }
 
+  private holeAt(x: number, z: number): number {
+    if (this.modPocket === 1) return this.geo.holeAt(x, z);
+    const pockets = this.geo.pockets;
+    for (let i = 0; i < pockets.length; i++) {
+      const p = pockets[i];
+      const dx = x - p.cx, dz = z - p.cz;
+      const rHole = p.rHole * this.modPocket;
+      if (dx * dx + dz * dz < rHole * rHole && this.geo.pocketOpen(p, x, z)) return i;
+    }
+    return -1;
+  }
+
   private pocketContacts(i: number, h: number): void {
     const { pos, vel, ang, state, ballR: r } = this;
     const { leatherH, leatherLip, potDepth } = this.spec;
     const k = i * 3;
     const p = this.geo.pockets[h];
+    const rWall = this.modPocket === 1 ? p.rWall : p.rWall * this.modPocket;
+    const rHole = this.modPocket === 1 ? p.rHole : p.rHole * this.modPocket;
     let dx = pos[k] - p.cx, dz = pos[k + 2] - p.cz;
     let d = Math.sqrt(dx * dx + dz * dz);
 
     if (d > 1e-9 && dx * p.ux + dz * p.uz > 0) {
-      const g = p.rWall - d;
+      const g = rWall - d;
       const dy = pos[k + 1] - leatherH;
       const d2 = g * g + dy * dy;
       if (d2 < r * r && d2 > 1e-18) {
@@ -926,7 +976,7 @@ export class World {
         dz = pos[k + 2] - p.cz;
         d = Math.sqrt(dx * dx + dz * dz);
       }
-      const lim = p.rWall + leatherLip - r;
+      const lim = rWall + leatherLip - r;
       if (d > lim && pos[k + 1] < leatherH) {
         const nx = -dx / d, nz = -dz / d;
         const sp = this.contact(i, nx, 0, nz, PHYS.eLeather, PHYS.muLeather);
@@ -941,7 +991,7 @@ export class World {
 
     const y = pos[k + 1];
     if (d > 1e-9) {
-      const gap = p.rHole - d;
+      const gap = rHole - d;
       if (y >= 0) {
         const d2 = gap * gap + y * y;
         if (d2 < r * r && d2 > 1e-18) {
