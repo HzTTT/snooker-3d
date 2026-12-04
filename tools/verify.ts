@@ -7,6 +7,7 @@ import type { Page } from 'puppeteer-core';
 const BASE_URL = process.env.VERIFY_URL ?? 'http://127.0.0.1:8787';
 const OUT_DIR = process.env.OUT_DIR ?? '/tmp/snooker-verify';
 const CHROME = process.env.CHROME_PATH ?? '/usr/bin/google-chrome';
+const VERIFY_ONLY = process.env.VERIFY_ONLY ?? '';
 
 interface Diag {
   frames: number;
@@ -17,7 +18,10 @@ interface Diag {
   inHandZone?: string | null;
   suits?: string[] | null;
   roomCode: string;
-  seat: number;
+  role?: string;
+  seat: number | null;
+  spectatorCount?: number;
+  cameraMode?: string;
   phase: string;
   scores: number[] | null;
   framesWon?: number[] | null;
@@ -132,7 +136,8 @@ async function run(): Promise<void> {
 
   const errors: string[] = [];
   try {
-    const p1 = await openClient(browser, `${BASE_URL}/?q=high`, errors);
+    const p1 = await openClient(browser, `${BASE_URL}/?q=${VERIFY_ONLY === 'spectator' ? 'low' : 'high'}`, errors);
+    if (VERIFY_ONLY !== 'spectator') {
     const dMenu = await getDiag(p1);
     assert.equal(dMenu.screen, 'menu', 'boots into menu screen');
     assert.equal(dMenu.variant, 'snooker', 'default variant is snooker');
@@ -501,6 +506,151 @@ async function run(): Promise<void> {
     console.log('9. 3-player online sync verified:', JSON.stringify({ roomCode: roomCode3, hash: d3a.worldHash, scores: d3a.scores }));
     await p2c.close();
     await p3c.close();
+    }
+
+    await leaveToMenu(p1);
+    await p1.click('button[data-preset="snooker"]');
+    await p1.click('button[data-tab="online"]');
+    await p1.click('button[data-act="create-online"]');
+    await p1.waitForFunction(() => window.__snooker?.diag().screen === 'lobby', { timeout: 10000 });
+    const roomCodeSpec = (await getDiag(p1)).roomCode;
+    assert.equal(roomCodeSpec.length, 5, '5-char spectator room code generated');
+
+    const spec = await openClient(browser, `${BASE_URL}/?q=low&watch=${roomCodeSpec}`, errors);
+    const watchPrimary = await spec.$eval('button[data-act="spectate-online"]', (el) =>
+      el.classList.contains('ui-btn--primary'),
+    );
+    assert.equal(watchPrimary, true, '?watch= link highlights spectate button as primary');
+    await spec.click('button[data-act="spectate-online"]');
+    await spec.waitForFunction(() => window.__snooker?.diag().screen === 'lobby', { polling: 100, timeout: 10000 });
+    const dSpecLobby = await getDiag(spec);
+    assert.equal(dSpecLobby.role, 'spectator');
+    assert.equal(dSpecLobby.seat, null);
+    assert.equal(dSpecLobby.spectatorCount, 1);
+    await p1.waitForFunction(() => window.__snooker?.diag().spectatorCount === 1, { polling: 100, timeout: 10000 });
+    assert.ok(await spec.$('.spectator-strip'), 'spectator lobby shows spectator strip');
+    assert.equal(await spec.$('button[data-act="copy-invite"]'), null, 'spectator lobby hides player invite button');
+    assert.ok(await spec.$('button[data-act="copy-watch"]'), 'spectator lobby shows copy-watch button');
+    await spec.screenshot({ path: join(OUT_DIR, 'verify-spectator-lobby.png') });
+
+    const guest = await openClient(browser, `${BASE_URL}/?q=low&room=${roomCodeSpec}`, errors);
+    const joinPrimary = await guest.$eval('button[data-act="join-online"]', (el) =>
+      el.classList.contains('ui-btn--primary'),
+    );
+    assert.equal(joinPrimary, true, '?room= link highlights join button as primary');
+    await guest.click('button[data-act="join-online"]');
+    await Promise.all([
+      p1.waitForFunction(() => window.__snooker?.diag().screen === 'table', { polling: 100, timeout: 20000 }),
+      guest.waitForFunction(() => window.__snooker?.diag().screen === 'table', { polling: 100, timeout: 20000 }),
+      spec.waitForFunction(() => window.__snooker?.diag().screen === 'table', { polling: 100, timeout: 20000 }),
+    ]);
+
+    await spec.bringToFront();
+    await waitFrames(spec, 6);
+    const dSpecTable = await getDiag(spec);
+    assert.equal(dSpecTable.role, 'spectator');
+    assert.equal(dSpecTable.seat, null);
+    assert.equal(dSpecTable.phase, 'spectate');
+    assert.equal(dSpecTable.cameraMode, 'broadcast');
+    assert.equal(dSpecTable.spectatorCount, 1);
+
+    const specHudCheck = await spec.evaluate(() => {
+      const specPill = document.querySelector<HTMLElement>('[data-role="sb-duel-spec"]');
+      const specCount = document.querySelector<HTMLElement>('[data-role="sb-duel-spec-count"]');
+      const stanceLabel = document.querySelector<HTMLElement>('[data-role="stance-down-label"]');
+      const dockStatus = document.querySelector<HTMLElement>('[data-role="dock-status"]');
+      const power = document.querySelector<HTMLElement>('[data-role="power"]');
+      const spin = document.querySelector<HTMLElement>('[data-role="spin"]');
+      const chalk = document.querySelector<HTMLElement>('button[data-act="chalk"]');
+      return {
+        pillVisible: Boolean(specPill && !specPill.classList.contains('hidden')),
+        pillActive: Boolean(specPill?.classList.contains('is-spectating')),
+        pillCount: specCount?.textContent?.trim() ?? '',
+        stanceLabel: stanceLabel?.textContent?.trim() ?? '',
+        dockText: dockStatus?.textContent?.trim() ?? '',
+        powerHidden: Boolean(power?.classList.contains('hidden')),
+        spinHidden: Boolean(spin?.classList.contains('hidden')),
+        chalkHidden: !chalk || chalk.classList.contains('hidden'),
+      };
+    });
+    assert.equal(specHudCheck.pillVisible, true, 'spectator scorebug pill is visible');
+    assert.equal(specHudCheck.pillActive, true, 'spectator scorebug pill has is-spectating accent');
+    assert.equal(specHudCheck.pillCount, '1');
+    assert.equal(specHudCheck.stanceLabel, '跟随');
+    assert.ok(specHudCheck.dockText.startsWith('观战中'), `unexpected dockStatus: ${specHudCheck.dockText}`);
+    assert.equal(specHudCheck.powerHidden, true);
+    assert.equal(specHudCheck.spinHidden, true);
+    assert.equal(specHudCheck.chalkHidden, true);
+
+    await spec.click('button[data-stance="walk"]');
+    await spec.waitForFunction(() => window.__snooker?.diag().cameraMode === 'walk', { timeout: 5000 });
+    await spec.click('button[data-stance="overhead"]');
+    await spec.waitForFunction(() => window.__snooker?.diag().cameraMode === 'overhead', { timeout: 5000 });
+    await spec.click('button[data-stance="broadcast"]');
+    await spec.waitForFunction(() => window.__snooker?.diag().cameraMode === 'broadcast', { timeout: 5000 });
+    await waitFrames(spec, 6);
+    await spec.screenshot({ path: join(OUT_DIR, 'verify-spectator-table.png') });
+
+    const [dHostStart, dGuestStart] = await Promise.all([getDiag(p1), getDiag(guest)]);
+    const activePlayer = dHostStart.turn === dHostStart.seat ? p1 : guest;
+    await activePlayer.bringToFront();
+    await activePlayer.waitForFunction(() => window.__snooker?.diag().phase === 'place', { polling: 100, timeout: 10000 });
+    await activePlayer.click('button[data-act="auto-place"]');
+    await activePlayer.waitForFunction(() => window.__snooker?.diag().phase === 'aim', { polling: 100, timeout: 10000 });
+    await activePlayer.evaluate(() => window.__snooker?.fire(2.4));
+
+    for (const c of [activePlayer, spec]) {
+      await c.bringToFront();
+      await c.waitForFunction(() => {
+        const d = window.__snooker?.diag();
+        return d && d.shotNo === 1 && d.phase !== 'stroke';
+      }, { polling: 100, timeout: 50000 });
+      await waitFrames(c, 4);
+    }
+
+    const [dPlayerShot, dSpecShot] = await Promise.all([getDiag(activePlayer), getDiag(spec)]);
+    assert.equal(dSpecShot.worldHash, dPlayerShot.worldHash, 'spectator converges to identical world hash');
+    assert.equal(dSpecShot.hashMismatches, 0);
+    const replayVisible = await spec.$eval('button[data-act="replay"]', (el) => !el.classList.contains('hidden'));
+    assert.equal(replayVisible, true, 'spectator can replay last shot');
+
+    await spec.click('button[data-act="pause"]');
+    await spec.waitForSelector('.pause-room-strip', { visible: true, timeout: 5000 });
+    const pauseAudit = await spec.evaluate(() => ({
+      stripText: document.querySelector('.pause-room-strip')?.textContent ?? '',
+      hasCopyWatch: Boolean(document.querySelector('[data-role="pause"] button[data-act="copy-watch"]')),
+      hasConcede: Boolean(document.querySelector('[data-role="pause"] button[data-act="concede"]')),
+      resumeText: document.querySelector('[data-role="pause"] button[data-act="pause"]')?.textContent?.trim() ?? '',
+      leaveText: document.querySelector('[data-role="pause"] button[data-act="leave-menu"]')?.textContent?.trim() ?? '',
+    }));
+    assert.ok(pauseAudit.stripText.includes(roomCodeSpec), 'pause modal displays room code');
+    assert.equal(pauseAudit.hasCopyWatch, true);
+    assert.equal(pauseAudit.hasConcede, false, 'spectator pause modal hides concede button');
+    assert.equal(pauseAudit.resumeText, '继续观战');
+    assert.equal(pauseAudit.leaveText, '退出观战');
+    await spec.screenshot({ path: join(OUT_DIR, 'verify-spectator-pause.png') });
+
+    await spec.click('[data-role="pause"] button[data-act="leave-menu"]');
+    await spec.waitForFunction(() => window.__snooker?.diag().screen === 'menu', { timeout: 10000 });
+    await p1.waitForFunction(() => window.__snooker?.diag().spectatorCount === 0, { polling: 100, timeout: 10000 });
+    const hostSpecPillHidden = await p1.$eval('[data-role="sb-duel-spec"]', (el) => el.classList.contains('hidden'));
+    assert.equal(hostSpecPillHidden, true, 'host hides spectator pill when spectators reach 0');
+
+    await spec.click('button[data-tab="online"]');
+    await spec.$eval('input[data-input="code"]', (el, code) => {
+      const input = el as HTMLInputElement;
+      input.value = code;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }, roomCodeSpec);
+    await spec.click('button[data-act="join-online"]');
+    await spec.waitForFunction(() => {
+      const toast = document.querySelector<HTMLElement>('[data-role="toast"]');
+      return Boolean(toast?.classList.contains('show') && toast.textContent?.includes('观战'));
+    }, { polling: 100, timeout: 10000 });
+    assert.equal((await getDiag(spec)).screen, 'menu');
+    console.log('10. online room spectator flow verified:', JSON.stringify({ roomCode: roomCodeSpec, hash: dSpecShot.worldHash }));
+    await spec.close();
+    await guest.close();
 
     const mobile = await openClient(browser, `${BASE_URL}/?q=low`, errors, {
       width: 390,
@@ -512,6 +662,24 @@ async function run(): Promise<void> {
     const dMobileMenu = await getDiag(mobile);
     assert.equal(dMobileMenu.viewport, 'phone-portrait', 'mobile viewport classifies as phone-portrait');
     assert.equal(dMobileMenu.touchCapable, true, 'mobile viewport reports touchCapable');
+
+    await mobile.click('button[data-tab="online"]');
+    const mobileJoinRow = await mobile.evaluate(() => {
+      const items = [
+        document.querySelector<HTMLElement>('input[data-input="code"]'),
+        document.querySelector<HTMLElement>('button[data-act="join-online"]'),
+        document.querySelector<HTMLElement>('button[data-act="spectate-online"]'),
+      ];
+      return items.map((el) => {
+        if (!el) throw new Error('Missing mobile online join control');
+        const r = el.getBoundingClientRect();
+        return { left: r.left, right: r.right, width: r.width, height: r.height };
+      });
+    });
+    for (const r of mobileJoinRow) {
+      assert.ok(r.width > 40 && r.height >= 36 && r.left >= 0 && r.right <= 390.5, `mobile online join row out of bounds: ${JSON.stringify(r)}`);
+    }
+    assert.ok(mobileJoinRow[0].right <= mobileJoinRow[1].left + 0.5 && mobileJoinRow[1].right <= mobileJoinRow[2].left + 0.5, 'mobile online join controls must not overlap');
 
     await mobile.click('button[data-tab="practice"]');
     await mobile.click('button[data-act="start-practice"]');
@@ -585,7 +753,7 @@ async function run(): Promise<void> {
         );
       }
     }
-    console.log('10. mobile portrait (390x844) layout & thumb-zone collision checks verified');
+    console.log('11. mobile portrait (390x844) layout & thumb-zone collision checks verified');
     await mobile.close();
 
     assert.equal(errors.length, 0, `unexpected browser errors: ${errors.join('; ')}`);
