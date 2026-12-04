@@ -176,6 +176,83 @@ export class SoundEngine {
     }
   }
 
+  playChalkSwipe(intensity: number, swipeIndex: number, pan = 0): void {
+    if (!this.ctx || this.ctx.state !== 'running' || !this.noiseBuf) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const level = clamp(Number.isFinite(intensity) ? intensity : 0.7, 0, 1);
+    const idx = clamp(Number.isFinite(swipeIndex) ? Math.floor(swipeIndex) : 0, 0, 2);
+    const out = this.createPannedBus(clamp(pan, -0.85, 0.85));
+
+    const peak = 0.09 + level * 0.11;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 2.6;
+    bp.frequency.setValueAtTime(1850 + level * 950 + idx * 140, now);
+    bp.frequency.exponentialRampToValueAtTime(2750 + level * 1050 + idx * 160, now + 0.135);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(peak, now + 0.014);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.014 + 0.145);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(out);
+    src.start(now, Math.random() * 1.4, 0.175);
+
+    const grit = ctx.createBufferSource();
+    grit.buffer = this.noiseBuf;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 3800;
+    const hg = ctx.createGain();
+    hg.gain.setValueAtTime(0.0001, now);
+    hg.gain.linearRampToValueAtTime(peak * 0.3, now + 0.014);
+    hg.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+    grit.connect(hp);
+    hp.connect(hg);
+    hg.connect(out);
+    grit.start(now, Math.random() * 1.4, 0.16);
+  }
+
+  playChalkTap(rhythmBoost: boolean, pan = 0): void {
+    if (!this.ctx || this.ctx.state !== 'running' || !this.dryBus || !this.wetBus) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const out = this.createPannedBus(clamp(pan, -0.85, 0.85));
+
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(rhythmBoost ? 580 : 520, now);
+    osc.frequency.exponentialRampToValueAtTime(rhythmBoost ? 290 : 260, now + 0.028);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(rhythmBoost ? 0.19 : 0.13, now + 0.003);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.036);
+    osc.connect(g);
+    g.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.042);
+
+    if (this.noiseBuf) {
+      const n = ctx.createBufferSource();
+      n.buffer = this.noiseBuf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = rhythmBoost ? 2750 : 2400;
+      bp.Q.value = 2.2;
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(rhythmBoost ? 0.1 : 0.065, now + 0.004);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.032);
+      n.connect(bp);
+      bp.connect(ng);
+      ng.connect(out);
+      n.start(now, Math.random() * 1.6, 0.04);
+    }
+  }
+
   private createPannedBus(pan: number): GainNode {
     const ctx = this.ctx!;
     const input = ctx.createGain();
