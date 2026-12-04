@@ -4,8 +4,17 @@ import { EMOTE_COOLDOWN_MS, getEmoteDef, isEmoteId, poseToSeatPresence } from '.
 import type { AvatarActivity, EmoteEvent, EmoteId, SeatPresence } from '../../shared/avatar.ts';
 import { getCardDef } from '../../shared/cards.ts';
 import { CHALK_INITIAL, applyChalk, chalkMiscueOffset, chalkWarnOffset } from '../../shared/chalk.ts';
+import { getCigaretteBrand, isCigaretteBrandId } from '../../shared/cigarettes.ts';
+import type { CigaretteBrandId } from '../../shared/cigarettes.ts';
 import { BLACK, CUE, PHYS, RED_FIRST, YELLOW, isColour } from '../../shared/constants.ts';
 import { MAX_ELEVATION, minElevation } from '../../shared/cue.ts';
+import { CHALK_STOCK_INITIAL } from '../../shared/disruption.ts';
+import type {
+  DisruptionEvent,
+  DisruptionKind,
+  DisruptionSightline,
+  SeatDisruptionState,
+} from '../../shared/disruption.ts';
 import {
   DEFAULT_CUE_BAG,
   FULL_CUE_MAINTENANCE,
@@ -133,6 +142,7 @@ import {
 } from './camera.ts';
 import { ChalkMotion } from './chalkMotion.ts';
 import type { ChalkFrame } from './chalkMotion.ts';
+import { DisruptionController } from './disruptionController.ts';
 import { FlukeApologyController, formatEtiquetteFeedback } from './flukeApology.ts';
 import { RefereeController } from './refereeController.ts';
 import type { RefereeMotionState, RefereePhase } from './refereeController.ts';
@@ -266,6 +276,7 @@ function loadSettings(): Settings {
       tableTier: isTableTierId(parsed.tableTier) ? parsed.tableTier : DEFAULT_SETTINGS.tableTier,
       setupMode: isSetupMode(parsed.setupMode) ? parsed.setupMode : DEFAULT_SETTINGS.setupMode,
       handGesture: isHandGestureId(parsed.handGesture) ? parsed.handGesture : DEFAULT_SETTINGS.handGesture,
+      cigaretteId: isCigaretteBrandId(parsed.cigaretteId) ? parsed.cigaretteId : DEFAULT_SETTINGS.cigaretteId,
       volume: typeof parsed.volume === 'number' ? THREE.MathUtils.clamp(parsed.volume, 0, 1) : DEFAULT_SETTINGS.volume,
       ambience: typeof parsed.ambience === 'boolean' ? parsed.ambience : DEFAULT_SETTINGS.ambience,
       autoChalk: typeof parsed.autoChalk === 'boolean' ? parsed.autoChalk : DEFAULT_SETTINGS.autoChalk,
@@ -407,6 +418,7 @@ export class SnookerApp {
   private dryWarnedThisDraw = false;
 
   private readonly avatarMotion = new AvatarMotionController();
+  private readonly disruption = new DisruptionController();
   private readonly avatarInertializers: SkeletonInertializer[] = [
     new SkeletonInertializer(),
     new SkeletonInertializer(),
@@ -493,6 +505,7 @@ export class SnookerApp {
       clothStyle: DEFAULT_LOADOUT.clothStyle,
       handGesture: DEFAULT_LOADOUT.handGesture,
       bridgeAccessory: DEFAULT_LOADOUT.bridgeAccessory,
+      cigaretteId: DEFAULT_LOADOUT.cigaretteId ?? DEFAULT_SETTINGS.cigaretteId,
     };
     this.activeTableTier = this.settings.tableTier;
     this.activeSetupMode = this.settings.setupMode;
@@ -563,6 +576,7 @@ export class SnookerApp {
         onSelectClothStyle: (id) => this.selectClothStyle(id),
         onSelectHandGesture: (id) => this.selectHandGesture(id),
         onSelectBridgeAccessory: (id) => this.selectBridgeAccessory(id),
+        onSelectCigarette: (id) => this.selectCigarette(id),
         onCycleCueStyle: () => this.cycleCueStyle(),
         onOpenArmory: () => this.syncHud(),
         onBuyShopItem: (itemKey) => this.buyShopItem(itemKey),
@@ -606,6 +620,8 @@ export class SnookerApp {
         onTriggerEmote: (emote) => {
           this.triggerEmote(emote);
         },
+        onTriggerSmoke: () => this.triggerDisruption('smoke'),
+        onTriggerChalkDust: () => this.triggerDisruption('chalk_dust'),
         onAutoPlace: () => this.confirmAutoPlace(),
         onConfirmPlace: () => this.confirmCurrentPlacement(),
         onNominate: (ball) => this.setNominated(ball),
@@ -792,6 +808,18 @@ export class SnookerApp {
       muteOpponentEmotes: this.settings.muteOpponentEmotes,
       featherActive: this.feather.active,
       chalk: this.myChalkLevel(),
+      chalkStock: this.myChalkStock(),
+      disruption: this.disruption.getHudState({
+        mode: this.mode,
+        setupMode: this.activeSetupMode,
+        screen: this.screen,
+        role: this.role,
+        seat: this.seat,
+        game: this.game,
+        phaseKind: this.phase.kind,
+        equippedCigaretteId: this.settings.cigaretteId,
+        nowMs: Date.now(),
+      }),
       chalkActive: this.chalkMotion.active,
       chalkStage: this.chalkMotion.stage,
       chalkSafeOffset: Number(chalkMiscueOffset(this.myChalkLevel(), this.currentSpec().table.ballM).toFixed(4)),
@@ -997,6 +1025,74 @@ export class SnookerApp {
     this.updateSettings({ muteOpponentEmotes: mute });
   }
 
+  private currentDisruptionSightline(): DisruptionSightline {
+    if (!this.game) {
+      return { cueX: 0, cueZ: 0, dirX: 1, dirZ: 0, active: false };
+    }
+    const [cx, cz] = this.activeCueXZ();
+    const isMyTurn = this.seat !== null && this.game.turn === this.seat;
+    if (isMyTurn) {
+      return {
+        cueX: cx,
+        cueZ: cz,
+        dirX: Math.cos(this.aim.yaw),
+        dirZ: Math.sin(this.aim.yaw),
+        active: this.phase.kind === 'aim',
+      };
+    }
+    if (this.rivalPose) {
+      return {
+        cueX: this.rivalPose.cx,
+        cueZ: this.rivalPose.cz,
+        dirX: this.rivalPose.dx,
+        dirZ: this.rivalPose.dz,
+        active: true,
+      };
+    }
+    return { cueX: cx, cueZ: cz, dirX: 1, dirZ: 0, active: false };
+  }
+
+  triggerDisruption(kind: DisruptionKind): boolean {
+    if (
+      !this.account.isLoggedIn() ||
+      this.paused ||
+      this.screen !== 'table' ||
+      this.hud.isHubOpen() ||
+      this.role !== 'player' ||
+      this.mode === 'exam' ||
+      this.mode === 'ghost' ||
+      this.mode === 'daily' ||
+      !this.game ||
+      !this.session?.disrupt ||
+      this.game.phase === 'over' ||
+      this.phase.kind === 'stroke' ||
+      this.phase.kind === 'frameOver' ||
+      this.phase.kind === 'decide'
+    ) {
+      return false;
+    }
+    if (this.mode !== 'practice' && this.seat !== null && this.game.turn === this.seat) {
+      return false;
+    }
+    this.sound.unlock();
+    const sight = this.currentDisruptionSightline();
+    const shooterSeat = this.game.turn;
+    const shooterMotion = this.lastResolvedAvatars.find((r) => r.seat === shooterSeat);
+    const shooterActivity =
+      shooterSeat === this.seat && this.feather.active
+        ? 'feathering'
+        : shooterMotion?.activity;
+    const actorSeat = this.seat ?? 0;
+    const preferredBall =
+      this.hoveredBall > CUE && this.game.on[this.hoveredBall] ? this.hoveredBall : undefined;
+    return this.session.disrupt(kind, preferredBall, undefined, sight, actorSeat, shooterActivity);
+  }
+
+  debugTriggerDisruption(seat: number, kind: DisruptionKind): boolean {
+    if (!this.game || !this.session?.disrupt || this.screen !== 'table') return false;
+    return this.session.disrupt(kind, undefined, undefined, this.currentDisruptionSightline(), seat, 'aiming');
+  }
+
   triggerChalk(): boolean {
     if (
       !this.account.isLoggedIn() ||
@@ -1017,6 +1113,10 @@ export class SnookerApp {
       return hit;
     }
     if (!this.canChalkInCurrentPhase()) return false;
+    if (this.myChalkStock() <= 0) {
+      this.hud.showToast('巧克块已磕光，本局无法再擦粉或抖粉！', 2200);
+      return false;
+    }
     this.feather.stop();
     this.sound.unlock();
     if (!this.chalkMotion.start()) return false;
@@ -1033,6 +1133,12 @@ export class SnookerApp {
     return typeof raw === 'number' && Number.isFinite(raw) ? raw : CHALK_INITIAL;
   }
 
+  private myChalkStock(): number {
+    if (this.seat === null || !this.game) return CHALK_STOCK_INITIAL;
+    const raw = this.game.chalkStock?.[this.seat];
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : CHALK_STOCK_INITIAL;
+  }
+
   private canChalkInCurrentPhase(): boolean {
     if (this.role !== 'player' || !this.game || this.game.phase === 'over') return false;
     return (
@@ -1045,6 +1151,10 @@ export class SnookerApp {
 
   private commitChalk(delta: number): void {
     if (this.role !== 'player' || !this.session || !(delta > 0)) return;
+    if (this.myChalkStock() <= 0) {
+      this.hud.showToast('巧克块已磕光，本局无法再擦粉或抖粉！', 2200);
+      return;
+    }
     this.optimisticChalk = applyChalk(this.myChalkLevel(), delta);
     this.session.chalk(delta);
   }
@@ -1080,7 +1190,13 @@ export class SnookerApp {
   }
 
   private maybeAutoChalk(threshold: number): void {
-    if (this.settings.autoChalk && this.game && this.game.phase !== 'over' && this.myChalkLevel() < threshold) {
+    if (
+      this.settings.autoChalk &&
+      this.game &&
+      this.game.phase !== 'over' &&
+      this.myChalkStock() > 0 &&
+      this.myChalkLevel() < threshold
+    ) {
       this.commitChalk(1);
     }
   }
@@ -1500,6 +1616,8 @@ export class SnookerApp {
       this.emoteCooldownTimer = null;
     }
     this.resetAvatars(this.playerCount);
+    this.disruption.clearTransient(this.stage);
+    this.stage.effects.clearChalkPool();
     this.placedCue = null;
     this.hoveredBall = -1;
     this.fineAim = false;
@@ -1528,7 +1646,8 @@ export class SnookerApp {
       this.settings.restStyle !== nextLoadout.restStyle ||
       this.settings.clothStyle !== nextLoadout.clothStyle ||
       this.settings.handGesture !== nextLoadout.handGesture ||
-      this.settings.bridgeAccessory !== nextLoadout.bridgeAccessory;
+      this.settings.bridgeAccessory !== nextLoadout.bridgeAccessory ||
+      this.settings.cigaretteId !== (nextLoadout.cigaretteId ?? DEFAULT_SETTINGS.cigaretteId);
     if (changed) {
       this.settings = {
         ...this.settings,
@@ -1540,14 +1659,16 @@ export class SnookerApp {
         clothStyle: nextLoadout.clothStyle,
         handGesture: nextLoadout.handGesture,
         bridgeAccessory: nextLoadout.bridgeAccessory,
+        cigaretteId: nextLoadout.cigaretteId ?? DEFAULT_SETTINGS.cigaretteId,
       };
       saveSettings(this.settings);
     }
     if (this.seat !== null) {
       this.session?.setSeatMaintenance?.(this.seat, this.account.getCueMaintenance());
+      this.disruption.onLoadoutCigaretteChanged(this.seat, this.settings.cigaretteId, this.stage, this.seat);
     }
     this.applyLoadoutToStage();
-    this.session?.sendLoadout?.(this.settings.cueStyle);
+    this.session?.sendLoadout?.(this.settings.cueStyle, this.settings.cigaretteId);
     this.syncHud();
   }
 
@@ -1645,6 +1766,7 @@ export class SnookerApp {
         variant: this.variant,
         playerCount: this.playerCount,
         localCueStyle: this.settings.cueStyle,
+        localCigaretteId: this.settings.cigaretteId,
         tableTier: this.activeTableTier,
         setupMode: this.activeSetupMode,
         seatBags,
@@ -1694,6 +1816,7 @@ export class SnookerApp {
       this.sessionCallbacks(),
       {
         variant: def.variant,
+        localCigaretteId: this.settings.cigaretteId,
         tableTier: def.tableTier,
         setupMode: this.activeSetupMode,
         seatBags: [this.account.getCueBag(), { ...DEFAULT_CUE_BAG }],
@@ -1746,6 +1869,7 @@ export class SnookerApp {
       this.sessionCallbacks(),
       {
         variant: def.variant,
+        localCigaretteId: this.settings.cigaretteId,
         tableTier,
         setupMode,
         seatBags: [this.account.getCueBag(), { ...DEFAULT_CUE_BAG }],
@@ -1796,6 +1920,7 @@ export class SnookerApp {
       this.sessionCallbacks(),
       {
         variant: spec.variant,
+        localCigaretteId: this.settings.cigaretteId,
         tableTier: spec.tableTier,
         setupMode: this.activeSetupMode,
         seatBags: [this.account.getCueBag(), { ...DEFAULT_CUE_BAG }],
@@ -1885,6 +2010,7 @@ export class SnookerApp {
       {
         variant: ev.variant,
         localCueStyle: this.settings.cueStyle,
+        localCigaretteId: this.settings.cigaretteId,
         tableTier: ev.tableTier,
         setupMode,
         seatBags: [this.account.getCueBag(), { ...DEFAULT_CUE_BAG }],
@@ -2021,6 +2147,7 @@ export class SnookerApp {
             name: user.username,
             cueBag: this.account.getCueBag(),
             cueStyle: this.settings.cueStyle,
+            cigaretteId: this.settings.cigaretteId,
           }
         : { ...request, name: user.username };
     this.session = new OnlineSession(resolvedAction, this.sessionCallbacks());
@@ -2094,6 +2221,16 @@ export class SnookerApp {
         this.resetAvatars(room.playerCount);
         this.resetRefereePresentation();
         this.flukeApology.syncPending(room.pendingFluke ?? null, room.serverNow);
+        this.disruption.clearTransient(this.stage);
+        this.stage.effects.clearChalkPool();
+        this.disruption.syncStates(
+          room.disruptionSeats,
+          room.playerCount,
+          room.players.map((p) => p.cigaretteId),
+          this.stage,
+          room.seat,
+          room.setupMode,
+        );
         if (room.presences) {
           const nowSec = performance.now() / 1000;
           for (let i = 0; i < room.presences.length; i++) {
@@ -2130,6 +2267,14 @@ export class SnookerApp {
         }
         const rivalName = this.pickRivalName(players, this.seat);
         if (rivalName) this.stage.setRivalName(rivalName);
+        this.disruption.syncStates(
+          this.session?.getDisruptionStates?.(),
+          this.playerCount,
+          players.map((p) => p.cigaretteId),
+          this.stage,
+          this.seat,
+          this.activeSetupMode,
+        );
         this.syncAvatarPool();
         this.updateWallScoreboard();
         this.syncHud();
@@ -2147,6 +2292,14 @@ export class SnookerApp {
         this.avatarMotion.clearAllEmotes();
         this.flukeApology.clear();
         this.seatHasNativePresence.clear();
+        this.stage.effects.clearChalkPool();
+        this.disruption.resetFrame(
+          state.playerCount,
+          this.players.map((p) => p.cigaretteId),
+          this.stage,
+          this.seat,
+          this.activeSetupMode,
+        );
         this.idleAimSeconds = 0;
         this.lastAimTrackKey = '';
         this.localPotStreak = 0;
@@ -2253,14 +2406,66 @@ export class SnookerApp {
       onEtiquette: (ev: EtiquetteResolutionEvent) => {
         this.handleEtiquetteEvent(ev);
       },
-      onChalk: (seat: number, chalk: number) => {
+      onDisrupt: (event: DisruptionEvent, seatState: SeatDisruptionState, chalkStock?: number[]) => {
+        if (this.game && Array.isArray(chalkStock)) {
+          this.game = { ...this.game, chalkStock: chalkStock.slice() };
+        }
+        if (this.phase.kind === 'stroke' && !this.phase.replay && Array.isArray(chalkStock)) {
+          this.phase.result.state.chalkStock = chalkStock.slice();
+        }
+        const actorName = this.players[event.seat]?.name;
+        this.disruption.handleDisruptEvent(
+          event,
+          seatState,
+          performance.now() / 1000,
+          this.seat,
+          this.avatarMotion,
+          this.stage,
+          this.sound,
+          (msg, ms) => this.hud.showToast(msg, ms),
+          actorName,
+          this.settings.muteOpponentEmotes,
+        );
+        this.syncHud();
+      },
+      onDisruptRejected: (reason: string) => {
+        const msg =
+          reason === 'cigarette_finished'
+            ? '本局香烟已抽完掐灭，下局再点一根'
+            : reason === 'no_chalk_stock'
+              ? '巧克块已磕光，本局无法再擦粉或抖粉！'
+              : reason === 'shooter_turn'
+                ? '当前是你击球回合，不可自我干扰'
+                : reason === 'phase_locked'
+                  ? '对手正在运杆出杆，暂停干扰'
+                  : reason === 'dr_immune'
+                    ? '对手短时间内已吃过烟雾，稍后再试'
+                    : '当前无法执行干扰动作';
+        this.hud.showToast(msg, 2200);
+      },
+      onChalk: (seat: number, chalk: number, chalkStock?: number) => {
         if (this.game && seat >= 0 && seat < this.game.chalk.length) {
           const next = this.game.chalk.slice();
           next[seat] = chalk;
-          this.game = { ...this.game, chalk: next };
+          const nextStock = this.game.chalkStock
+            ? this.game.chalkStock.slice()
+            : new Array<number>(this.game.chalk.length).fill(CHALK_STOCK_INITIAL);
+          if (typeof chalkStock === 'number' && Number.isFinite(chalkStock)) {
+            nextStock[seat] = chalkStock;
+          }
+          this.game = { ...this.game, chalk: next, chalkStock: nextStock };
         }
         if (this.phase.kind === 'stroke' && !this.phase.replay && seat >= 0 && seat < this.phase.result.state.chalk.length) {
           this.phase.result.state.chalk[seat] = chalk;
+          if (typeof chalkStock === 'number' && Number.isFinite(chalkStock)) {
+            const nextResultStock = this.phase.result.state.chalkStock
+              ? this.phase.result.state.chalkStock.slice()
+              : new Array<number>(this.phase.result.state.chalk.length).fill(CHALK_STOCK_INITIAL);
+            if (seat < nextResultStock.length) {
+              nextResultStock[seat] = chalkStock;
+              this.phase.result.state.chalkStock = nextResultStock;
+            }
+          }
         }
         this.stage.avatars.setSeatChalkLevel(seat, chalk);
         if (this.seat !== null && seat === this.seat) {
@@ -2798,6 +3003,27 @@ export class SnookerApp {
     }
     this.syncHud();
     void this.account.updateLoadout({ bridgeAccessory: id });
+  }
+
+  private selectCigarette(id: CigaretteBrandId): void {
+    if (!this.account.isLoggedIn()) return;
+    const unlocks = this.account.getUnlocks();
+    const status = unlocks.cigarettes.find((item) => item.id === id);
+    if (!status?.unlocked) {
+      this.hud.showToast(status ? formatLockedHint(status) : '该香烟藏品尚未解锁', 2600);
+      return;
+    }
+    this.sound.playUiTick();
+    this.settings = { ...this.settings, cigaretteId: id };
+    saveSettings(this.settings);
+    if (this.seat !== null) {
+      this.disruption.onLoadoutCigaretteChanged(this.seat, id, this.stage, this.seat);
+    }
+    this.session?.sendLoadout?.(undefined, id);
+    this.syncHud();
+    void this.account.updateLoadout({ cigaretteId: id });
+    const brand = getCigaretteBrand(id);
+    this.hud.showToast(`已装备香烟: ${brand.label} (${brand.puffsPerFrame}口)`, 1600);
   }
 
   private async buyShopItem(itemKey: string): Promise<void> {
@@ -3517,6 +3743,7 @@ export class SnookerApp {
       restStyle,
       clothStyle,
       handGesture,
+      cigaretteId,
       tableTier,
       setupMode,
       ...rest
@@ -3559,6 +3786,7 @@ export class SnookerApp {
     if (restStyle !== undefined) this.selectRestStyle(restStyle);
     if (clothStyle !== undefined) this.selectClothStyle(clothStyle);
     if (handGesture !== undefined) this.selectHandGesture(handGesture);
+    if (cigaretteId !== undefined) this.selectCigarette(cigaretteId);
     this.syncHud();
   }
 
@@ -3905,21 +4133,33 @@ export class SnookerApp {
       cuePreviews: this.hud.isArmoryOpen() ? this.stage.ensureCuePreviews() : this.stage.getCuePreviews(),
       emoteCooldownUntil: this.localEmoteCooldownUntil,
       flukePrompt: this.paused || this.hud.isHubOpen() ? null : this.flukeApology.getView(this.seat),
+      disruption: this.disruption.getHudState({
+        mode: this.mode,
+        setupMode: this.activeSetupMode,
+        screen: this.screen,
+        role: this.role,
+        seat: this.seat,
+        game: this.game,
+        phaseKind: this.phase.kind,
+        equippedCigaretteId: this.settings.cigaretteId,
+        nowMs: Date.now(),
+      }),
     });
     this.syncChalkHud();
   }
 
   private syncChalkHud(): void {
     const myChalk = this.myChalkLevel();
+    const myStock = this.myChalkStock();
     const ballM = this.currentSpec().table.ballM;
     const safeOffset = chalkMiscueOffset(myChalk, ballM);
     const chalkActive = this.chalkMotion.active;
     const sweetSpot = this.chalkMotion.sweetSpot;
     const rhythmHit = this.chalkMotion.rhythmHit;
-    this.lastChalkHudSyncKey = `${chalkActive ? 1 : 0}|${sweetSpot ? 1 : 0}|${rhythmHit ? 1 : 0}`;
+    this.lastChalkHudSyncKey = `${chalkActive ? 1 : 0}|${sweetSpot ? 1 : 0}|${rhythmHit ? 1 : 0}|${myStock.toFixed(2)}`;
     this.chalkHud.sync({
       screen: this.screen,
-      canChalk: this.account.isLoggedIn() && this.canChalkInCurrentPhase(),
+      canChalk: this.account.isLoggedIn() && this.canChalkInCurrentPhase() && myStock > 0,
       chalk: myChalk,
       safeOffset,
       chalkActive,
@@ -4169,6 +4409,14 @@ export class SnookerApp {
         this.triggerEmote('apologize');
         return;
       }
+      if (code === 'BracketLeft' && !ev.repeat) {
+        this.triggerDisruption('smoke');
+        return;
+      }
+      if (code === 'BracketRight' && !ev.repeat) {
+        this.triggerDisruption('chalk_dust');
+        return;
+      }
       if (code === 'KeyR') {
         this.replayLastShot();
         return;
@@ -4409,8 +4657,28 @@ export class SnookerApp {
     this.cameraRig.update(dt, cx, cz, this.aim, this.world, this.currentInHandZone());
 
     this.stepVisuals(dt);
+    this.disruption.update({
+      dt,
+      nowSec: now / 1000,
+      mode: this.mode,
+      screen: this.screen,
+      game: this.game,
+      localSeat: this.seat,
+      phaseKind: this.phase.kind,
+      isAimingIdle: this.phase.kind === 'aim' && !this.phase.drawing && !this.chalkMotion.active && !this.feather.active,
+      sight: this.currentDisruptionSightline(),
+      session: this.session,
+      stage: this.stage,
+      playerCount: this.playerCount,
+      muteOpponentEmotes: this.settings.muteOpponentEmotes,
+      resolvedAvatars: this.lastResolvedAvatars,
+      sound: this.sound,
+      onToast: (msg, ms) => this.hud.showToast(msg, ms),
+      onSyncHud: () => this.syncHud(),
+    });
     this.stage.bridgeHand.update(dt);
-    this.stage.effects.update(dt);
+    this.stage.effects.update(dt, this.stage.camera.position);
+    this.stage.disruption.update(dt, this.stage.camera.position);
     this.stage.balls.sync(this.world, rawDt);
 
     this.engine.render();

@@ -292,12 +292,20 @@ test('Lobby validates chalk messages, broadcasts updates without interrupting tu
 
   say(lobby, striker, { t: 'chalk', amount: 0.15 });
   const expected = applyChalk(worn, 0.15);
-  assert.deepEqual(striker.take('chalk'), { t: 'chalk', seat: strikerSeat, chalk: expected });
-  assert.deepEqual(waiting.take('chalk'), { t: 'chalk', seat: strikerSeat, chalk: expected });
+  const msgStriker1 = striker.take('chalk');
+  const msgWaiting1 = waiting.take('chalk');
+  assert.equal(msgStriker1.seat, strikerSeat);
+  assert.equal(msgStriker1.chalk, expected);
+  assert.ok(typeof msgStriker1.chalkStock === 'number' && msgStriker1.chalkStock <= 1);
+  assert.deepEqual(msgWaiting1, msgStriker1);
 
   say(lobby, waiting, { t: 'chalk', amount: 0.5 });
-  assert.deepEqual(striker.take('chalk'), { t: 'chalk', seat: waitingSeat, chalk: 1 });
-  assert.deepEqual(waiting.take('chalk'), { t: 'chalk', seat: waitingSeat, chalk: 1 });
+  const msgStriker2 = striker.take('chalk');
+  const msgWaiting2 = waiting.take('chalk');
+  assert.equal(msgStriker2.seat, waitingSeat);
+  assert.equal(msgStriker2.chalk, 1);
+  assert.ok(typeof msgStriker2.chalkStock === 'number' && msgStriker2.chalkStock <= 1);
+  assert.deepEqual(msgWaiting2, msgStriker2);
 
   assert.equal(shotMsg.result.state.turn, turnAfterShot);
   say(lobby, a, { t: 'concede' });

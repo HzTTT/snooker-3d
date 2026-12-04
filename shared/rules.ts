@@ -1,6 +1,7 @@
 import { createInitialCardState, onShotResolved } from './cards.ts';
 import type { CardState } from './cards.ts';
 import { CHALK_INITIAL, consumeChalk } from './chalk.ts';
+import { CHALK_STOCK_INITIAL } from './disruption.ts';
 import {
   BALL_R, BALL_VALUE, BAULK_X, BLACK, CUE, D_RADIUS, HL, NUM_BALLS, PINK, RED_FIRST, RED_LAST, SPOTS, YELLOW,
   isColour,
@@ -72,6 +73,7 @@ export interface GameState {
   lastDeltas: number[];
   lastChaseKind: ChaseOutcomeKind | null;
   chalk: number[];
+  chalkStock?: number[];
   cardState?: CardState;
 }
 
@@ -163,6 +165,7 @@ export function newFrame(
   const consecFouls = new Array<number>(playerCount).fill(0);
   const lastDeltas = new Array<number>(playerCount).fill(0);
   const chalk = new Array<number>(playerCount).fill(CHALK_INITIAL);
+  const chalkStock = new Array<number>(playerCount).fill(CHALK_STOCK_INITIAL);
 
   if (spec.family === 'snooker') {
     const pitch = 2 * BALL_R + 6e-5;
@@ -184,7 +187,7 @@ export function newFrame(
       variant, playerCount, xz, on, scores, frames: frameArr, turn: breaker, phase: 'reds', onColour: false,
       nextColour: YELLOW, breakPts: 0, inHand: true, inHandZone: 'd', freeBall: false, canPutBack: false,
       missed: false, missCount: 0, winner: -1, shotNo: 0, frameNo, seed, snapshot: null, suits, breaker,
-      turnChanges: 0, consecFouls, lastDeltas, lastChaseKind: null, chalk,
+      turnChanges: 0, consecFouls, lastDeltas, lastChaseKind: null, chalk, chalkStock,
     };
   }
 
@@ -224,7 +227,7 @@ export function newFrame(
     variant, playerCount, xz, on, scores, frames: frameArr, turn: breaker, phase: 'play', onColour: false,
     nextColour: 0, breakPts: 0, inHand: true, inHandZone: 'kitchen', freeBall: false, canPutBack: false,
     missed: false, missCount: 0, winner: -1, shotNo: 0, frameNo, seed, snapshot: null, suits, breaker,
-    turnChanges: 0, consecFouls, lastDeltas, lastChaseKind: null, chalk,
+    turnChanges: 0, consecFouls, lastDeltas, lastChaseKind: null, chalk, chalkStock,
     ...(variant === 'cards' ? { cardState: createInitialCardState(seed, playerCount) } : {}),
   };
 }
@@ -577,6 +580,7 @@ function cloneForShot(prev: GameState, o: ShotOutcome): GameState {
     lastDeltas: new Array<number>(n).fill(0),
     lastChaseKind: null,
     chalk,
+    chalkStock: prev.chalkStock ? prev.chalkStock.slice() : new Array<number>(n).fill(CHALK_STOCK_INITIAL),
   };
 }
 
@@ -1044,6 +1048,7 @@ export function putBack(prev: GameState): { state: GameState; calls: Call[] } | 
     consecFouls: prev.consecFouls ? prev.consecFouls.slice() : [0, 0],
     lastDeltas: prev.lastDeltas ? prev.lastDeltas.slice() : [0, 0],
     chalk: prev.chalk.slice(),
+    chalkStock: prev.chalkStock ? prev.chalkStock.slice() : new Array<number>(prev.playerCount ?? 2).fill(CHALK_STOCK_INITIAL),
     turn: 1 - prev.turn,
     canPutBack: false,
     missed: false,
@@ -1067,6 +1072,7 @@ export function replaceBalls(prev: GameState): { state: GameState; calls: Call[]
     consecFouls: prev.consecFouls ? prev.consecFouls.slice() : [0, 0],
     lastDeltas: prev.lastDeltas ? prev.lastDeltas.slice() : [0, 0],
     chalk: snap.chalk.slice(),
+    chalkStock: prev.chalkStock ? prev.chalkStock.slice() : new Array<number>(prev.playerCount ?? 2).fill(CHALK_STOCK_INITIAL),
     turn: 1 - prev.turn,
     inHand: snap.inHand,
     phase: snap.phase,

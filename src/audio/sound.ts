@@ -718,4 +718,70 @@ export class SoundEngine {
     }
     return buf;
   }
+
+  playSmokePuff(pan = 0): void {
+    if (!this.isReady() || !this.noiseBuf) return;
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    const out = this.createPannedBus(clamp(pan, -0.85, 0.85));
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 1.1;
+    bp.frequency.setValueAtTime(520, now);
+    bp.frequency.exponentialRampToValueAtTime(1180, now + 0.14);
+    bp.frequency.exponentialRampToValueAtTime(340, now + 0.46);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.095, now + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.48);
+
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(out);
+    src.start(now, this.rng() * 1.1, 0.52);
+  }
+
+  playChalkDustKnock(pan = 0): void {
+    if (!this.isReady()) return;
+    const ctx = this.ctx!;
+    const baseNow = ctx.currentTime;
+    const out = this.createPannedBus(clamp(pan, -0.85, 0.85));
+    const offsets = [0, 0.095, 0.19, 0.28];
+
+    for (let i = 0; i < offsets.length; i++) {
+      const t = baseNow + offsets[i];
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(640 + i * 55, t);
+      osc.frequency.exponentialRampToValueAtTime(240, t + 0.032);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.11, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.038);
+      osc.connect(g);
+      g.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.045);
+
+      if (this.noiseBuf) {
+        const n = ctx.createBufferSource();
+        n.buffer = this.noiseBuf;
+        const hp = ctx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.value = 2600;
+        const ng = ctx.createGain();
+        ng.gain.setValueAtTime(0.0001, t);
+        ng.gain.linearRampToValueAtTime(0.065, t + 0.004);
+        ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.055);
+        n.connect(hp);
+        hp.connect(ng);
+        ng.connect(out);
+        n.start(t, this.rng() * 1.3, 0.07);
+      }
+    }
+  }
 }

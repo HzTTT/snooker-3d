@@ -2,16 +2,33 @@ import { randomBytes, randomInt } from 'node:crypto';
 
 import { EMOTE_COOLDOWN_MS, isEmoteId, parseSeatPresence } from '../shared/avatar.ts';
 import type { SeatPresence } from '../shared/avatar.ts';
+import { DEFAULT_CIGARETTE_ID, isCigaretteBrandId } from '../shared/cigarettes.ts';
+import type { CigaretteBrandId } from '../shared/cigarettes.ts';
 import { ROOM_HX, ROOM_HZ } from '../shared/constants.ts';
+import {
+  CHALK_STOCK_INITIAL,
+  createInitialDrState,
+  createSeatDisruptionState,
+  createSeatDisruptionStates,
+  validateAndConsumeDisruption,
+} from '../shared/disruption.ts';
+import type {
+  DisruptionKind,
+  DisruptionSightline,
+  SeatDisruptionState,
+  ShooterDrState,
+} from '../shared/disruption.ts';
 import {
   DEFAULT_CUE_BAG,
   FULL_CUE_MAINTENANCE,
+  getChalkBrand,
   isBreakCueId,
   isChalkBrandId,
   isCueTipId,
   isSetupMode,
   isTableTierId,
   normalizeMaintenanceState,
+  resolveTableSpec,
 } from '../shared/equipment.ts';
 import type { CueBagSpec, CueMaintenanceState, SetupMode, TableTierId } from '../shared/equipment.ts';
 import type { EtiquetteResolutionKind, FlukeReason, SanctionLevel } from '../shared/etiquette.ts';
@@ -103,6 +120,7 @@ export interface OnlineEtiquetteEvent {
 export interface LobbyHooks {
   resolvePlayerRating?(name: string, variant: GameVariant): number;
   resolvePlayerCueBag?(name: string, requested: CueBagSpec): CueBagSpec;
+  resolvePlayerCigarette?(name: string, requested?: CigaretteBrandId): CigaretteBrandId;
   resolvePlayerMaintenance?(name: string): CueMaintenanceState;
   onOnlineShot?(event: OnlineShotEvent): void;
   onOnlineFrame?(event: OnlineFrameEvent): void;
@@ -120,6 +138,7 @@ interface Seat {
   conn: Conn | null;
   ready: boolean;
   cueStyle?: CueStyleId;
+  cigaretteId?: CigaretteBrandId;
   lastEmoteAt: number;
 }
 
@@ -146,6 +165,8 @@ interface Room {
   seats: (Seat | null)[];
   presences: (SeatPresence | null)[];
   presenceSeq: number[];
+  disruptionSeats: SeatDisruptionState[];
+  shooterDr: ShooterDrState;
   spectators: Map<Conn, Spectator>;
   match: Match | null;
   emptySince: number | null;
@@ -290,6 +311,7 @@ export class Lobby {
         msg.t === 'play_card' ||
         msg.t === 'next' ||
         msg.t === 'emote' ||
+        msg.t === 'disrupt' ||
         msg.t === 'loadout'
       ) {
         conn.send({ t: 'reject', state: at.room.match?.state ?? null });
@@ -354,13 +376,41 @@ export class Lobby {
       return;
     }
     if (msg.t === 'loadout') {
-      if (!isCueStyleId(msg.cueStyle)) {
+      if (msg.cueStyle !== undefined && !isCueStyleId(msg.cueStyle)) {
+        this.fail(conn, 'bad');
+        return;
+      }
+      if (msg.cigaretteId !== undefined && !isCigaretteBrandId(msg.cigaretteId)) {
+        this.fail(conn, 'bad');
+        return;
+      }
+      if (msg.cueStyle === undefined && msg.cigaretteId === undefined) {
         this.fail(conn, 'bad');
         return;
       }
       const me = room.seats[seat];
       if (!me) return;
-      me.cueStyle = msg.cueStyle;
+      if (msg.cueStyle !== undefined) me.cueStyle = msg.cueStyle;
+      if (msg.cigaretteId !== undefined) {
+        const resolvedCig = this.resolveSeatCigarette(me.name, msg.cigaretteId);
+        me.cigaretteId = resolvedCig;
+        const cur = room.disruptionSeats[seat];
+        if (!cur || (!cur.stubbedOut && cur.puffsRemaining === cur.puffsTotal)) {
+          const nextState = createSeatDisruptionState(resolvedCig, room.setupMode);
+          room.disruptionSeats[seat] = {
+            ...nextState,
+            lastActionAt: cur?.lastActionAt ?? 0,
+            busyUntil: cur?.busyUntil ?? 0,
+          };
+        }
+        this.broadcast(room, {
+          t: 'players',
+          players: this.players(room),
+          disruptionSeats: room.disruptionSeats.map((s) => ({ ...s })),
+          serverNow: this.now(),
+        });
+        return;
+      }
       this.broadcast(room, { t: 'players', players: this.players(room) });
       return;
     }
@@ -517,7 +567,84 @@ export class Lobby {
           conn.send({ t: 'reject', state: match.state });
           return;
         }
-        this.broadcast(room, { t: 'chalk', seat, chalk: next });
+        this.broadcast(room, {
+          t: 'chalk',
+          seat,
+          chalk: next,
+          chalkStock: match.state.chalkStock?.[seat] ?? CHALK_STOCK_INITIAL,
+        });
+        return;
+      }
+      case 'disrupt': {
+        const kind = msg.kind;
+        if (kind !== 'smoke' && kind !== 'chalk_dust') {
+          this.fail(conn, 'bad');
+          return;
+        }
+        if (this.now() < room.busyUntil) {
+          conn.send({ t: 'reject', state: match.state });
+          return;
+        }
+        const targetBall =
+          typeof msg.targetBall === 'number' && Number.isInteger(msg.targetBall)
+            ? msg.targetBall
+            : undefined;
+        const pocketId =
+          typeof msg.pocketId === 'number' && Number.isInteger(msg.pocketId)
+            ? msg.pocketId
+            : undefined;
+        const turnSeat = match.state.turn;
+        const shooterPresence = room.presences[turnSeat] ?? null;
+        const sight: DisruptionSightline = shooterPresence
+          ? {
+              cueX: shooterPresence.cx,
+              cueZ: shooterPresence.cz,
+              dirX: shooterPresence.dx,
+              dirZ: shooterPresence.dz,
+              active: shooterPresence.m === 'aiming' || shooterPresence.m === 'feathering',
+            }
+          : { cueX: 0, cueZ: 0, dirX: 1, dirZ: 0, active: false };
+        const tableSpec = resolveTableSpec(room.variant, room.tableTier);
+        const chalkColorHex = getChalkBrand(room.seatBags[seat]?.chalkId).color;
+        const chalkStock = match.state.chalkStock?.[seat] ?? CHALK_STOCK_INITIAL;
+        const nowMs = this.now();
+        const validated = validateAndConsumeDisruption({
+          seat,
+          kind: kind as DisruptionKind,
+          seatStates: room.disruptionSeats,
+          drState: room.shooterDr,
+          shooterSeat: turnSeat,
+          shooterActivity: shooterPresence?.m,
+          phaseOver: match.state.phase === 'over',
+          chalkStock,
+          chalkColorHex,
+          xz: match.state.xz,
+          on: match.state.on,
+          spec: tableSpec,
+          sight,
+          nowMs,
+          allowShooterSelf: false,
+          setupMode: room.setupMode,
+          preferredBall: targetBall,
+          preferredPocket: pocketId,
+        });
+        if (!validated.ok) {
+          conn.send({ t: 'reject', state: match.state });
+          return;
+        }
+        if (kind === 'chalk_dust' && match.dustChalk(seat) === null) {
+          conn.send({ t: 'reject', state: match.state });
+          return;
+        }
+        room.disruptionSeats[seat] = validated.nextSeatState;
+        room.shooterDr = validated.nextDrState;
+        this.broadcast(room, {
+          t: 'disrupt',
+          event: validated.event,
+          seatState: validated.nextSeatState,
+          chalkStock: match.state.chalkStock?.slice(),
+          serverNow: nowMs,
+        });
         return;
       }
       case 'play_card': {
@@ -566,6 +693,12 @@ export class Lobby {
             room.potStreak.fill(0);
             room.frameFouls.fill(0);
             room.presences.fill(null);
+            room.disruptionSeats = createSeatDisruptionStates(
+              room.playerCount,
+              room.seats.map((s) => s?.cigaretteId ?? DEFAULT_CIGARETTE_ID),
+              room.setupMode,
+            );
+            room.shooterDr = createInitialDrState(state.turn);
             this.broadcast(room, { t: 'frame', state });
           }
         }
@@ -772,6 +905,7 @@ export class Lobby {
     return room.seats.map((s) => {
       const info: PlayerInfo = { name: s?.name ?? '', online: Boolean(s?.conn), ready: s?.ready ?? false };
       if (s?.cueStyle !== undefined) info.cueStyle = s.cueStyle;
+      if (s?.cigaretteId !== undefined) info.cigaretteId = s.cigaretteId;
       return info;
     });
   }
@@ -780,6 +914,15 @@ export class Lobby {
     const cleaned = cleanCueBag(raw);
     if (!this.hooks.resolvePlayerCueBag) return cleaned;
     return cleanCueBag(this.hooks.resolvePlayerCueBag(playerName, cleaned));
+  }
+
+  private resolveSeatCigarette(playerName: string, raw: unknown): CigaretteBrandId {
+    const requested = isCigaretteBrandId(raw) ? raw : undefined;
+    if (!this.hooks.resolvePlayerCigarette) {
+      return requested ?? DEFAULT_CIGARETTE_ID;
+    }
+    const authorized = this.hooks.resolvePlayerCigarette(playerName, requested);
+    return isCigaretteBrandId(authorized) ? authorized : DEFAULT_CIGARETTE_ID;
   }
 
   private resolveSeatMaintenance(playerName: string): CueMaintenanceState {
@@ -822,6 +965,7 @@ export class Lobby {
       players: this.players(room),
       spectators: this.spectators(room),
       state: room.match?.state ?? null,
+      serverNow: this.now(),
     };
     if (room.presences.some((p) => p !== null)) {
       msg.presences = room.presences.slice();
@@ -829,6 +973,9 @@ export class Lobby {
     if (room.fluke.pending) {
       msg.pendingFluke = room.fluke.pending;
       msg.serverNow = now;
+    }
+    if (room.disruptionSeats.length > 0) {
+      msg.disruptionSeats = room.disruptionSeats.slice();
     }
     s.conn.send(msg);
   }
@@ -854,6 +1001,7 @@ export class Lobby {
       players: this.players(room),
       spectators: this.spectators(room),
       state: room.match?.state ?? null,
+      serverNow: this.now(),
     };
     if (room.presences.some((p) => p !== null)) {
       msg.presences = room.presences.slice();
@@ -861,6 +1009,9 @@ export class Lobby {
     if (room.fluke.pending) {
       msg.pendingFluke = room.fluke.pending;
       msg.serverNow = now;
+    }
+    if (room.disruptionSeats.length > 0) {
+      msg.disruptionSeats = room.disruptionSeats.slice();
     }
     conn.send(msg);
   }
@@ -946,6 +1097,10 @@ export class Lobby {
     } while (this.rooms.has(code));
     const seats = new Array<Seat | null>(playerCount).fill(null);
     const hostName = cleanName(msg.name, 0);
+    const hostCig =
+      msg.cigaretteId !== undefined || this.hooks.resolvePlayerCigarette
+        ? this.resolveSeatCigarette(hostName, msg.cigaretteId)
+        : undefined;
     seats[0] = {
       name: hostName,
       token: randomBytes(16).toString('hex'),
@@ -953,6 +1108,7 @@ export class Lobby {
       ready: false,
       lastEmoteAt: -Infinity,
       ...(isCueStyleId(msg.cueStyle) ? { cueStyle: msg.cueStyle } : {}),
+      ...(hostCig !== undefined ? { cigaretteId: hostCig } : {}),
     };
     const seatBags: CueBagSpec[] = Array.from({ length: playerCount }, () => ({ ...DEFAULT_CUE_BAG }));
     seatBags[0] = this.resolveSeatCueBag(hostName, msg.cueBag);
@@ -974,6 +1130,12 @@ export class Lobby {
       seats,
       presences: new Array<SeatPresence | null>(playerCount).fill(null),
       presenceSeq: new Array<number>(playerCount).fill(0),
+      disruptionSeats: createSeatDisruptionStates(
+        playerCount,
+        seats.map((s) => s?.cigaretteId ?? DEFAULT_CIGARETTE_ID),
+        setupMode,
+      ),
+      shooterDr: createInitialDrState(0),
       spectators: new Map<Conn, Spectator>(),
       match: null,
       emptySince: null,
@@ -1014,6 +1176,10 @@ export class Lobby {
       return;
     }
     const joinName = cleanName(msg.name, slot);
+    const joinCig =
+      msg.cigaretteId !== undefined || this.hooks.resolvePlayerCigarette
+        ? this.resolveSeatCigarette(joinName, msg.cigaretteId)
+        : undefined;
     room.seats[slot] = {
       name: joinName,
       token: randomBytes(16).toString('hex'),
@@ -1021,7 +1187,12 @@ export class Lobby {
       ready: false,
       lastEmoteAt: -Infinity,
       ...(isCueStyleId(msg.cueStyle) ? { cueStyle: msg.cueStyle } : {}),
+      ...(joinCig !== undefined ? { cigaretteId: joinCig } : {}),
     };
+    room.disruptionSeats[slot] = createSeatDisruptionState(
+      room.seats[slot]?.cigaretteId ?? DEFAULT_CIGARETTE_ID,
+      room.setupMode,
+    );
     room.seatBags[slot] = this.resolveSeatCueBag(joinName, msg.cueBag);
     room.seatMaintenance[slot] = this.resolveSeatMaintenance(joinName);
     this.seatConn(conn, room, slot);
@@ -1044,6 +1215,12 @@ export class Lobby {
         startingScores: handicapPlan?.enabled ? handicapPlan.startingScores : undefined,
         raceTargets: handicapPlan?.enabled ? handicapPlan.raceTargets : undefined,
       });
+      room.disruptionSeats = createSeatDisruptionStates(
+        room.playerCount,
+        room.seats.map((s) => s?.cigaretteId ?? DEFAULT_CIGARETTE_ID),
+        room.setupMode,
+      );
+      room.shooterDr = createInitialDrState(room.match.state.turn);
       for (let i = 0; i < room.seats.length; i++) this.sendRoom(room, i);
       for (const sp of room.spectators.values()) this.sendSpectatorRoom(room, sp.conn);
     } else {

@@ -1,3 +1,4 @@
+import type { CigaretteBrandId } from '../../shared/cigarettes.ts';
 import type {
   BreakCueId,
   ChalkBrandId,
@@ -45,6 +46,7 @@ export interface Settings {
   tableTier: TableTierId;
   setupMode: SetupMode;
   handGesture: HandGestureId;
+  cigaretteId: CigaretteBrandId;
   volume: number;
   ambience: boolean;
   autoChalk: boolean;
@@ -64,6 +66,7 @@ export const DEFAULT_SETTINGS: Settings = {
   tableTier: 'club',
   setupMode: 'fixed',
   handGesture: 'classic-open',
+  cigaretteId: 'hongtashan',
   volume: 0.8,
   ambience: true,
   autoChalk: false,

@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
+import type { CigaretteBrandId } from '../shared/cigarettes.ts';
 import { FULL_CUE_MAINTENANCE, normalizeMaintenanceState } from '../shared/equipment.ts';
 import type { CueBagSpec, CueMaintenanceState, TableTierId } from '../shared/equipment.ts';
 import {
@@ -23,6 +24,7 @@ import {
   normalizeUsername,
   parseLoadoutPatch,
   parseStoredProfile,
+  sanitizeCigaretteForProfile,
   sanitizeCueBagForProfile,
   tryApplyProgressEvent,
   userKeyToFileSlug,
@@ -175,6 +177,12 @@ export class ProfileStore {
     const normalized = normalizeUsername(rawUsername);
     const existing = normalized ? this.profiles.get(normalized.key) ?? null : null;
     return sanitizeCueBagForProfile(existing, requested);
+  }
+
+  resolveAuthorizedCigarette(rawUsername: unknown, requested?: CigaretteBrandId): CigaretteBrandId {
+    const normalized = normalizeUsername(rawUsername);
+    const existing = normalized ? this.profiles.get(normalized.key) ?? null : null;
+    return sanitizeCigaretteForProfile(existing, requested);
   }
 
   getPlayerMaintenance(rawUsername: unknown): CueMaintenanceState {

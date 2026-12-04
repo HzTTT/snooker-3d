@@ -2,6 +2,8 @@ import { EMOTE_DEFS, isEmoteId } from '../../shared/avatar.ts';
 import type { EmoteId } from '../../shared/avatar.ts';
 import { canPlayCard, getCardDef } from '../../shared/cards.ts';
 import type { CardCategory, CardRarity, CardState } from '../../shared/cards.ts';
+import { CIGARETTE_BRANDS, isCigaretteBrandId } from '../../shared/cigarettes.ts';
+import type { CigaretteBrandId } from '../../shared/cigarettes.ts';
 import { BALL_COLOR, BALL_VALUE, BLACK, PHYS, YELLOW } from '../../shared/constants.ts';
 import { isHonorBadgeVisible } from '../../shared/etiquette.ts';
 import {
@@ -95,6 +97,7 @@ import { formatUnlockNotices } from '../game/account.ts';
 import type { AuthState, UnlockNotice } from '../game/account.ts';
 import { getBridgePostureMeta } from '../game/bridge.ts';
 import type { BridgeAccessoryId, BridgePosture, RestPreference } from '../game/bridge.ts';
+import type { HudDisruptionState } from '../game/disruptionController.ts';
 import type { CameraMode } from '../game/camera.ts';
 import type { FlukePromptView } from '../game/flukeApology.ts';
 import type {
@@ -177,6 +180,7 @@ const UNLOCK_KIND_META: Record<UnlockNotice['kind'], { eyebrow: string; tag: str
   cloth: { eyebrow: 'CLOTH UNLOCKED · 台呢解锁', tag: '台呢' },
   gesture: { eyebrow: 'GESTURE UNLOCKED · 手势解锁', tag: '手势' },
   accessory: { eyebrow: 'ACCESSORY UNLOCKED · 手架解锁', tag: '手架' },
+  cigarette: { eyebrow: 'CIGARETTE UNLOCKED · 香烟藏品解锁', tag: '香烟' },
   trophy: { eyebrow: 'TROPHY EARNED · 荣誉奖杯', tag: '奖杯' },
 };
 
@@ -317,6 +321,16 @@ interface HudNodes {
   readonly emoteBar: HTMLElement;
   readonly emoteBtns: ReadonlyMap<EmoteId, HTMLButtonElement>;
   readonly btnMuteEmotes: HTMLButtonElement;
+  readonly disruptBar: HTMLElement;
+  readonly btnSmokeDisrupt: HTMLButtonElement;
+  readonly smokeStickPaper: HTMLElement;
+  readonly smokeStickEmber: HTMLElement;
+  readonly smokeStickFilter: HTMLElement;
+  readonly smokeStickBand: HTMLElement;
+  readonly smokeLabel: HTMLElement;
+  readonly smokeCount: HTMLElement;
+  readonly btnChalkDust: HTMLButtonElement;
+  readonly chalkDustPct: HTMLElement;
   readonly power: HTMLElement;
   readonly powerTrack: HTMLElement;
   readonly powerLabel: HTMLElement;
@@ -514,6 +528,7 @@ export interface HudActions {
   onSelectClothStyle(id: ClothStyleId): void;
   onSelectHandGesture(id: HandGestureId): void;
   onSelectBridgeAccessory(id: BridgeAccessoryId): void;
+  onSelectCigarette(id: CigaretteBrandId): void;
   onCycleCueStyle(): void;
   onOpenArmory?: () => void;
   onBuyShopItem(itemKey: string): Promise<void>;
@@ -556,6 +571,8 @@ export interface HudActions {
   onLeaveToMenu(): void;
   onSetStance(stance: TableStance): void;
   onTriggerEmote(emote: EmoteId): void;
+  onTriggerSmoke(): void;
+  onTriggerChalkDust(): void;
   onAutoPlace(): void;
   onConfirmPlace(): void;
   onNominate(ball: number): void;
@@ -635,6 +652,7 @@ export interface HudState {
   cuePreviews: Readonly<Partial<Record<CueStyleId, string>>>;
   emoteCooldownUntil: number;
   flukePrompt: FlukePromptView | null;
+  disruption: HudDisruptionState;
 }
 
 export class Hud {
@@ -857,6 +875,27 @@ export class Hud {
           <div class="power-val" data-role="power-val">0.0</div>
         </div>
 
+        <div class="disrupt-bar interactive hidden" data-role="disrupt-bar">
+          <button class="ui-seg disrupt-smoke-btn" data-act="trigger-smoke" data-tip="走到目标球旁吐口薄烟轻微遮挡视线 ([)" data-tip-pos="top">
+            <span class="cig-stick" aria-hidden="true">
+              <span class="cig-filter" data-role="smoke-filter"></span>
+              <span class="cig-band" data-role="smoke-band"></span>
+              <span class="cig-paper" data-role="smoke-paper"></span>
+              <span class="cig-ember" data-role="smoke-ember"></span>
+            </span>
+            <span class="disrupt-label" data-role="smoke-label">红塔山</span>
+            <span class="disrupt-count" data-role="smoke-count">7/7</span>
+            <span class="disrupt-key">[</span>
+          </button>
+          <span class="disrupt-divider" aria-hidden="true"></span>
+          <button class="ui-seg disrupt-chalk-btn" data-act="trigger-chalk-dust" data-tip="走到袋口狂磕巧克块抖出蓝粉雾（与擦粉共用余量，用完不可擦粉）(])" data-tip-pos="top">
+            <span class="chalk-dust-dot" aria-hidden="true"></span>
+            <span>抖蓝粉</span>
+            <span class="disrupt-count" data-role="chalk-dust-pct">100%</span>
+            <span class="disrupt-key">]</span>
+          </button>
+        </div>
+
         <div class="emote-bar interactive hidden" data-role="emote-bar">
           ${emoteBtnsHtml}
           <span class="emote-divider" aria-hidden="true"></span>
@@ -1038,6 +1077,16 @@ export class Hud {
       emoteBar: this.q('[data-role="emote-bar"]'),
       emoteBtns,
       btnMuteEmotes: this.qb('[data-role="emote-bar"] button[data-act="toggle-mute-emotes"]'),
+      disruptBar: this.q('[data-role="disrupt-bar"]'),
+      btnSmokeDisrupt: this.qb('[data-role="disrupt-bar"] button[data-act="trigger-smoke"]'),
+      smokeStickPaper: this.q('[data-role="smoke-paper"]'),
+      smokeStickEmber: this.q('[data-role="smoke-ember"]'),
+      smokeStickFilter: this.q('[data-role="smoke-filter"]'),
+      smokeStickBand: this.q('[data-role="smoke-band"]'),
+      smokeLabel: this.q('[data-role="smoke-label"]'),
+      smokeCount: this.q('[data-role="smoke-count"]'),
+      btnChalkDust: this.qb('[data-role="disrupt-bar"] button[data-act="trigger-chalk-dust"]'),
+      chalkDustPct: this.q('[data-role="chalk-dust-pct"]'),
       power: this.q('[data-role="power"]'),
       powerTrack: this.q('[data-role="power-track"]'),
       powerLabel: this.q('[data-role="power-label"]'),
@@ -1578,6 +1627,7 @@ export class Hud {
       st.settings.cueStyle,
       st.settings.handGesture,
       st.settings.bridgeAccessory,
+      st.settings.cigaretteId,
       st.settings.clothStyle,
       unlocks.unlockedAchievementCount,
       unlocks.totalAchievementCount,
@@ -2340,6 +2390,29 @@ export class Hud {
     }
     this.syncFlukePrompt(st.paused || this.isHubOpen() ? null : st.flukePrompt);
 
+    const d = st.disruption;
+    const showDisruptBar = d.visible && !st.sightFocus;
+    n.disruptBar.classList.toggle('hidden', !showDisruptBar);
+    n.disruptBar.classList.toggle('with-emote', showEmoteBar);
+    if (showDisruptBar) {
+      const brand = CIGARETTE_BRANDS.find((b) => b.id === d.cigaretteId) ?? CIGARETTE_BRANDS[0];
+      const frac = d.puffsTotal > 0 ? Math.max(0.08, d.puffsRemaining / d.puffsTotal) : 0.08;
+      n.smokeStickFilter.style.background = `#${brand.filterColor.toString(16).padStart(6, '0')}`;
+      n.smokeStickBand.style.background = `#${brand.bandColor.toString(16).padStart(6, '0')}`;
+      n.smokeStickPaper.style.background = `#${brand.paperColor.toString(16).padStart(6, '0')}`;
+      n.smokeStickPaper.style.width = d.stubbedOut ? '2px' : `${Math.round(frac * 24)}px`;
+      n.smokeStickEmber.classList.toggle('is-out', d.stubbedOut);
+      n.btnSmokeDisrupt.classList.toggle('is-stubbed', d.stubbedOut);
+      n.btnSmokeDisrupt.disabled = !d.canSmoke;
+      n.smokeLabel.textContent = d.stubbedOut ? `${d.brandShortLabel}·已掐灭` : d.brandShortLabel;
+      n.smokeCount.textContent = `${d.puffsRemaining}/${d.puffsTotal}`;
+
+      const stockPct = Math.round(d.chalkStock * 100);
+      n.btnChalkDust.disabled = !d.canDustChalk;
+      n.btnChalkDust.classList.toggle('is-empty', stockPct <= 0);
+      n.chalkDustPct.textContent = stockPct <= 0 ? '已磕光' : `${stockPct}%`;
+    }
+
     const showPracticeUtils = st.mode === 'practice';
     const hasAnyUtil = st.canReplay || showPracticeUtils || isChallengeMode;
     n.toolbarUtils.classList.toggle('hidden', !hasAnyUtil);
@@ -2565,6 +2638,7 @@ export class Hud {
             <span class="kbd">左侧拉杆</span><span>下拉蓄力松开出杆，推回顶部或点取消</span>
             <span class="kbd">右下白球</span><span>展开调整击球点加塞与球杆仰角</span>
             <span class="kbd">精调 / 聚焦</span><span>慢速微调瞄准或贴杆收窄视野</span>
+            <span class="kbd">吐烟 / 抖蓝粉</span><span>回合外轻遮目标球或袋口（抖粉共擦粉余量）</span>
             <span class="kbd">拖动摆球</span><span>自由球时拖动预览，点确认落位</span>
           `
           : `
@@ -2577,6 +2651,7 @@ export class Hud {
             <span class="kbd">Q / E</span><span>抬高 / 降低球杆仰角</span>
             <span class="kbd">1 / 2 / Tab</span><span>环视 / 伏身瞄准（等待时导播）/ 俯视全局</span>
             <span class="kbd">5 - 9</span><span>发送表情（催促 / 嘲讽 / 鼓掌 / 摊手 / 摆手致歉）</span>
+            <span class="kbd">[ / ]</span><span>回合外干扰：目标球旁吐薄烟 / 袋口抖蓝粉</span>
             <span class="kbd">R / Z</span><span>回放上一杆 / 练习模式撤销</span>
           `;
 
@@ -3173,6 +3248,7 @@ export class Hud {
     const clothStatusMap = new Map(unlocks.cloths.map((c) => [c.id, c]));
     const gestureStatusMap = new Map(unlocks.gestures.map((g) => [g.id, g]));
     const accStatusMap = new Map(unlocks.accessories.map((a) => [a.id, a]));
+    const cigStatusMap = new Map(unlocks.cigarettes.map((c) => [c.id, c]));
 
     const cueCards = CUE_STYLES.map((cue) => {
       const status = cueStatusMap.get(cue.id);
@@ -3414,9 +3490,54 @@ export class Hud {
       `;
     }).join('');
 
+    const cigCards = CIGARETTE_BRANDS.map((cig) => {
+      const status = cigStatusMap.get(cig.id);
+      const unlocked = Boolean(status?.unlocked);
+      const equipped = st.settings.cigaretteId === cig.id;
+      const actionHtml = this.renderShopActionHtml(
+        equipped,
+        unlocked,
+        `data-equip-cigarette="${cig.id}"`,
+        status,
+        chips,
+        loggedIn,
+      );
+      const filterHex = `#${cig.filterColor.toString(16).padStart(6, '0')}`;
+      const bandHex = `#${cig.bandColor.toString(16).padStart(6, '0')}`;
+      const paperHex = `#${cig.paperColor.toString(16).padStart(6, '0')}`;
+      return `
+        <div class="armory-card ${equipped ? 'equipped' : ''} ${unlocked ? '' : 'locked'}">
+          <div class="cig-swatch" aria-hidden="true">
+            <span class="cig-swatch-stick">
+              <span class="cig-filter" style="background:${filterHex}"></span>
+              <span class="cig-band" style="background:${bandHex}"></span>
+              <span class="cig-paper" style="background:${paperHex};width:34px"></span>
+              <span class="cig-ember"></span>
+            </span>
+            <span class="cig-smoke-badge" style="border-color:${cig.smoke.primaryHex};color:${cig.smoke.primaryHex}">${cig.smoke.styleLabelZh}</span>
+          </div>
+          <div class="armory-head">
+            <div>
+              <div class="armory-title"><span class="armory-tag">耐抽 ${cig.puffsPerFrame} 口</span>${cig.label}</div>
+              <div class="armory-sub">${cig.subtitle}</div>
+            </div>
+            ${actionHtml}
+          </div>
+          ${!unlocked && status ? renderUnlockProgressHtml(status) : ''}
+        </div>
+      `;
+    }).join('');
+
     const countUnlocked = (arr: readonly { unlocked: boolean }[]) => arr.filter((x) => x.unlocked).length;
 
     return `
+      <div class="drawer-section">
+        <div class="drawer-section-head">
+          <h3>香烟藏品 (Cigarettes · 耐抽口数与烟雾风格各异，仅限奖励解锁)</h3>
+          <span>已解锁 ${countUnlocked(unlocks.cigarettes)} / ${CIGARETTE_BRANDS.length}</span>
+        </div>
+        <div class="armory-grid">${cigCards}</div>
+      </div>
       <div class="drawer-section">
         <div class="drawer-section-head">
           <h3>主战球杆 (Playing Cue)</h3>
@@ -4308,6 +4429,10 @@ export class Hud {
         this.actions.onSelectBridgeAccessory(btn.dataset.equipAccessory);
         return;
       }
+      if (btn.dataset.equipCigarette && isCigaretteBrandId(btn.dataset.equipCigarette)) {
+        this.actions.onSelectCigarette(btn.dataset.equipCigarette);
+        return;
+      }
       if (btn.dataset.cue && isCueStyleId(btn.dataset.cue)) {
         this.actions.onSelectCueStyle(btn.dataset.cue);
         return;
@@ -4545,6 +4670,12 @@ export class Hud {
           break;
         case 'toggle-mute-emotes':
           this.actions.onUpdateSettings({ muteOpponentEmotes: !this.currentMuteOpponentEmotes });
+          break;
+        case 'trigger-smoke':
+          this.actions.onTriggerSmoke();
+          break;
+        case 'trigger-chalk-dust':
+          this.actions.onTriggerChalkDust();
           break;
         case 'cycle-rest':
           this.actions.onCycleRestPreference();

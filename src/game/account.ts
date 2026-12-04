@@ -24,6 +24,11 @@ import type {
 import { getTourEvent, getTrophyDef, isTrophyId } from '../../shared/modes.ts';
 import type { TourEventId, TrophyId } from '../../shared/modes.ts';
 import {
+  getCigaretteBrand,
+  isCigaretteBrandId,
+} from '../../shared/cigarettes.ts';
+import type { CigaretteBrandId } from '../../shared/cigarettes.ts';
+import {
   DEFAULT_LOADOUT,
   SHOP_PRICES,
   applyLoadoutPatch,
@@ -95,6 +100,7 @@ export interface UnlockNotice {
     | 'cloth'
     | 'gesture'
     | 'accessory'
+    | 'cigarette'
     | 'trophy';
   title: string;
   subtitle: string;
@@ -148,6 +154,7 @@ export function hasNewlyUnlocked(newly: NewlyUnlocked): boolean {
     newly.cloths.length > 0 ||
     newly.gestures.length > 0 ||
     newly.accessories.length > 0 ||
+    (newly.cigarettes?.length ?? 0) > 0 ||
     newly.trophies.length > 0
   );
 }
@@ -161,6 +168,7 @@ function mergeUnique<T extends string>(a: readonly T[], b: readonly T[]): T[] {
 }
 
 export function mergeNewlyUnlocked(a: NewlyUnlocked, b: NewlyUnlocked): NewlyUnlocked {
+  const cigarettes = mergeUnique(a.cigarettes ?? [], b.cigarettes ?? []);
   return {
     achievements: mergeUnique(a.achievements, b.achievements),
     cues: mergeUnique(a.cues, b.cues),
@@ -171,6 +179,7 @@ export function mergeNewlyUnlocked(a: NewlyUnlocked, b: NewlyUnlocked): NewlyUnl
     cloths: mergeUnique(a.cloths, b.cloths),
     gestures: mergeUnique(a.gestures, b.gestures),
     accessories: mergeUnique(a.accessories, b.accessories),
+    ...(cigarettes.length > 0 ? { cigarettes } : {}),
     trophies: mergeUnique(a.trophies, b.trophies),
     chipsDelta: a.chipsDelta + b.chipsDelta,
   };
@@ -218,6 +227,10 @@ export function formatUnlockNotices(newly: NewlyUnlocked): UnlockNotice[] {
     const def = getHandAccessory(id);
     notices.push({ kind: 'accessory', title: def.label, subtitle: def.subtitle });
   }
+  for (const id of newly.cigarettes ?? []) {
+    const def = getCigaretteBrand(id);
+    notices.push({ kind: 'cigarette', title: def.label, subtitle: def.subtitle });
+  }
   return notices;
 }
 
@@ -264,6 +277,9 @@ function parseProgressApplyResponse(raw: unknown): ProgressApplyResult | null {
         cloths: parseTypedIdArray<ClothStyleId>(newlyRaw.cloths, isClothStyleId),
         gestures: parseTypedIdArray<HandGestureId>(newlyRaw.gestures, isHandGestureId),
         accessories: parseTypedIdArray<HandAccessoryId>(newlyRaw.accessories, isHandAccessoryId),
+        ...(Array.isArray(newlyRaw.cigarettes)
+          ? { cigarettes: parseTypedIdArray<CigaretteBrandId>(newlyRaw.cigarettes, isCigaretteBrandId) }
+          : {}),
         trophies: parseTypedIdArray<TrophyId>(newlyRaw.trophies, isTrophyId),
         chipsDelta:
           typeof newlyRaw.chipsDelta === 'number' && Number.isFinite(newlyRaw.chipsDelta)
@@ -633,7 +649,8 @@ export class AccountManager {
       patch.restStyle === undefined &&
       patch.clothStyle === undefined &&
       patch.handGesture === undefined &&
-      patch.bridgeAccessory === undefined
+      patch.bridgeAccessory === undefined &&
+      patch.cigaretteId === undefined
     ) {
       return { ok: false, error: 'invalid', message: '未提供有效的装备变更' };
     }
@@ -650,7 +667,8 @@ export class AccountManager {
           unlocks.rests.find((c) => c.id === applied.item) ??
           unlocks.cloths.find((c) => c.id === applied.item) ??
           unlocks.gestures.find((g) => g.id === applied.item) ??
-          unlocks.accessories.find((a) => a.id === applied.item);
+          unlocks.accessories.find((a) => a.id === applied.item) ??
+          unlocks.cigarettes.find((c) => c.id === applied.item);
         return {
           ok: false,
           error: 'locked',

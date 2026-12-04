@@ -2,10 +2,30 @@ import { EMOTE_COOLDOWN_MS } from '../../shared/avatar.ts';
 import type { AvatarActivity, EmoteEvent, EmoteId, SeatPresence } from '../../shared/avatar.ts';
 import { canPlayCard } from '../../shared/cards.ts';
 import { CHALK_AI_THRESHOLD, CHALK_INITIAL } from '../../shared/chalk.ts';
+import { CIGARETTE_BRAND_IDS, DEFAULT_CIGARETTE_ID } from '../../shared/cigarettes.ts';
+import type { CigaretteBrandId } from '../../shared/cigarettes.ts';
+import {
+  CHALK_STOCK_INITIAL,
+  chalkStockCostForTipRub,
+  consumeChalkStock,
+  createInitialDrState,
+  createSeatDisruptionState,
+  createSeatDisruptionStates,
+  validateAndConsumeDisruption,
+} from '../../shared/disruption.ts';
+import type {
+  DisruptionEvent,
+  DisruptionKind,
+  DisruptionSightline,
+  SeatDisruptionState,
+  ShooterDrState,
+} from '../../shared/disruption.ts';
 import {
   DEFAULT_CUE_BAG,
   FULL_CUE_MAINTENANCE,
+  getChalkBrand,
   normalizeMaintenanceState,
+  resolveTableSpec,
 } from '../../shared/equipment.ts';
 import type {
   CueBagSpec,
@@ -59,6 +79,7 @@ export interface RoomSnapshot {
   presences?: (SeatPresence | null)[];
   pendingFluke?: PendingFlukeAck | null;
   serverNow?: number;
+  disruptionSeats?: SeatDisruptionState[];
 }
 
 export interface SessionCallbacks {
@@ -73,7 +94,9 @@ export interface SessionCallbacks {
   onEmote?(event: EmoteEvent): void;
   onFlukePending?(pending: PendingFlukeAck | null, serverNow?: number): void;
   onEtiquette?(event: EtiquetteResolutionEvent): void;
-  onChalk?(seat: number, chalk: number): void;
+  onDisrupt?(event: DisruptionEvent, seatState: SeatDisruptionState, chalkStock?: number[]): void;
+  onDisruptRejected?(reason: string): void;
+  onChalk?(seat: number, chalk: number, chalkStock?: number): void;
   onCardPlayed?(seat: number, cardId: string, state: GameState): void;
   onReject(state: GameState | null): void;
   onError(code: RoomError | 'disconnected'): void;
@@ -104,7 +127,16 @@ export interface GameSession {
   sendPose(pose: Pose): void;
   sendPresence(presence: SeatPresence): void;
   sendEmote(emote: EmoteId): void;
-  sendLoadout?(cueStyle: CueStyleId): void;
+  disrupt?(
+    kind: DisruptionKind,
+    targetBall?: number,
+    pocketId?: number,
+    sight?: DisruptionSightline,
+    actorSeat?: number,
+    shooterActivity?: string,
+  ): boolean;
+  getDisruptionStates?(): readonly SeatDisruptionState[];
+  sendLoadout?(cueStyle?: CueStyleId, cigaretteId?: CigaretteBrandId): void;
   triggerAiReaction?(calls: readonly Call[], shooterSeat: number): void;
   setSeatMaintenance?(seat: number, maintenance: CueMaintenanceState): void;
   syncSportsmanship?(sr: SportsmanshipState): void;
@@ -120,6 +152,7 @@ export interface LocalSessionOptions {
   variant?: GameVariant;
   playerCount?: number;
   localCueStyle?: CueStyleId;
+  localCigaretteId?: CigaretteBrandId;
   tableTier?: TableTierId;
   setupMode?: SetupMode;
   seatBags?: readonly CueBagSpec[];
@@ -141,6 +174,7 @@ function cloneState(s: GameState): GameState {
     consecFouls: s.consecFouls.slice(),
     lastDeltas: s.lastDeltas.slice(),
     chalk: s.chalk.slice(),
+    ...(s.chalkStock ? { chalkStock: s.chalkStock.slice() } : {}),
     snapshot: s.snapshot
       ? { ...s.snapshot, xz: s.snapshot.xz.slice(), on: s.snapshot.on.slice(), chalk: s.snapshot.chalk.slice() }
       : null,
@@ -208,6 +242,8 @@ export class LocalSession implements GameSession {
   private localSrRating: number;
   private localSnubStreak: number;
   private readonly lastEmoteAt: number[] = [];
+  private disruptionSeats: SeatDisruptionState[] = [];
+  private shooterDr: ShooterDrState = createInitialDrState(0);
   private aiPresenceSeq = 0;
   private humanPotRun = 0;
   private disposed = false;
@@ -246,6 +282,8 @@ export class LocalSession implements GameSession {
     this.localSnubStreak = options?.initialSportsmanship?.recentSnubStreak ?? 0;
 
     const seed = Math.floor(Math.random() * 0xffffffff);
+    const isChallengeMode =
+      this.customModeTag === 'exam' || this.customModeTag === 'ghost' || this.customModeTag === 'daily';
     this.match = new Match(bestOf, seed, {
       variant,
       playerCount,
@@ -253,6 +291,7 @@ export class LocalSession implements GameSession {
       setupMode: this.setupMode,
       seatBags: this.seatBags,
       seatMaintenance: this.seatMaintenance,
+      infiniteChalkStock: isChallengeMode,
     });
     if (options?.initialState) {
       this.match.state = cloneState(options.initialState);
@@ -273,16 +312,24 @@ export class LocalSession implements GameSession {
         online: true,
         ready: false,
         cueStyle: options?.localCueStyle ?? bagCueStyle(0) ?? 'classic',
+        cigaretteId: options?.localCigaretteId ?? DEFAULT_CIGARETTE_ID,
       },
     ];
     for (let i = 1; i < playerCount; i++) {
       const customOpponent = options?.opponentNames?.[i - 1]?.trim();
       const styles = AI_CUE_STYLES[difficulty];
+      const aiCigarette =
+        difficulty === 'pro'
+          ? 'zhonghua'
+          : difficulty === 'county'
+            ? 'furongwang'
+            : CIGARETTE_BRAND_IDS[i % 3];
       if (customOpponent) {
         players.push({
           name: customOpponent,
           online: true,
           ready: false,
+          cigaretteId: aiCigarette,
           ...(mode === 'ai'
             ? { cueStyle: bagCueStyle(i) ?? styles[(i - 1) % styles.length] }
             : {}),
@@ -292,6 +339,7 @@ export class LocalSession implements GameSession {
           name: playerCount === 2 ? 'Practice' : `Practice ${i}`,
           online: true,
           ready: false,
+          cigaretteId: aiCigarette,
         });
       } else {
         const names = AI_NAMES[difficulty];
@@ -300,10 +348,17 @@ export class LocalSession implements GameSession {
           online: true,
           ready: false,
           cueStyle: bagCueStyle(i) ?? styles[(i - 1) % styles.length],
+          cigaretteId: aiCigarette,
         });
       }
     }
     this.players = players;
+    this.disruptionSeats = createSeatDisruptionStates(
+      playerCount,
+      players.map((p) => p.cigaretteId ?? DEFAULT_CIGARETTE_ID),
+      this.setupMode,
+    );
+    this.shooterDr = createInitialDrState(this.state.turn);
 
     this.cb.onRoom({
       code: this.customModeTag ?? (mode === 'practice' ? 'PRACTICE' : 'VS-AI'),
@@ -321,6 +376,7 @@ export class LocalSession implements GameSession {
       players: this.players,
       spectators: this.spectators,
       state: this.state,
+      disruptionSeats: this.disruptionSeats.slice(),
     });
   }
 
@@ -445,6 +501,12 @@ export class LocalSession implements GameSession {
     }
     const nextState = this.match.next();
     if (!nextState) return;
+    this.disruptionSeats = createSeatDisruptionStates(
+      this.playerCount,
+      this.players.map((p) => p.cigaretteId ?? DEFAULT_CIGARETTE_ID),
+      this.setupMode,
+    );
+    this.shooterDr = createInitialDrState(nextState.turn);
     this.state = cloneState(nextState);
     this.cb.onFrame(this.state);
     if (this.mode === 'ai' && this.state.phase !== 'over' && this.state.turn !== this.seat) {
@@ -455,9 +517,12 @@ export class LocalSession implements GameSession {
   chalk(amount: number): void {
     if (this.disposed) return;
     const next = this.match.chalk(this.seat, amount);
-    if (next === null) return;
+    if (next === null) {
+      this.cb.onDisruptRejected?.('no_chalk_stock');
+      return;
+    }
     this.state = cloneState(this.match.state);
-    this.cb.onChalk?.(this.seat, next);
+    this.cb.onChalk?.(this.seat, next, this.state.chalkStock?.[this.seat]);
   }
 
   playCard(cardId: string): void {
@@ -495,9 +560,92 @@ export class LocalSession implements GameSession {
     }
   }
 
-  sendLoadout(cueStyle: CueStyleId): void {
+  disrupt(
+    kind: DisruptionKind,
+    targetBall?: number,
+    pocketId?: number,
+    sight?: DisruptionSightline,
+    actorSeat: number = this.seat,
+    shooterActivity?: string,
+  ): boolean {
+    if (this.disposed) return false;
+    const activeTurn = this.match.state.turn;
+    const effectiveSight: DisruptionSightline = sight ?? {
+      cueX: this.match.state.xz[0] ?? 0,
+      cueZ: this.match.state.xz[1] ?? 0,
+      dirX: 1,
+      dirZ: 0,
+      active: false,
+    };
+    const tableSpec = resolveTableSpec(this.variant, this.tableTier);
+    const chalkColorHex = getChalkBrand(this.seatBags[actorSeat]?.chalkId).color;
+    const chalkStock = this.match.state.chalkStock?.[actorSeat] ?? CHALK_STOCK_INITIAL;
+    const validated = validateAndConsumeDisruption({
+      seat: actorSeat,
+      kind,
+      seatStates: this.disruptionSeats,
+      drState: this.shooterDr,
+      shooterSeat: activeTurn,
+      shooterActivity,
+      phaseOver: this.match.state.phase === 'over',
+      chalkStock,
+      chalkColorHex,
+      xz: this.match.state.xz,
+      on: this.match.state.on,
+      spec: tableSpec,
+      sight: effectiveSight,
+      nowMs: Date.now(),
+      bypassDr: this.mode === 'practice',
+      allowShooterSelf: this.mode === 'practice' && this.customModeTag === null,
+      setupMode: this.setupMode,
+      preferredBall: targetBall,
+      preferredPocket: pocketId,
+    });
+    if (!validated.ok) {
+      if (actorSeat === this.seat) {
+        this.cb.onDisruptRejected?.(validated.reason);
+      }
+      return false;
+    }
+    if (kind === 'chalk_dust' && this.match.dustChalk(actorSeat) === null) {
+      if (actorSeat === this.seat) {
+        this.cb.onDisruptRejected?.('no_chalk_stock');
+      }
+      return false;
+    }
+    this.disruptionSeats[actorSeat] = validated.nextSeatState;
+    this.shooterDr = validated.nextDrState;
+    this.state = cloneState(this.match.state);
+    this.cb.onDisrupt?.(validated.event, validated.nextSeatState, this.state.chalkStock?.slice());
+    return true;
+  }
+
+  getDisruptionStates(): readonly SeatDisruptionState[] {
+    return this.disruptionSeats.slice();
+  }
+
+  sendLoadout(cueStyle?: CueStyleId, cigaretteId?: CigaretteBrandId): void {
     if (this.disposed || !this.players[0]) return;
-    this.players = this.players.map((p, i) => (i === 0 ? { ...p, cueStyle } : p));
+    this.players = this.players.map((p, i) =>
+      i === 0
+        ? {
+            ...p,
+            ...(cueStyle !== undefined ? { cueStyle } : {}),
+            ...(cigaretteId !== undefined ? { cigaretteId } : {}),
+          }
+        : p,
+    );
+    if (cigaretteId !== undefined) {
+      const cur = this.disruptionSeats[0];
+      if (!cur || (!cur.stubbedOut && cur.puffsRemaining === cur.puffsTotal)) {
+        const nextState = createSeatDisruptionState(cigaretteId, this.setupMode);
+        this.disruptionSeats[0] = {
+          ...nextState,
+          lastActionAt: cur?.lastActionAt ?? 0,
+          busyUntil: cur?.busyUntil ?? 0,
+        };
+      }
+    }
     this.cb.onPlayers(this.players);
   }
 
@@ -589,6 +737,12 @@ export class LocalSession implements GameSession {
     this.undoStack.length = 0;
     const seed = Math.floor(Math.random() * 0xffffffff);
     const fresh = createDrillState(drill, seed, this.variant, this.playerCount);
+    this.disruptionSeats = createSeatDisruptionStates(
+      this.playerCount,
+      this.players.map((p) => p.cigaretteId ?? DEFAULT_CIGARETTE_ID),
+      this.setupMode,
+    );
+    this.shooterDr = createInitialDrState(fresh.turn);
     this.match.state = cloneState(fresh);
     this.state = cloneState(fresh);
     this.cb.onFrame(this.state);
@@ -603,6 +757,12 @@ export class LocalSession implements GameSession {
     this.cb.onFlukePending?.(null);
     this.undoStack.length = 0;
     const fresh = cloneState(state);
+    this.disruptionSeats = createSeatDisruptionStates(
+      this.playerCount,
+      this.players.map((p) => p.cigaretteId ?? DEFAULT_CIGARETTE_ID),
+      this.setupMode,
+    );
+    this.shooterDr = createInitialDrState(fresh.turn);
     this.match.state = cloneState(fresh);
     this.state = fresh;
     this.cb.onFrame(cloneState(fresh));
@@ -823,7 +983,8 @@ export class LocalSession implements GameSession {
         }, 65);
       };
 
-      if ((this.match.state.chalk[activeSeat] ?? CHALK_INITIAL) < CHALK_AI_THRESHOLD) {
+      const aiStock = this.match.state.chalkStock?.[activeSeat] ?? CHALK_STOCK_INITIAL;
+      if ((this.match.state.chalk[activeSeat] ?? CHALK_INITIAL) < CHALK_AI_THRESHOLD && (this.match.infiniteChalkStock || aiStock > 0)) {
         let chalkStep = 0;
         const chalkSteps = 8;
         this.aiChalkTimer = setInterval(() => {
@@ -859,7 +1020,7 @@ export class LocalSession implements GameSession {
             const next = this.match.chalk(activeSeat, 1);
             if (next !== null) {
               this.state = cloneState(this.match.state);
-              this.cb.onChalk?.(activeSeat, next);
+              this.cb.onChalk?.(activeSeat, next, this.state.chalkStock?.[activeSeat]);
             }
             startAimSequence();
           }
@@ -870,6 +1031,18 @@ export class LocalSession implements GameSession {
       startAimSequence();
     }, 480 + Math.max(0, extraDelayMs));
   }
+}
+
+function rebaseDisruptionStateToLocal(
+  state: SeatDisruptionState,
+  serverNow?: number,
+): SeatDisruptionState {
+  const ref = typeof serverNow === 'number' && Number.isFinite(serverNow) ? serverNow : Date.now();
+  const remainingMs = state.busyUntil > ref ? Math.min(60_000, state.busyUntil - ref) : 0;
+  return {
+    ...state,
+    busyUntil: remainingMs > 0 ? Date.now() + remainingMs : 0,
+  };
 }
 
 const SESSION_KEY = 'snooker_online_seat';
@@ -916,8 +1089,16 @@ export type OnlineConnectAction =
       handicap?: boolean;
       cueBag?: CueBagSpec;
       cueStyle?: CueStyleId;
+      cigaretteId?: CigaretteBrandId;
     }
-  | { kind: 'join'; name: string; code: string; cueBag?: CueBagSpec; cueStyle?: CueStyleId }
+  | {
+      kind: 'join';
+      name: string;
+      code: string;
+      cueBag?: CueBagSpec;
+      cueStyle?: CueStyleId;
+      cigaretteId?: CigaretteBrandId;
+    }
   | { kind: 'spectate'; name: string; code: string }
   | { kind: 'rejoin'; code: string; token: string; name?: string };
 
@@ -952,6 +1133,7 @@ export class OnlineSession implements GameSession {
   private disposed = false;
   private replaced = false;
   private rttMs = 0;
+  private disruptionSeats: SeatDisruptionState[] = [];
 
   constructor(action: OnlineConnectAction, cb: SessionCallbacks) {
     this.cb = cb;
@@ -1026,9 +1208,33 @@ export class OnlineSession implements GameSession {
     this.send({ t: 'emote', emote });
   }
 
-  sendLoadout(cueStyle: CueStyleId): void {
+  disrupt(
+    kind: DisruptionKind,
+    targetBall?: number,
+    pocketId?: number,
+  ): boolean {
+    if (this.role !== 'player') return false;
+    this.send({
+      t: 'disrupt',
+      kind,
+      ...(targetBall !== undefined ? { targetBall } : {}),
+      ...(pocketId !== undefined ? { pocketId } : {}),
+    });
+    return true;
+  }
+
+  getDisruptionStates(): readonly SeatDisruptionState[] {
+    return this.disruptionSeats.slice();
+  }
+
+  sendLoadout(cueStyle?: CueStyleId, cigaretteId?: CigaretteBrandId): void {
     if (this.role !== 'player') return;
-    this.send({ t: 'loadout', cueStyle });
+    if (cueStyle === undefined && cigaretteId === undefined) return;
+    this.send({
+      t: 'loadout',
+      ...(cueStyle !== undefined ? { cueStyle } : {}),
+      ...(cigaretteId !== undefined ? { cigaretteId } : {}),
+    });
   }
 
   dispose(): void {
@@ -1075,6 +1281,7 @@ export class OnlineSession implements GameSession {
           handicap: action.handicap,
           cueBag: action.cueBag,
           ...(action.cueStyle !== undefined ? { cueStyle: action.cueStyle } : {}),
+          ...(action.cigaretteId !== undefined ? { cigaretteId: action.cigaretteId } : {}),
         });
       } else if (action.kind === 'join') {
         this.send({
@@ -1084,6 +1291,7 @@ export class OnlineSession implements GameSession {
           code: action.code,
           cueBag: action.cueBag,
           ...(action.cueStyle !== undefined ? { cueStyle: action.cueStyle } : {}),
+          ...(action.cigaretteId !== undefined ? { cigaretteId: action.cigaretteId } : {}),
         });
       } else if (action.kind === 'spectate') {
         this.send({ t: 'spectate', v: PROTOCOL, name: action.name, code: action.code });
@@ -1160,6 +1368,13 @@ export class OnlineSession implements GameSession {
         this.players = msg.players;
         this.spectators = msg.spectators;
         this.state = msg.state;
+        this.disruptionSeats = Array.isArray(msg.disruptionSeats)
+          ? msg.disruptionSeats.map((s) => rebaseDisruptionStateToLocal(s, msg.serverNow))
+          : createSeatDisruptionStates(
+              msg.playerCount,
+              msg.players.map((p) => p.cigaretteId ?? DEFAULT_CIGARETTE_ID),
+              this.setupMode,
+            );
         if (msg.role === 'player') {
           try {
             sessionStorage.setItem(
@@ -1191,11 +1406,17 @@ export class OnlineSession implements GameSession {
           ...(msg.presences !== undefined ? { presences: msg.presences } : {}),
           ...(roomFluke ? { pendingFluke: roomFluke } : msg.pendingFluke === null ? { pendingFluke: null } : {}),
           ...(roomServerNow !== undefined ? { serverNow: roomServerNow } : {}),
+          disruptionSeats: this.disruptionSeats.slice(),
         });
         this.cb.onFlukePending?.(roomFluke, roomServerNow);
         return;
       case 'players':
         this.players = msg.players;
+        if (Array.isArray(msg.disruptionSeats)) {
+          this.disruptionSeats = msg.disruptionSeats.map((s) =>
+            rebaseDisruptionStateToLocal(s, msg.serverNow),
+          );
+        }
         this.cb.onPlayers(msg.players);
         return;
       case 'spectators':
@@ -1205,6 +1426,11 @@ export class OnlineSession implements GameSession {
       case 'frame':
         this.state = msg.state;
         this.cb.onFlukePending?.(null);
+        this.disruptionSeats = createSeatDisruptionStates(
+          this.playerCount,
+          this.players.map((p) => p.cigaretteId ?? DEFAULT_CIGARETTE_ID),
+          this.setupMode,
+        );
         this.cb.onFrame(msg.state);
         return;
       case 'shot': {
@@ -1254,12 +1480,36 @@ export class OnlineSession implements GameSession {
         }
         return;
       }
+      case 'disrupt': {
+        const rebased = rebaseDisruptionStateToLocal(msg.seatState, msg.serverNow);
+        if (msg.event.seat >= 0 && msg.event.seat < this.disruptionSeats.length) {
+          this.disruptionSeats[msg.event.seat] = rebased;
+        }
+        if (this.state && Array.isArray(msg.chalkStock)) {
+          this.state = { ...this.state, chalkStock: msg.chalkStock.slice() };
+        }
+        this.cb.onDisrupt?.(msg.event, rebased, msg.chalkStock?.slice());
+        return;
+      }
       case 'chalk':
         if (this.state && msg.seat >= 0 && msg.seat < this.state.chalk.length) {
+          const prevTip = this.state.chalk[msg.seat] ?? CHALK_INITIAL;
           const chalk = this.state.chalk.slice();
           chalk[msg.seat] = msg.chalk;
-          this.state = { ...this.state, chalk };
-          this.cb.onChalk?.(msg.seat, msg.chalk);
+          const chalkStock = this.state.chalkStock
+            ? this.state.chalkStock.slice()
+            : new Array<number>(this.state.chalk.length).fill(CHALK_STOCK_INITIAL);
+          if (typeof msg.chalkStock === 'number' && Number.isFinite(msg.chalkStock)) {
+            chalkStock[msg.seat] = msg.chalkStock;
+          } else {
+            const applied = Math.max(0, msg.chalk - prevTip);
+            chalkStock[msg.seat] = consumeChalkStock(
+              chalkStock[msg.seat] ?? CHALK_STOCK_INITIAL,
+              chalkStockCostForTipRub(prevTip, applied),
+            );
+          }
+          this.state = { ...this.state, chalk, chalkStock };
+          this.cb.onChalk?.(msg.seat, msg.chalk, chalkStock[msg.seat]);
         }
         return;
       case 'card_played':

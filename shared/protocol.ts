@@ -1,4 +1,6 @@
 import type { AvatarActivity, EmoteEvent, EmoteId, SeatPresence } from './avatar.ts';
+import type { CigaretteBrandId } from './cigarettes.ts';
+import type { DisruptionEvent, DisruptionKind, SeatDisruptionState } from './disruption.ts';
 import type { CueBagSpec, CueMaintenanceState, SetupMode, TableTierId } from './equipment.ts';
 import type { EtiquetteResolutionEvent, PendingFlukeAck } from './etiquette.ts';
 import type { ShotCmd, ShotResult } from './match.ts';
@@ -29,6 +31,7 @@ export interface PlayerInfo {
   online: boolean;
   ready: boolean;
   cueStyle?: CueStyleId;
+  cigaretteId?: CigaretteBrandId;
 }
 
 export interface SpectatorInfo {
@@ -50,8 +53,17 @@ export type ClientMsg =
       handicap?: boolean;
       cueBag?: CueBagSpec;
       cueStyle?: CueStyleId;
+      cigaretteId?: CigaretteBrandId;
     }
-  | { t: 'join'; v: number; name: string; code: string; cueBag?: CueBagSpec; cueStyle?: CueStyleId }
+  | {
+      t: 'join';
+      v: number;
+      name: string;
+      code: string;
+      cueBag?: CueBagSpec;
+      cueStyle?: CueStyleId;
+      cigaretteId?: CigaretteBrandId;
+    }
   | { t: 'spectate'; v: number; name: string; code: string }
   | { t: 'rejoin'; v: number; code: string; token: string }
   | { t: 'shoot'; cmd: ShotCmd }
@@ -61,7 +73,8 @@ export type ClientMsg =
   | { t: 'pose'; p: Pose }
   | { t: 'presence'; p: SeatPresence }
   | { t: 'emote'; emote: EmoteId }
-  | { t: 'loadout'; cueStyle: CueStyleId }
+  | { t: 'disrupt'; kind: DisruptionKind; targetBall?: number; pocketId?: number }
+  | { t: 'loadout'; cueStyle?: CueStyleId; cigaretteId?: CigaretteBrandId }
   | { t: 'chalk'; amount: number }
   | { t: 'play_card'; cardId: string }
   | { t: 'ping'; ts: number };
@@ -83,6 +96,7 @@ export type RoomMsg = {
   state: GameState | null;
   presences?: (SeatPresence | null)[];
   pendingFluke?: PendingFlukeAck | null;
+  disruptionSeats?: SeatDisruptionState[];
   serverNow?: number;
 } & (
   | { role: 'player'; seat: number; token: string }
@@ -91,7 +105,7 @@ export type RoomMsg = {
 
 export type ServerMsg =
   | RoomMsg
-  | { t: 'players'; players: PlayerInfo[] }
+  | { t: 'players'; players: PlayerInfo[]; disruptionSeats?: SeatDisruptionState[]; serverNow?: number }
   | { t: 'spectators'; spectators: SpectatorInfo[] }
   | { t: 'frame'; state: GameState }
   | {
@@ -110,7 +124,14 @@ export type ServerMsg =
   | { t: 'presence'; seat: number; p: SeatPresence }
   | { t: 'emote'; seat: number; emote: EmoteId; ts: number }
   | { t: 'etiquette'; event: EtiquetteResolutionEvent }
-  | { t: 'chalk'; seat: number; chalk: number }
+  | {
+      t: 'disrupt';
+      event: DisruptionEvent;
+      seatState: SeatDisruptionState;
+      chalkStock?: number[];
+      serverNow?: number;
+    }
+  | { t: 'chalk'; seat: number; chalk: number; chalkStock?: number }
   | { t: 'card_played'; seat: number; cardId: string; state: GameState }
   | { t: 'error'; code: RoomError }
   | { t: 'pong'; ts: number };

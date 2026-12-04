@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
+import type { CigaretteBrandId } from '../../shared/cigarettes.ts';
+import type { DisruptionKind, SeatDisruptionState } from '../../shared/disruption.ts';
 import type { CueStyleId } from '../../shared/progression.ts';
 import type { PlayerInfo } from '../../shared/protocol.ts';
 import { isPointInSightlineCone } from '../game/smartZones.ts';
@@ -10,9 +12,17 @@ import {
   AVATAR_DIMENSIONS,
   HUMANOID_BONES,
   REST_SHAFT_LEN,
+  solveArmQuaternions,
 } from './avatarKinematics.ts';
 import type { HumanoidBoneName, SolvedAvatarPose } from './avatarKinematics.ts';
 import { CueView } from './cueMesh.ts';
+import {
+  applyCigaretteBrand,
+  applyCigaretteLength,
+  buildBrandCigaretteGroup,
+  disposeCigaretteProp,
+} from './disruptionEffects.ts';
+import type { CigarettePropHandles } from './disruptionEffects.ts';
 import type { MaterialTier, QualityName } from './engine.ts';
 import { labelTexture } from './textures.ts';
 
@@ -30,6 +40,13 @@ const _restY = new THREE.Vector3();
 const _restZ = new THREE.Vector3();
 const _restX = new THREE.Vector3();
 const _restMat = new THREE.Matrix4();
+const _ikFwd = new THREE.Vector3();
+const _ikUp = new THREE.Vector3();
+const _ikLeft = new THREE.Vector3();
+const _ikTarget = new THREE.Vector3();
+const _ikMouth = new THREE.Vector3();
+const _ikPole = new THREE.Vector3();
+const _ikChalkOff = new THREE.Vector3();
 
 export interface BayerFadeUniforms {
   uFade: { value: number };
@@ -605,6 +622,7 @@ export class AvatarWorldModel {
   private readonly nameTag: THREE.Sprite;
   private readonly emoteBadge: THREE.Sprite;
   private readonly emoteTextureCache = new Map<string, THREE.Texture | null>();
+  private cigaretteProp: CigarettePropHandles;
 
   private materials: AvatarMaterialSet;
   private tier: MaterialTier;
@@ -616,6 +634,13 @@ export class AvatarWorldModel {
   private currentEmoteLabel: string | null = null;
   private shadowSalt = 0;
   private currentEnvMap: THREE.Texture | null = null;
+  private cigaretteRemainingRatio = 1;
+  private cigaretteStubbedOut = false;
+  private hasAuthoritativeCigState = false;
+  private emberClock = 0;
+  private disruptionAnimKind: DisruptionKind | null = null;
+  private disruptionAnimElapsed = 0;
+  private disruptionAnimDuration = 0;
   private disposed = false;
 
   constructor(
@@ -651,6 +676,12 @@ export class AvatarWorldModel {
     this.buildBodyMeshes();
     this.buildChalkProp();
     this.buildRestProp();
+
+    this.cigaretteProp = buildBrandCigaretteGroup('hongtashan', tier);
+    this.cigaretteProp.root.position.set(-0.012, 0.072, 0.016);
+    this.cigaretteProp.root.rotation.set(Math.PI * 0.44, -0.18, 0.25);
+    this.boneNodes.leftHand.add(this.cigaretteProp.root);
+    this.patchCigaretteMaterials();
 
     this.contactShadowTex = createContactShadowTexture();
     const shadowGeo = new THREE.PlaneGeometry(0.68, 0.68).rotateX(-Math.PI / 2);
@@ -1064,6 +1095,46 @@ export class AvatarWorldModel {
     this.group.add(this.restGroup);
   }
 
+  private patchCigaretteMaterials(): void {
+    const p = this.cigaretteProp;
+    const mats: THREE.Material[] = [
+      p.filterMat,
+      p.bandMat,
+      p.paperMat,
+      p.charMat,
+      p.ashMat,
+      p.emberOuterMat,
+      p.emberCoreMat,
+    ];
+    for (let i = 0; i < mats.length; i++) {
+      applyBayerDitherShader(mats[i], this.fadeUniforms, `cig-${this.tier}-${i}`);
+      if (this.currentEnvMap && mats[i] instanceof THREE.MeshStandardMaterial) {
+        const std = mats[i] as THREE.MeshStandardMaterial;
+        std.envMap = this.currentEnvMap;
+        std.needsUpdate = true;
+      }
+    }
+  }
+
+  private rebuildCigarettePropForTier(tier: MaterialTier): void {
+    const prev = this.cigaretteProp;
+    const next = buildBrandCigaretteGroup(prev.brandId, tier);
+    next.root.position.copy(prev.root.position);
+    next.root.rotation.copy(prev.root.rotation);
+    next.root.visible = prev.root.visible;
+    prev.root.parent?.remove(prev.root);
+    this.boneNodes.leftHand.add(next.root);
+    this.cigaretteProp = next;
+    disposeCigaretteProp(prev);
+    this.patchCigaretteMaterials();
+    applyCigaretteLength(
+      this.cigaretteProp,
+      this.cigaretteRemainingRatio,
+      !this.cigaretteStubbedOut,
+      1,
+    );
+  }
+
   private patchCueMaterials(): void {
     const mats = this.cue.getMaterials();
     for (let i = 0; i < mats.length; i++) {
@@ -1125,6 +1196,32 @@ export class AvatarWorldModel {
     this.cue.setStyle(styleId);
     this.patchCueMaterials();
     this.syncChalkMaterialTint();
+  }
+
+  setCigaretteState(state: Pick<SeatDisruptionState, 'cigaretteId' | 'puffsRemaining' | 'puffsTotal' | 'stubbedOut'>): void {
+    this.hasAuthoritativeCigState = true;
+    if (this.cigaretteProp.brandId !== state.cigaretteId) {
+      applyCigaretteBrand(this.cigaretteProp, state.cigaretteId);
+    }
+    this.cigaretteRemainingRatio = state.puffsTotal > 0 ? state.puffsRemaining / state.puffsTotal : 1;
+    this.cigaretteStubbedOut = state.stubbedOut;
+    this.cigaretteProp.root.visible = !state.stubbedOut;
+    applyCigaretteLength(this.cigaretteProp, this.cigaretteRemainingRatio, !state.stubbedOut, 1);
+  }
+
+  setCigaretteBrandFallback(brandId: CigaretteBrandId): void {
+    if (this.hasAuthoritativeCigState && (this.cigaretteStubbedOut || this.cigaretteRemainingRatio < 0.999)) {
+      return;
+    }
+    if (this.cigaretteProp.brandId !== brandId) {
+      applyCigaretteBrand(this.cigaretteProp, brandId);
+    }
+  }
+
+  triggerDisruptionAnim(kind: DisruptionKind, durationSec: number): void {
+    this.disruptionAnimKind = kind;
+    this.disruptionAnimElapsed = 0;
+    this.disruptionAnimDuration = Math.max(0.8, durationSec);
   }
 
   getCueStyle(): CueStyleId {
@@ -1196,6 +1293,7 @@ export class AvatarWorldModel {
       }
       disposeAvatarMaterials(prev);
       this.patchCueMaterials();
+      this.rebuildCigarettePropForTier(tier);
       if (this.currentEnvMap) {
         for (const mat of this.getEnvMaterials()) {
           mat.envMap = this.currentEnvMap;
@@ -1234,17 +1332,119 @@ export class AvatarWorldModel {
     for (const mat of this.cue.getEnvMaterials()) {
       out.push(mat);
     }
+    for (const mat of [
+      this.cigaretteProp.filterMat,
+      this.cigaretteProp.bandMat,
+      this.cigaretteProp.paperMat,
+    ]) {
+      if (mat instanceof THREE.MeshStandardMaterial) {
+        out.push(mat);
+      }
+    }
     return out;
   }
 
   applyPose(pose: SolvedAvatarPose, options: AvatarPoseApplyOptions): void {
     const fade = clamp01(Number.isFinite(options.fade) ? options.fade : 0);
     this.fadeUniforms.uFade.value = fade;
+    const safeDt = Number.isFinite(options.dt) && options.dt > 0 ? Math.min(0.1, options.dt) : 0;
+    this.emberClock += safeDt;
 
     for (const name of HUMANOID_BONES) {
       const node = this.boneNodes[name];
       node.position.copy(pose.boneWorldPos[name]);
       node.quaternion.copy(pose.boneWorldQuat[name]);
+    }
+
+    let chalkDustShowing = false;
+    if (this.disruptionAnimKind !== null) {
+      this.disruptionAnimElapsed += safeDt;
+      const u = this.disruptionAnimElapsed / Math.max(0.01, this.disruptionAnimDuration);
+      if (u >= 1) {
+        this.disruptionAnimKind = null;
+      } else if (this.disruptionAnimKind === 'smoke') {
+        const ramp = u < 0.25 ? u / 0.25 : u < 0.68 ? 1 : (1 - u) / 0.32;
+        const w = ramp * ramp * (3 - 2 * ramp);
+        const headQuat = this.boneNodes.head.quaternion;
+        _ikFwd.set(0, 0, 1).applyQuaternion(headQuat).normalize();
+        _ikUp.set(0, 1, 0).applyQuaternion(headQuat).normalize();
+        _ikLeft.set(1, 0, 0).applyQuaternion(headQuat).normalize();
+        _ikMouth
+          .copy(this.boneNodes.head.position)
+          .addScaledVector(_ikFwd, 0.145)
+          .addScaledVector(_ikUp, 0.008)
+          .addScaledVector(_ikLeft, 0.042);
+        _ikTarget.copy(pose.boneWorldPos.leftHand).lerp(_ikMouth, w);
+        _ikPole
+          .copy(_ikLeft)
+          .multiplyScalar(0.72)
+          .addScaledVector(_ikFwd, -0.38)
+          .addScaledVector(WORLD_UP, -0.42);
+        const leftArm = solveArmQuaternions(
+          this.boneNodes.leftUpperArm.position,
+          _ikTarget,
+          _ikPole,
+        );
+        this.boneNodes.leftUpperArm.quaternion.copy(leftArm.upperArmQuat);
+        this.boneNodes.leftLowerArm.position.copy(leftArm.lowerArmPos);
+        this.boneNodes.leftLowerArm.quaternion.copy(leftArm.lowerArmQuat);
+        this.boneNodes.leftHand.position.copy(leftArm.handPos);
+        this.boneNodes.leftHand.quaternion.copy(leftArm.handQuat);
+        this.boneNodes.head.rotateX(-0.14 * w);
+      } else {
+        const ramp = u < 0.18 ? u / 0.18 : u < 0.82 ? 1 : (1 - u) / 0.18;
+        const w = ramp * ramp * (3 - 2 * ramp);
+        const rub = Math.sin(u * Math.PI * 10);
+        const chestQuat = this.boneNodes.chest.quaternion;
+        _ikFwd.set(0, 0, 1).applyQuaternion(chestQuat).normalize();
+        _ikLeft.set(1, 0, 0).applyQuaternion(chestQuat).normalize();
+        _ikMouth
+          .copy(this.boneNodes.chest.position)
+          .addScaledVector(_ikFwd, 0.34)
+          .addScaledVector(_ikLeft, 0.10 + 0.018 * rub)
+          .addScaledVector(WORLD_UP, -0.08 + 0.052 * rub);
+        _ikTarget.copy(pose.boneWorldPos.leftHand).lerp(_ikMouth, w);
+        _ikPole
+          .copy(_ikLeft)
+          .multiplyScalar(0.75)
+          .addScaledVector(_ikFwd, -0.42)
+          .addScaledVector(WORLD_UP, -0.48);
+        const leftArm = solveArmQuaternions(
+          this.boneNodes.leftUpperArm.position,
+          _ikTarget,
+          _ikPole,
+        );
+        this.boneNodes.leftUpperArm.quaternion.copy(leftArm.upperArmQuat);
+        this.boneNodes.leftLowerArm.position.copy(leftArm.lowerArmPos);
+        this.boneNodes.leftLowerArm.quaternion.copy(leftArm.lowerArmQuat);
+        this.boneNodes.leftHand.position.copy(leftArm.handPos);
+        this.boneNodes.leftHand.quaternion.copy(leftArm.handQuat);
+
+        if (fade < 0.995) {
+          _ikChalkOff.set(0.012, 0.068, 0.022).applyQuaternion(leftArm.handQuat).add(leftArm.handPos);
+          this.chalkGroup.position.copy(_ikChalkOff);
+          this.chalkGroup.quaternion.copy(leftArm.handQuat);
+          this.chalkGroup.visible = true;
+          chalkDustShowing = true;
+        }
+      }
+    }
+
+    const isCueingPose = pose.cue.visible && pose.cue.dir.y <= 0.72;
+    this.cigaretteProp.root.visible =
+      !this.cigaretteStubbedOut &&
+      !pose.chalkCube.visible &&
+      !pose.restProp.visible &&
+      this.disruptionAnimKind !== 'chalk_dust' &&
+      !isCueingPose &&
+      fade < 0.96;
+    if (this.cigaretteProp.root.visible) {
+      const puffBoost = this.disruptionAnimKind === 'smoke' ? 0.35 : 0;
+      const emberPulse =
+        0.86 +
+        puffBoost +
+        0.22 * Math.sin((this.disruptionAnimKind === 'smoke' ? this.emberClock * 12 : this.emberClock * 4.2) + this.seat);
+      applyCigaretteLength(this.cigaretteProp, this.cigaretteRemainingRatio, true, emberPulse);
     }
 
     this.cue.setWorldTransform(
@@ -1258,7 +1458,7 @@ export class AvatarWorldModel {
       this.chalkGroup.position.copy(pose.chalkCube.pos);
       this.chalkGroup.quaternion.copy(pose.chalkCube.quat);
       this.chalkGroup.visible = true;
-    } else {
+    } else if (!chalkDustShowing) {
       this.chalkGroup.visible = false;
     }
 
@@ -1349,6 +1549,7 @@ export class AvatarWorldModel {
     if (this.disposed) return;
     this.disposed = true;
     this.cue.dispose();
+    disposeCigaretteProp(this.cigaretteProp);
     disposeAvatarMaterials(this.materials);
     for (const geo of this.geometries) {
       geo.dispose();
@@ -1402,6 +1603,9 @@ export class AvatarPool {
         const info = players[seat];
         slot.setName(info.name);
         slot.setCueStyle(info.cueStyle ?? 'classic');
+        if (info.cigaretteId) {
+          slot.setCigaretteBrandFallback(info.cigaretteId);
+        }
         slot.setVisible(info.online && (localSeat === null || seat !== localSeat));
       } else {
         slot.setVisible(false);
@@ -1415,6 +1619,17 @@ export class AvatarPool {
 
   setSeatChalkColor(seat: number, hexColor?: number | null): void {
     this.getSeat(seat)?.setChalkColor(hexColor);
+  }
+
+  setSeatCigaretteState(
+    seat: number,
+    state: Pick<SeatDisruptionState, 'cigaretteId' | 'puffsRemaining' | 'puffsTotal' | 'stubbedOut'>,
+  ): void {
+    this.getSeat(seat)?.setCigaretteState(state);
+  }
+
+  triggerDisruptionAnim(seat: number, kind: DisruptionKind, durationSec: number): void {
+    this.getSeat(seat)?.triggerDisruptionAnim(kind, durationSec);
   }
 
   setSeatVisible(seat: number, visible: boolean): void {

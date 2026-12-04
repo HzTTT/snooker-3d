@@ -359,6 +359,13 @@ interface SeatEmoteTrack {
   duration: number;
 }
 
+export interface OffTurnTargetOverride {
+  readonly x: number;
+  readonly z: number;
+  readonly yaw: number;
+  readonly untilSec: number;
+}
+
 interface SeatInternalState {
   readonly buffer: SnapshotBuffer;
   lastRecvTimeSec: number;
@@ -381,6 +388,7 @@ interface SeatInternalState {
   usingRest: boolean;
   activeEmote: SeatEmoteTrack | null;
   strokeOverride: StrokeOverride | null;
+  offTurnTarget: OffTurnTargetOverride | null;
 }
 
 function makeSeatState(): SeatInternalState {
@@ -406,6 +414,7 @@ function makeSeatState(): SeatInternalState {
     usingRest: false,
     activeEmote: null,
     strokeOverride: null,
+    offTurnTarget: null,
   };
 }
 
@@ -631,6 +640,11 @@ export class AvatarMotionController {
     state.strokeOverride = override;
   }
 
+  setOffTurnTarget(seat: number, target: OffTurnTargetOverride | null): void {
+    const state = this.ensureSeat(seat);
+    state.offTurnTarget = target;
+  }
+
   step(params: AvatarMotionStepParams): readonly ResolvedSeatMotion[] {
     const {
       dt,
@@ -802,7 +816,17 @@ export class AvatarMotionController {
         let goalZ = slot ? slot.z : 0;
         let goalYaw = slot ? slot.yaw : -Math.PI / 2;
 
-        if (remoteFreeAct && sampled) {
+        if (state.offTurnTarget && nowSec < state.offTurnTarget.untilSec) {
+          const [ox, oz] = clampOutsideTable(state.offTurnTarget.x, state.offTurnTarget.z, spec, 0.22);
+          goalX = ox;
+          goalZ = oz;
+          goalYaw = state.offTurnTarget.yaw;
+          useRemotePos = true;
+        } else {
+          state.offTurnTarget = null;
+        }
+
+        if (!useRemotePos && remoteFreeAct && sampled) {
           let [rx, rz] = clampOutsideTable(sampled.x, sampled.z, spec, 0.18);
           for (const [ox, oz] of occupiedOffTurn) {
             const sep = Math.hypot(rx - ox, rz - oz);
@@ -873,7 +897,11 @@ export class AvatarMotionController {
           }
           state.speed = 0;
 
-          if (useRemotePos && sampled) {
+          if (state.offTurnTarget) {
+            activity = 'standing';
+            slotKind = null;
+            slotSeatY = 0;
+          } else if (useRemotePos && sampled) {
             activity = sampled.m === 'walking' ? 'standing' : sampled.m;
             slotKind = null;
             slotSeatY = 0;

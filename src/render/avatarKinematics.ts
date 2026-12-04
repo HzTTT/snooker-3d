@@ -536,7 +536,7 @@ function applyClavicleAdjustment(
   return { shoulderQuat, upperArmPos };
 }
 
-function solveArmQuaternions(
+export function solveArmQuaternions(
   shoulderPos: THREE.Vector3,
   targetPos: THREE.Vector3,
   poleHint: THREE.Vector3,

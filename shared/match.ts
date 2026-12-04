@@ -3,6 +3,13 @@ import { CHALK_INITIAL, applyChalk } from './chalk.ts';
 import { CUE, NUM_BALLS, PHYS } from './constants.ts';
 import { MAX_ELEVATION, cueClear } from './cue.ts';
 import {
+  CHALK_DUST_STOCK_COST,
+  CHALK_STOCK_INITIAL,
+  canDustChalk,
+  chalkStockCostForTipRub,
+  consumeChalkStock,
+} from './disruption.ts';
+import {
   DEFAULT_CUE_BAG,
   FULL_CUE_MAINTENANCE,
   applyInFrameChalkToPhysics,
@@ -41,6 +48,7 @@ export interface MatchOptions {
   seatMaintenance?: readonly CueMaintenanceState[];
   startingScores?: readonly number[];
   raceTargets?: readonly number[];
+  infiniteChalkStock?: boolean;
 }
 
 export interface ShotCmd {
@@ -157,6 +165,7 @@ export class Match {
   readonly seatMaintenance: CueMaintenanceState[];
   readonly startingScores: readonly number[] | null;
   readonly raceTargets: readonly number[] | null;
+  readonly infiniteChalkStock: boolean;
   private readonly world: World;
   private readonly rand: () => number;
   private readonly trailedNeedingSnookers: boolean[];
@@ -186,6 +195,7 @@ export class Match {
           Math.max(1, Math.floor(options.raceTargets![i] ?? Math.floor(bestOf / 2) + 1)),
         )
       : null;
+    this.infiniteChalkStock = Boolean(options?.infiniteChalkStock);
     this.trailedNeedingSnookers = new Array<boolean>(playerCount).fill(false);
     this.world = World.forVariant(this.spec.id, this.tableTier);
     this.rand = makeRng(seed);
@@ -309,6 +319,7 @@ export class Match {
       lastDeltas: new Array<number>(this.playerCount).fill(0),
       lastChaseKind: null,
       chalk: s.chalk.slice(),
+      chalkStock: s.chalkStock ? s.chalkStock.slice() : new Array<number>(this.playerCount).fill(CHALK_STOCK_INITIAL),
     };
     const calls: Call[] = [];
     const nextSeat = (seat + 1) % this.playerCount;
@@ -341,10 +352,43 @@ export class Match {
     ) {
       return null;
     }
+    const prevStockArr =
+      this.state.chalkStock ?? new Array<number>(this.playerCount).fill(CHALK_STOCK_INITIAL);
+    const curStock = prevStockArr[seat] ?? CHALK_STOCK_INITIAL;
+    if (!this.infiniteChalkStock && curStock <= 0) {
+      return null;
+    }
+    const prevTip = this.state.chalk[seat] ?? CHALK_INITIAL;
     const nextChalk = this.state.chalk.slice();
-    nextChalk[seat] = applyChalk(nextChalk[seat] ?? CHALK_INITIAL, amount);
-    this.state = { ...this.state, chalk: nextChalk };
+    nextChalk[seat] = applyChalk(prevTip, amount);
+    const nextStock = prevStockArr.slice();
+    if (!this.infiniteChalkStock) {
+      const cost = chalkStockCostForTipRub(prevTip, amount);
+      nextStock[seat] = consumeChalkStock(curStock, cost);
+    }
+    this.state = { ...this.state, chalk: nextChalk, chalkStock: nextStock };
     return nextChalk[seat];
+  }
+
+  dustChalk(seat: number): number | null {
+    if (
+      this.state.phase === 'over' ||
+      !Number.isInteger(seat) ||
+      seat < 0 ||
+      seat >= this.playerCount
+    ) {
+      return null;
+    }
+    const prevStockArr =
+      this.state.chalkStock ?? new Array<number>(this.playerCount).fill(CHALK_STOCK_INITIAL);
+    const curStock = prevStockArr[seat] ?? CHALK_STOCK_INITIAL;
+    if (!canDustChalk(curStock)) {
+      return null;
+    }
+    const nextStock = prevStockArr.slice();
+    nextStock[seat] = consumeChalkStock(curStock, CHALK_DUST_STOCK_COST);
+    this.state = { ...this.state, chalkStock: nextStock };
+    return nextStock[seat];
   }
 
   playCard(seat: number, cardId: string): { state: GameState; cardId: string } | null {
