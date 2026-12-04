@@ -1,3 +1,5 @@
+import { EMOTE_DEFS, isEmoteId } from '../../shared/avatar.ts';
+import type { EmoteId } from '../../shared/avatar.ts';
 import { BALL_COLOR, BALL_VALUE, BLACK, PHYS, YELLOW } from '../../shared/constants.ts';
 import {
   CUE_STYLES,
@@ -30,7 +32,7 @@ import { getBridgePostureMeta } from '../game/bridge.ts';
 import type { BridgeAccessoryId, BridgePosture, RestPreference } from '../game/bridge.ts';
 import type { CameraMode } from '../game/camera.ts';
 import type {
-  AiDifficulty, Callout, GameMode, MatchEndSummary, PlayPhase, PracticeDrill, ScreenState, Settings, Stance,
+  AiDifficulty, Callout, GameMode, MatchEndSummary, PlayPhase, PracticeDrill, ScreenState, Settings, TableStance,
 } from '../game/types.ts';
 import type { ViewportProfile } from './viewport.ts';
 
@@ -81,6 +83,7 @@ const ICONS = {
   close: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>',
   walk: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6Z"/></svg>',
   down: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3"/><path d="M12 19v3"/><path d="M2 12h3"/><path d="M19 12h3"/></svg>',
+  broadcast: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3Z"/></svg>',
   overhead: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="8" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/></svg>',
   replay: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>',
   undo: '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>',
@@ -186,7 +189,7 @@ interface HudNodes {
   readonly sbChaseNetDot: HTMLElement;
   readonly sbChaseNetMs: HTMLElement;
   readonly stanceWalk: HTMLButtonElement;
-  readonly stanceDown: HTMLButtonElement;
+  readonly stanceMid: HTMLButtonElement;
   readonly stanceOverhead: HTMLButtonElement;
   readonly toolbarUtils: HTMLElement;
   readonly btnReplay: HTMLButtonElement;
@@ -195,6 +198,9 @@ interface HudNodes {
   readonly btnRest: HTMLButtonElement;
   readonly restLabel: HTMLElement;
   readonly btnHelp: HTMLButtonElement;
+  readonly emoteBar: HTMLElement;
+  readonly emoteBtns: ReadonlyMap<EmoteId, HTMLButtonElement>;
+  readonly btnMuteEmotes: HTMLButtonElement;
   readonly power: HTMLElement;
   readonly powerTrack: HTMLElement;
   readonly powerLabel: HTMLElement;
@@ -326,7 +332,8 @@ export interface HudActions {
   onJoinOnline(name: string, code: string): void;
   onRejoinOnline(): void;
   onLeaveToMenu(): void;
-  onSetStance(stance: Stance): void;
+  onSetStance(stance: TableStance): void;
+  onTriggerEmote(emote: EmoteId): void;
   onAutoPlace(): void;
   onConfirmPlace(): void;
   onNominate(ball: number): void;
@@ -391,6 +398,7 @@ export interface HudState {
   accountOnline: boolean;
   lastMatchSummary: MatchEndSummary | null;
   cuePreviews: Readonly<Partial<Record<CueStyleId, string>>>;
+  emoteCooldownUntil: number;
 }
 
 export class Hud {
@@ -453,6 +461,8 @@ export class Hud {
   private lastRoomKey = '';
   private lastPauseKey = '';
   private currentAmbience = true;
+  private currentMuteOpponentEmotes = false;
+  private stanceMidMode: 'down' | 'broadcast' = 'down';
   private readonly htmlCache = new WeakMap<HTMLElement, string>();
 
   constructor(root: HTMLElement, actions: HudActions, initialJoinCode: string) {
@@ -491,6 +501,11 @@ export class Hud {
       return `<button class="ui-ghost" data-nom="${b}"><i class="ball-dot" style="background:${hexCss(BALL_COLOR[b])}"></i><span>${BALL_LABEL_ZH[b]}</span></button>`;
     }).join('');
 
+    const emoteBtnsHtml = EMOTE_DEFS.map(
+      (def, idx) =>
+        `<button class="ui-seg emote-btn" data-emote="${def.id}" data-tip="${def.labelZh} (${idx + 5})" data-tip-pos="top">${def.shortLabelZh}</button>`,
+    ).join('');
+
     this.root.innerHTML = `
       <div class="vignette"></div>
       <div class="menu-screen interactive" data-role="menu"></div>
@@ -502,7 +517,7 @@ export class Hud {
         <div class="hud-toolbar interactive" data-role="toolbar">
           <div class="ui-seg-group stance-group">
             <button class="ui-seg" data-stance="walk" data-tip="环视球厅 (1)" data-tip-pos="bottom">${ICONS.walk}<span>环视</span></button>
-            <button class="ui-seg" data-stance="down" data-tip="伏身瞄准 (2)" data-tip-pos="bottom">${ICONS.down}<span>瞄准</span></button>
+            <button class="ui-seg" data-role="stance-mid" data-stance="down" data-tip="伏身瞄准 (2)" data-tip-pos="bottom">${ICONS.down}<span>瞄准</span></button>
             <button class="ui-seg" data-stance="overhead" data-tip="俯视全局 (Tab)" data-tip-pos="bottom">${ICONS.overhead}<span>俯视</span></button>
           </div>
           <div class="toolbar-utils hidden" data-role="toolbar-utils">
@@ -588,6 +603,12 @@ export class Hud {
             <div class="power-knob" data-role="power-knob"></div>
           </div>
           <div class="power-val" data-role="power-val">0.0</div>
+        </div>
+
+        <div class="emote-bar interactive hidden" data-role="emote-bar">
+          ${emoteBtnsHtml}
+          <span class="emote-divider" aria-hidden="true"></span>
+          <button class="ui-seg emote-mute-btn" data-act="toggle-mute-emotes" data-tip="屏蔽或显示对手表情" data-tip-pos="top">屏蔽</button>
         </div>
 
         <div class="hud-bottom">
@@ -691,6 +712,11 @@ export class Hud {
       nomBtns.set(c, this.qb(`[data-role="nombar"] button[data-nom="${c}"]`));
     }
 
+    const emoteBtns = new Map<EmoteId, HTMLButtonElement>();
+    for (const def of EMOTE_DEFS) {
+      emoteBtns.set(def.id, this.qb(`[data-role="emote-bar"] button[data-emote="${def.id}"]`));
+    }
+
     const targetBall = this.q('[data-role="sb-target-ball"]');
     const targetBallNum = targetBall.querySelector<HTMLElement>('span');
     if (!targetBallNum) throw new Error('Missing target ball num span');
@@ -736,7 +762,7 @@ export class Hud {
       sbChaseNetDot: this.q('[data-role="sb-chase-net-dot"]'),
       sbChaseNetMs: this.q('[data-role="sb-chase-net-ms"]'),
       stanceWalk: this.qb('[data-role="toolbar"] button[data-stance="walk"]'),
-      stanceDown: this.qb('[data-role="toolbar"] button[data-stance="down"]'),
+      stanceMid: this.qb('[data-role="toolbar"] button[data-role="stance-mid"]'),
       stanceOverhead: this.qb('[data-role="toolbar"] button[data-stance="overhead"]'),
       toolbarUtils: this.q('[data-role="toolbar-utils"]'),
       btnReplay: this.qb('[data-role="toolbar"] button[data-act="replay"]'),
@@ -745,6 +771,9 @@ export class Hud {
       btnRest: this.qb('[data-role="topright"] button[data-act="cycle-rest"]'),
       restLabel: this.q('[data-role="rest-label"]'),
       btnHelp: this.qb('[data-role="topright"] button[data-act="toggle-help"]'),
+      emoteBar: this.q('[data-role="emote-bar"]'),
+      emoteBtns,
+      btnMuteEmotes: this.qb('[data-role="emote-bar"] button[data-act="toggle-mute-emotes"]'),
       power: this.q('[data-role="power"]'),
       powerTrack: this.q('[data-role="power-track"]'),
       powerLabel: this.q('[data-role="power-label"]'),
@@ -1423,9 +1452,41 @@ export class Hud {
     n.eventBanner.dataset.tone = bannerTone;
     n.eventBanner.classList.toggle('is-visible', bannerText.length > 0);
 
+    const useBroadcastStance =
+      st.phase.kind === 'wait' ||
+      (st.phase.kind === 'stroke' && st.phase.seat !== st.seat && !st.phase.replay);
+    const nextMidMode: 'down' | 'broadcast' = useBroadcastStance ? 'broadcast' : 'down';
+    if (this.stanceMidMode !== nextMidMode) {
+      this.stanceMidMode = nextMidMode;
+      n.stanceMid.dataset.stance = nextMidMode;
+      n.stanceMid.dataset.tip = nextMidMode === 'broadcast' ? '导播视角 (2)' : '伏身瞄准 (2)';
+      n.stanceMid.innerHTML =
+        nextMidMode === 'broadcast' ? `${ICONS.broadcast}<span>导播</span>` : `${ICONS.down}<span>瞄准</span>`;
+    }
     n.stanceWalk.classList.toggle('is-active', st.cameraMode === 'walk');
-    n.stanceDown.classList.toggle('is-active', st.cameraMode === 'down');
+    n.stanceMid.classList.toggle(
+      'is-active',
+      nextMidMode === 'broadcast'
+        ? st.cameraMode === 'broadcast' || st.cameraMode === 'follow'
+        : st.cameraMode === 'down',
+    );
     n.stanceOverhead.classList.toggle('is-active', st.cameraMode === 'overhead');
+
+    const showEmoteBar =
+      st.mode !== 'practice' &&
+      st.phase.kind !== 'frameOver' &&
+      st.phase.kind !== 'decide' &&
+      !st.sightFocus;
+    n.emoteBar.classList.toggle('hidden', !showEmoteBar);
+    if (showEmoteBar) {
+      const onCooldown = performance.now() < st.emoteCooldownUntil;
+      for (const btn of n.emoteBtns.values()) {
+        btn.disabled = onCooldown;
+      }
+      const muted = st.settings.muteOpponentEmotes;
+      n.btnMuteEmotes.classList.toggle('is-active', muted);
+      n.btnMuteEmotes.textContent = muted ? '已屏蔽' : '屏蔽';
+    }
 
     const showPracticeUtils = st.mode === 'practice';
     const hasAnyUtil = st.canReplay || showPracticeUtils;
@@ -1561,7 +1622,8 @@ export class Hud {
         <span class="kbd">G</span><span>切换手架 / 架杆器（自动 · 架杆 · 徒手）</span>
         <span class="kbd">I J K L / X</span><span>调整高低杆与左右塞 / 归中</span>
         <span class="kbd">Q / E</span><span>抬高 / 降低球杆仰角</span>
-        <span class="kbd">1 / 2 / Tab</span><span>环视 / 伏身瞄准 / 俯视全局</span>
+        <span class="kbd">1 / 2 / Tab</span><span>环视 / 伏身瞄准（等待时导播）/ 俯视全局</span>
+        <span class="kbd">5 - 8</span><span>发送表情（催促 / 嘲讽 / 鼓掌 / 摊手）</span>
         <span class="kbd">R / Z</span><span>回放上一杆 / 练习模式撤销</span>
       `;
 
@@ -1728,6 +1790,7 @@ export class Hud {
     const pauseKey = [
       s.quality,
       s.ambience ? '1' : '0',
+      s.muteOpponentEmotes ? '1' : '0',
       st.mode,
       st.game?.phase === 'over' ? '1' : '0',
       touchUi ? '1' : '0',
@@ -1756,6 +1819,10 @@ export class Hud {
           <div class="setting-row">
             <span>球厅环境音</span>
             <button class="ui-ghost ${s.ambience ? 'is-active' : ''}" data-act="toggle-ambience">${s.ambience ? '已开启' : '已关闭'}</button>
+          </div>
+          <div class="setting-row">
+            <span>屏蔽对手表情</span>
+            <button class="ui-ghost ${s.muteOpponentEmotes ? 'is-active' : ''}" data-act="toggle-mute-emotes">${s.muteOpponentEmotes ? '已开启' : '已关闭'}</button>
           </div>
           <div class="setting-row">
             <span>${touchUi ? '触控灵敏度' : '鼠标灵敏度'} (<span data-role="sens-val">${s.sensitivity.toFixed(1)}</span>x)</span>
@@ -1836,7 +1903,7 @@ export class Hud {
 
     if (this.hubTab === 'settings') {
       const touchUi = st.viewport.touchCapable || st.viewport.compactHud;
-      const bodyKey = `settings|${st.settings.quality}|${st.settings.ambience ? '1' : '0'}|${touchUi ? '1' : '0'}`;
+      const bodyKey = `settings|${st.settings.quality}|${st.settings.ambience ? '1' : '0'}|${st.settings.muteOpponentEmotes ? '1' : '0'}|${touchUi ? '1' : '0'}`;
       if (tabChanged || bodyKey !== this.lastHubBodyKey) {
         this.lastHubBodyKey = bodyKey;
         this.setHtml(bodyEl, this.renderSettingsTab(st));
@@ -1989,6 +2056,10 @@ export class Hud {
         <div class="setting-row">
           <span>球厅环境音</span>
           <button class="ui-ghost ${s.ambience ? 'is-active' : ''}" data-act="toggle-ambience">${s.ambience ? '已开启' : '已关闭'}</button>
+        </div>
+        <div class="setting-row">
+          <span>屏蔽对手表情</span>
+          <button class="ui-ghost ${s.muteOpponentEmotes ? 'is-active' : ''}" data-act="toggle-mute-emotes">${s.muteOpponentEmotes ? '已开启' : '已关闭'}</button>
         </div>
         <div class="setting-row">
           <span>${touchUi ? '触控灵敏度' : '鼠标灵敏度'} (<span data-role="sens-val">${s.sensitivity.toFixed(1)}</span>x)</span>
@@ -2684,7 +2755,11 @@ export class Hud {
         return;
       }
       if (btn.dataset.stance) {
-        this.actions.onSetStance(btn.dataset.stance as Stance);
+        this.actions.onSetStance(btn.dataset.stance as TableStance);
+        return;
+      }
+      if (btn.dataset.emote && isEmoteId(btn.dataset.emote)) {
+        this.actions.onTriggerEmote(btn.dataset.emote);
         return;
       }
       if (btn.dataset.nom) {
@@ -2819,6 +2894,9 @@ export class Hud {
         case 'toggle-ambience':
           this.actions.onUpdateSettings({ ambience: !this.currentAmbience });
           break;
+        case 'toggle-mute-emotes':
+          this.actions.onUpdateSettings({ muteOpponentEmotes: !this.currentMuteOpponentEmotes });
+          break;
         case 'cycle-rest':
           this.actions.onCycleRestPreference();
           break;
@@ -2843,6 +2921,7 @@ export class Hud {
 
   syncSettingsMirror(s: Settings): void {
     this.currentAmbience = s.ambience;
+    this.currentMuteOpponentEmotes = s.muteOpponentEmotes;
   }
 }
 

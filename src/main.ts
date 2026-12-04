@@ -1,6 +1,8 @@
 import './ui/styles.css';
 import './ui/chalk.css';
+import type { EmoteId } from '../shared/avatar.ts';
 import { SnookerApp } from './game/app.ts';
+import type { TableStance } from './game/types.ts';
 
 const canvas = document.getElementById('view') as HTMLCanvasElement;
 const uiRoot = document.getElementById('ui') as HTMLElement;
@@ -16,5 +18,8 @@ Object.assign(window, {
     diag: () => app.getDiagnostics(),
     fire: (speed?: number) => app.fireCurrentAim(speed),
     chalk: () => app.triggerChalk(),
+    emote: (id: EmoteId) => app.triggerEmote(id),
+    triggerSeatEmote: (seat: number, id: EmoteId) => app.debugTriggerSeatEmote(seat, id),
+    setStance: (stance: TableStance) => app.setTableStance(stance),
   },
 });

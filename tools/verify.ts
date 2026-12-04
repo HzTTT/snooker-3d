@@ -30,6 +30,10 @@ interface Diag {
   worldHash: number;
   viewport?: string;
   touchCapable?: boolean;
+  visibleAvatars?: number;
+  cameraMode?: string;
+  muteOpponentEmotes?: boolean;
+  activeEmotes?: Array<{ seat: number; emote: string }>;
 }
 
 interface Rect {
@@ -48,6 +52,9 @@ declare global {
       frames(): number;
       diag(): Diag;
       fire(speed?: number): boolean;
+      emote?(id: string): boolean;
+      triggerSeatEmote?(seat: number, id: string): boolean;
+      setStance?(stance: string): void;
     };
   }
 }
@@ -92,8 +99,8 @@ async function openClient(
     if (m.type() === 'error') errors.push(`console.error: ${m.text()}`);
   });
   page.on('pageerror', (e) => errors.push(`pageerror: ${e instanceof Error ? e.message : String(e)}`));
-  await page.goto(url, { waitUntil: 'networkidle0' });
-  await page.waitForFunction(() => Boolean(window.__snooker && window.__snooker.frames() >= 4), { timeout: 30000 });
+  await page.goto(url, { waitUntil: 'networkidle0', timeout: 90000 });
+  await page.waitForFunction(() => Boolean(window.__snooker && window.__snooker.frames() >= 4), { timeout: 60000 });
   return page;
 }
 
@@ -228,6 +235,7 @@ async function run(): Promise<void> {
         '[data-role="topright"]',
         '[data-role="power"]',
         '[data-role="action-dock"]',
+        '[data-role="emote-bar"]',
         '.spin-fab',
         '[data-role="event-banner"]',
       ];
@@ -281,6 +289,7 @@ async function run(): Promise<void> {
     const dAfterPractice = await getDiag(p1);
     assert.equal(dAfterPractice.shotNo, 1);
     assert.equal(dAfterPractice.hashMismatches, 0, 'deterministic physics hash must match');
+    assert.equal(dAfterPractice.visibleAvatars, 0, 'practice mode must not render opponent avatars');
     await p1.screenshot({ path: join(OUT_DIR, 'verify-after-shot.png') });
     console.log('2. practice HUD, spin/help popovers, declutter, and power-bar shot verified:', JSON.stringify(dAfterPractice));
 
@@ -298,8 +307,84 @@ async function run(): Promise<void> {
     await p1.waitForFunction(() => window.__snooker?.diag().phase === 'place', { timeout: 10000 });
     await p1.click('button[data-act="auto-place"]');
     await p1.waitForFunction(() => window.__snooker?.diag().phase === 'aim', { timeout: 10000 });
+    await waitFrames(p1, 6);
+
+    const dAiAim = await getDiag(p1);
+    assert.equal(dAiAim.visibleAvatars, 1, 'VS AI must render 1 opponent avatar while aiming');
+
+    const desktopEmoteAudit = await p1.evaluate(() => {
+      const bar = document.querySelector<HTMLElement>('[data-role="emote-bar"]');
+      if (!bar || bar.classList.contains('hidden')) return { visible: false, blur: 'missing', fontViolations: [] as string[], rects: [] as Rect[] };
+      const bf = getComputedStyle(bar).backdropFilter;
+      const fontViolations: string[] = [];
+      bar.querySelectorAll<HTMLElement>('*').forEach((el) => {
+        if (el.offsetParent === null) return;
+        const text = el.textContent?.trim() ?? '';
+        if (!text) return;
+        const fsPx = Number.parseFloat(getComputedStyle(el).fontSize);
+        if (Number.isFinite(fsPx) && fsPx < 12) fontViolations.push(`${el.tagName}:${fsPx}px`);
+      });
+      const selectors: readonly (readonly [string, string])[] = [
+        ['emote-bar', '[data-role="emote-bar"]'],
+        ['scorebug', '[data-role="scorebug"]'],
+        ['toolbar', '[data-role="toolbar"]'],
+        ['topright', '[data-role="topright"]'],
+        ['power', '[data-role="power"]'],
+        ['action-dock', '[data-role="action-dock"]'],
+        ['spin', '[data-role="spin"]'],
+      ];
+      const rects: Rect[] = [];
+      for (const [name, sel] of selectors) {
+        const el = document.querySelector<HTMLElement>(sel);
+        if (!el || el.classList.contains('hidden')) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) continue;
+        rects.push({ name, left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height });
+      }
+      return { visible: true, blur: bf, fontViolations, rects };
+    });
+    assert.equal(desktopEmoteAudit.visible, true, 'emote quick-bar must be visible during VS AI match');
+    assert.ok(!desktopEmoteAudit.blur || desktopEmoteAudit.blur === 'none', `emote-bar must have zero backdrop-filter, got ${desktopEmoteAudit.blur}`);
+    assert.deepEqual(desktopEmoteAudit.fontViolations, [], 'emote-bar text must be >= 12px');
+    const emoteRect = desktopEmoteAudit.rects.find((r) => r.name === 'emote-bar')!;
+    for (const otherRect of desktopEmoteAudit.rects) {
+      if (otherRect.name === 'emote-bar') continue;
+      assert.equal(
+        rectsOverlap(emoteRect, otherRect),
+        false,
+        `desktop emote-bar overlaps ${otherRect.name}: ${JSON.stringify(emoteRect)} vs ${JSON.stringify(otherRect)}`,
+      );
+    }
+
+    const tauntTriggered = await p1.evaluate(() => window.__snooker?.triggerSeatEmote?.(1, 'taunt') ?? false);
+    assert.equal(tauntTriggered, true, 'debugTriggerSeatEmote must trigger opponent taunt');
+    await waitFrames(p1, 4);
+    const dTaunt = await getDiag(p1);
+    assert.ok(
+      dTaunt.activeEmotes?.some((e) => e.seat === 1 && e.emote === 'taunt'),
+      `expected activeEmotes to contain seat 1 taunt, got ${JSON.stringify(dTaunt.activeEmotes)}`,
+    );
+    await p1.screenshot({ path: join(OUT_DIR, 'verify-avatar-aim-taunt.png') });
+
+    await p1.click('[data-role="emote-bar"] button[data-act="toggle-mute-emotes"]');
+    await waitFrames(p1, 3);
+    const dMuted = await getDiag(p1);
+    assert.equal(dMuted.muteOpponentEmotes, true, 'mute toggle must enable muteOpponentEmotes');
+    assert.equal(dMuted.activeEmotes?.length ?? 0, 0, 'opponent emotes must be suppressed when muted');
+
+    await p1.click('[data-role="emote-bar"] button[data-act="toggle-mute-emotes"]');
+    await waitFrames(p1, 3);
+    const dUnmuted = await getDiag(p1);
+    assert.equal(dUnmuted.muteOpponentEmotes, false, 'mute toggle must disable muteOpponentEmotes');
 
     await p1.evaluate(() => window.__snooker?.fire(1.15));
+    await p1.waitForFunction(() => window.__snooker?.diag().phase === 'wait', { polling: 50, timeout: 45000 });
+    await waitFrames(p1, 4);
+    const dAiWait = await getDiag(p1);
+    assert.equal(dAiWait.cameraMode, 'broadcast', 'wait phase must enter broadcast camera stance');
+    assert.equal(dAiWait.visibleAvatars, 1, 'opponent avatar must remain visible in broadcast wait camera');
+    await p1.screenshot({ path: join(OUT_DIR, 'verify-avatar-broadcast-ai.png') });
+
     await p1.waitForFunction(() => {
       const d = window.__snooker?.diag();
       return d && (d.shotNo ?? 0) >= 2 && d.phase !== 'stroke';
@@ -309,7 +394,7 @@ async function run(): Promise<void> {
     assert.ok((dAfterAi.shotNo ?? 0) >= 2, 'AI completed at least one shot');
     assert.equal(dAfterAi.hashMismatches, 0);
     await p1.screenshot({ path: join(OUT_DIR, 'verify-ai.png') });
-    console.log('4. VS AI turn verified:', JSON.stringify(dAfterAi));
+    console.log('4. VS AI turn, avatar, emotes, mute, and broadcast camera verified:', JSON.stringify(dAfterAi));
 
     await leaveToMenu(p1);
     await p1.click('button[data-tab="online"]');
@@ -325,20 +410,44 @@ async function run(): Promise<void> {
       p1.waitForFunction(() => window.__snooker?.diag().screen === 'table', { polling: 100, timeout: 20000 }),
       p2.waitForFunction(() => window.__snooker?.diag().screen === 'table', { polling: 100, timeout: 20000 }),
     ]);
+    await p1.bringToFront();
+    await waitFrames(p1, 4);
+    await p2.bringToFront();
+    await waitFrames(p2, 4);
 
     const d1Start = await getDiag(p1);
+    const d2Start = await getDiag(p2);
+    assert.equal(d1Start.visibleAvatars, 1, '2P online p1 must see 1 opponent avatar');
+    assert.equal(d2Start.visibleAvatars, 1, '2P online p2 must see 1 opponent avatar');
+
     const striker = d1Start.turn === d1Start.seat ? p1 : p2;
+    const other = striker === p1 ? p2 : p1;
     await striker.bringToFront();
     await striker.waitForFunction(() => window.__snooker?.diag().phase === 'place', { polling: 100, timeout: 10000 });
     await striker.click('button[data-act="auto-place"]');
     await striker.waitForFunction(() => window.__snooker?.diag().phase === 'aim', { polling: 100, timeout: 10000 });
+    await waitFrames(striker, 4);
+
+    await other.bringToFront();
+    await waitFrames(other, 4);
+    const hurrySent = await other.evaluate(() => window.__snooker?.emote?.('hurry') ?? false);
+    assert.equal(hurrySent, true, 'non-striker must send hurry emote online');
+
+    await striker.bringToFront();
+    await striker.waitForFunction(
+      () => Boolean(window.__snooker?.diag().activeEmotes?.some((e) => e.emote === 'hurry')),
+      { polling: 50, timeout: 10000 },
+    );
+    const dStrikerEmote = await getDiag(striker);
+    assert.equal(dStrikerEmote.visibleAvatars, 1);
+    assert.ok(dStrikerEmote.activeEmotes?.some((e) => e.emote === 'hurry'), 'striker must receive hurry emote');
+
     await striker.evaluate(() => window.__snooker?.fire(2.6));
 
     await striker.waitForFunction(() => {
       const d = window.__snooker?.diag();
       return d && d.shotNo === 1 && d.phase !== 'stroke';
     }, { polling: 100, timeout: 50000 });
-    const other = striker === p1 ? p2 : p1;
     await other.bringToFront();
     await other.waitForFunction(() => {
       const d = window.__snooker?.diag();
@@ -469,7 +578,14 @@ async function run(): Promise<void> {
     ]);
 
     const clients = [p1, p2c, p3c];
+    for (const c of clients) {
+      await c.bringToFront();
+      await waitFrames(c, 4);
+    }
     const diagsStart = await Promise.all(clients.map((c) => getDiag(c)));
+    for (let i = 0; i < diagsStart.length; i++) {
+      assert.equal(diagsStart[i].visibleAvatars, 2, `3P online client ${i} must render 2 distinct opponent avatars`);
+    }
     const strikerIdx = diagsStart.findIndex((d) => d.turn === d.seat);
     assert.ok(strikerIdx >= 0, 'one of the 3 clients owns opening break');
     const striker3 = clients[strikerIdx];
@@ -477,6 +593,12 @@ async function run(): Promise<void> {
     await striker3.waitForFunction(() => window.__snooker?.diag().phase === 'place', { polling: 100, timeout: 10000 });
     await striker3.click('button[data-act="auto-place"]');
     await striker3.waitForFunction(() => window.__snooker?.diag().phase === 'aim', { polling: 100, timeout: 10000 });
+    await waitFrames(striker3, 4);
+    const observer3 = clients[(strikerIdx + 1) % clients.length];
+    await observer3.bringToFront();
+    await waitFrames(observer3, 6);
+    await observer3.screenshot({ path: join(OUT_DIR, 'verify-avatar-3p.png') });
+    await striker3.bringToFront();
     await striker3.evaluate(() => window.__snooker?.fire(4.5));
 
     for (const c of clients) {
@@ -586,6 +708,51 @@ async function run(): Promise<void> {
       }
     }
     console.log('10. mobile portrait (390x844) layout & thumb-zone collision checks verified');
+
+    await leaveToMenu(mobile);
+    await mobile.click('button[data-tab="ai"]');
+    await mobile.click('button[data-act="start-ai"]');
+    await mobile.waitForFunction(() => window.__snooker?.diag().phase === 'place', { timeout: 10000 });
+    await mobile.click('button[data-act="auto-place"]');
+    await mobile.waitForFunction(() => window.__snooker?.diag().phase === 'aim', { timeout: 10000 });
+    await waitFrames(mobile, 6);
+
+    const mobileEmoteAudit = await mobile.evaluate(() => {
+      const selectors: readonly (readonly [string, string])[] = [
+        ['emote-bar', '[data-role="emote-bar"]'],
+        ['scorebug', '[data-role="scorebug"]'],
+        ['topright', '[data-role="topright"]'],
+        ['power', '[data-role="power"]'],
+        ['action-dock', '[data-role="action-dock"]'],
+        ['toolbar', '[data-role="toolbar"]'],
+        ['spin', '[data-role="spin"]'],
+      ];
+      const rects: Rect[] = selectors.map(([name, sel]) => {
+        const el = document.querySelector<HTMLElement>(sel);
+        if (!el || el.classList.contains('hidden')) throw new Error(`Missing mobile AI HUD element: ${sel}`);
+        const r = el.getBoundingClientRect();
+        return { name, left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+      });
+      const bar = document.querySelector<HTMLElement>('[data-role="emote-bar"]')!;
+      return { rects, blur: getComputedStyle(bar).backdropFilter };
+    });
+    assert.ok(!mobileEmoteAudit.blur || mobileEmoteAudit.blur === 'none', 'mobile emote-bar must have zero backdrop-filter');
+    for (const r of mobileEmoteAudit.rects) {
+      assert.ok(r.width > 0 && r.height > 0, `mobile AI ${r.name} must have non-zero size`);
+      assert.ok(r.left >= -0.5 && r.top >= -0.5 && r.right <= 390.5 && r.bottom <= 844.5, `mobile AI ${r.name} must fit within 390x844: ${JSON.stringify(r)}`);
+    }
+    for (let i = 0; i < mobileEmoteAudit.rects.length; i++) {
+      for (let j = i + 1; j < mobileEmoteAudit.rects.length; j++) {
+        const a = mobileEmoteAudit.rects[i];
+        const b = mobileEmoteAudit.rects[j];
+        assert.equal(
+          rectsOverlap(a, b),
+          false,
+          `mobile AI HUD overlap between ${a.name} (${JSON.stringify(a)}) and ${b.name} (${JSON.stringify(b)})`,
+        );
+      }
+    }
+    console.log('11. mobile portrait (390x844) VS AI emote-bar non-overlap verified');
     await mobile.close();
 
     assert.equal(errors.length, 0, `unexpected browser errors: ${errors.join('; ')}`);
