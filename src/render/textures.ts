@@ -71,10 +71,10 @@ function canvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContex
   return [c, ctx];
 }
 
-function finish<T extends THREE.Texture>(tex: T, colour: boolean, repeat: boolean): T {
+function finish<T extends THREE.Texture>(tex: T, colour: boolean, repeat: boolean, anisotropy = 4): T {
   tex.colorSpace = colour ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   if (repeat) tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 8;
+  tex.anisotropy = anisotropy;
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.needsUpdate = true;
@@ -82,7 +82,7 @@ function finish<T extends THREE.Texture>(tex: T, colour: boolean, repeat: boolea
 }
 
 /** Greyscale image from a field: value = lo + (hi - lo) * field. */
-function greyTexture(field: Float32Array, w: number, h: number, lo: number, hi: number): THREE.Texture {
+function greyTexture(field: Float32Array, w: number, h: number, lo: number, hi: number, anisotropy = 4): THREE.Texture {
   const [c, ctx] = canvas(w, h);
   const img = ctx.createImageData(w, h);
   for (let i = 0; i < field.length; i++) {
@@ -91,11 +91,11 @@ function greyTexture(field: Float32Array, w: number, h: number, lo: number, hi: 
     img.data[i * 4 + 3] = 255;
   }
   ctx.putImageData(img, 0, 0);
-  return finish(new THREE.CanvasTexture(c), true, true);
+  return finish(new THREE.CanvasTexture(c), true, true, anisotropy);
 }
 
 /** Tangent-space normal map of a tileable height field. */
-function normalTexture(height: Float32Array, w: number, h: number, strength: number): THREE.Texture {
+function normalTexture(height: Float32Array, w: number, h: number, strength: number, anisotropy = 4): THREE.Texture {
   const [c, ctx] = canvas(w, h);
   const img = ctx.createImageData(w, h);
   for (let y = 0; y < h; y++) {
@@ -115,7 +115,7 @@ function normalTexture(height: Float32Array, w: number, h: number, strength: num
     }
   }
   ctx.putImageData(img, 0, 0);
-  return finish(new THREE.CanvasTexture(c), false, true);
+  return finish(new THREE.CanvasTexture(c), false, true, anisotropy);
 }
 
 export interface SurfaceTextures {
@@ -126,6 +126,9 @@ export interface SurfaceTextures {
 /** Napped wool cloth: fine fibres lying along the nap, in near-white so the material colour tints it. */
 export function clothTextures(scale: 0.5 | 1 = 1, withNormal = true): SurfaceTextures {
   const n = dim(512, scale);
+  const aniso = scale === 1 ? 8 : 4;
+  const normalAniso = scale === 1 ? 8 : 1;
+  const blotchWeight = scale === 1 ? 0.5 : 0.16;
   const fibres = fbm(n, n, 11, 14, 220, 2, 0.6);
   const fuzz = fbm(n, n, 12, 96, 96, 3, 0.55);
   const blotch = fbm(n, n, 13, 5, 5, 3, 0.5);
@@ -133,11 +136,11 @@ export function clothTextures(scale: 0.5 | 1 = 1, withNormal = true): SurfaceTex
   const tone = new Float32Array(n * n);
   for (let i = 0; i < height.length; i++) {
     height[i] = 0.55 * fibres[i] + 0.45 * fuzz[i];
-    tone[i] = 0.5 * height[i] + 0.5 * blotch[i];
+    tone[i] = (1 - blotchWeight) * height[i] + blotchWeight * blotch[i];
   }
   return {
-    map: greyTexture(tone, n, n, 0.74, 1),
-    normalMap: withNormal ? normalTexture(height, n, n, 2.2) : null,
+    map: greyTexture(tone, n, n, 0.74, 1, aniso),
+    normalMap: withNormal ? normalTexture(height, n, n, 2.2, normalAniso) : null,
   };
 }
 
@@ -192,9 +195,10 @@ export function lacquerTextures(scale: 0.5 | 1 = 1, withNormal = true): SurfaceT
     if (height) height[i] = 0.65 * brush[i] + 0.35 * sheen[i];
   }
   ctx.putImageData(img, 0, 0);
+  const normalAniso = scale === 1 ? 4 : 1;
   return {
-    map: finish(new THREE.CanvasTexture(c), true, true),
-    normalMap: height ? normalTexture(height, w, h, 0.4) : null,
+    map: finish(new THREE.CanvasTexture(c), true, true, scale === 1 ? 4 : 2),
+    normalMap: height ? normalTexture(height, w, h, 0.4, normalAniso) : null,
   };
 }
 
@@ -210,8 +214,8 @@ export function brushedGoldTextures(scale: 0.5 | 1 = 1, withNormal = true): Surf
     tone[i] = 0.55 * grain[i] + 0.45 * wave[i];
   }
   return {
-    map: greyTexture(tone, n, n, 0.84, 1.0),
-    normalMap: withNormal ? normalTexture(height, n, n, 0.65) : null,
+    map: greyTexture(tone, n, n, 0.84, 1.0, scale === 1 ? 4 : 2),
+    normalMap: withNormal ? normalTexture(height, n, n, 0.65, scale === 1 ? 4 : 1) : null,
   };
 }
 
@@ -279,7 +283,7 @@ export function leatherNormal(scale: 0.5 | 1 = 1): THREE.Texture {
     const v = Math.abs(cells[i] - 0.5) * 2;
     height[i] = 1 - v * v;
   }
-  return normalTexture(height, n, n, 3);
+  return normalTexture(height, n, n, 3, scale === 1 ? 4 : 1);
 }
 
 /** Woven carpet: a dark ground with a small repeating heraldic motif. The tile covers 0.9 m. */
@@ -335,8 +339,8 @@ export function carpetTextures(scale: 0.5 | 1 = 1, withNormal = true): SurfaceTe
   }
   ctx.putImageData(img, 0, 0);
   return {
-    map: finish(new THREE.CanvasTexture(c), true, true),
-    normalMap: withNormal ? normalTexture(pile, n, n, 2.5) : null,
+    map: finish(new THREE.CanvasTexture(c), true, true, scale === 1 ? 4 : 1),
+    normalMap: withNormal ? normalTexture(pile, n, n, 2.5, 4) : null,
   };
 }
 
@@ -379,7 +383,7 @@ export function wallpaperTexture(scale: 0.5 | 1 = 1): THREE.Texture {
     img.data[i * 4 + 2] *= f;
   }
   ctx.putImageData(img, 0, 0);
-  return finish(new THREE.CanvasTexture(c), true, true);
+  return finish(new THREE.CanvasTexture(c), true, true, scale === 1 ? 4 : 1);
 }
 
 /**
@@ -559,7 +563,7 @@ export function paintingTexture(seed: number): THREE.Texture {
     img.data[i * 4 + 2] *= f;
   }
   ctx.putImageData(img, 0, 0);
-  return finish(new THREE.CanvasTexture(c), true, false);
+  return finish(new THREE.CanvasTexture(c), true, false, 1);
 }
 
 export function tableShadowTexture(spec: TableSpec = TABLE_SPECS.snooker12): THREE.Texture {
@@ -590,28 +594,37 @@ export function tableShadowTexture(spec: TableSpec = TABLE_SPECS.snooker12): THR
     }
   }
   ctx.putImageData(img, 0, 0);
-  return finish(new THREE.CanvasTexture(c), true, false);
+  return finish(new THREE.CanvasTexture(c), true, false, 1);
 }
 
+/** Analytical Quilez sphere-on-plane occlusion baked as a neutral linear multiplier for Multiply blending. */
 export function ballContactShadowTexture(): THREE.Texture {
   const n = 64;
   const [c, ctx] = canvas(n, n);
   const img = ctx.createImageData(n, n);
+  const extent = 1.8;
   for (let y = 0; y < n; y++) {
     const ny = ((y + 0.5) / n) * 2 - 1;
     for (let x = 0; x < n; x++) {
       const nx = ((x + 0.5) / n) * 2 - 1;
-      const t = clamp01(Math.hypot(nx, ny));
-      const s = 1 - t * t * (3 - 2 * t);
+      const r = Math.hypot(nx, ny);
+      const d = r * extent;
+      const occ = 1 / Math.pow(1 + d * d, 1.5);
+      const edgeT = clamp01((r - 0.72) / 0.28);
+      const window = 1 - edgeT * edgeT * (3 - 2 * edgeT);
+      const dark = clamp01(0.76 * occ * window);
+      const mult = Math.round(255 * (1 - dark));
       const i = (y * n + x) * 4;
-      img.data[i] = 4;
-      img.data[i + 1] = 10;
-      img.data[i + 2] = 6;
-      img.data[i + 3] = Math.round(255 * 0.58 * s * s);
+      img.data[i] = mult;
+      img.data[i + 1] = mult;
+      img.data[i + 2] = mult;
+      img.data[i + 3] = 255;
     }
   }
   ctx.putImageData(img, 0, 0);
-  return finish(new THREE.CanvasTexture(c), true, false);
+  const tex = finish(new THREE.CanvasTexture(c), false, false, 1);
+  tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+  return tex;
 }
 
 export function contactShadowTexture(): THREE.Texture {
@@ -633,7 +646,7 @@ export function contactShadowTexture(): THREE.Texture {
     }
   }
   ctx.putImageData(img, 0, 0);
-  return finish(new THREE.CanvasTexture(c), true, false);
+  return finish(new THREE.CanvasTexture(c), true, false, 1);
 }
 
 export function labelTexture(text: string): THREE.Texture {
@@ -648,5 +661,5 @@ export function labelTexture(text: string): THREE.Texture {
   ctx.fill();
   ctx.fillStyle = '#f1e6c8';
   ctx.fillText(text, 256, 66, 440);
-  return finish(new THREE.CanvasTexture(c), true, false);
+  return finish(new THREE.CanvasTexture(c), true, false, 1);
 }

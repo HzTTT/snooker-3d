@@ -191,7 +191,8 @@ function createCueMaterials(
   lightingContext: CueLightingContext,
 ): CueMaterialSet {
   const visual = getCueStyle(styleId).visual;
-  const maps = acquireCueSurfaceMaps(styleId, textureScale, tier === 'physical');
+  const mapScale: 0.5 | 1 = tier === 'fast' ? textureScale : 1;
+  const maps = acquireCueSurfaceMaps(styleId, mapScale, tier === 'physical');
   const isCarbon = visual.pattern === 'carbon';
   const metallicFerrule = visual.ferruleMetalness > 0.4;
   const isStudio = lightingContext === 'studio';
@@ -233,7 +234,11 @@ function createCueMaterials(
           normalScale: new THREE.Vector2(0.85, 0.85),
           envMapIntensity: isStudio ? 1.15 : 0.88,
         }),
-        { attenuateRoomIbl },
+        {
+          attenuateRoomIbl,
+          fiberSheen: visual.shaftFinish.fiberSheen,
+          fiberSheenColor: visual.shaftFinish.fiberSheenColor,
+        },
       ),
       ferrule: applyCueShaderPatch(
         new THREE.MeshStandardMaterial({

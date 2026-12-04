@@ -195,6 +195,7 @@ export interface Room {
   wallLights: THREE.PointLight[];
   hemi: THREE.HemisphereLight;
   scoreboard: Scoreboard;
+  staticShadowReceivers: THREE.Mesh[];
 }
 
 /** Everything fixed to one wall, in a frame where the wall runs along x and the room lies towards +z. */
@@ -228,10 +229,12 @@ function armchair(): THREE.BufferGeometry {
 export function buildRoom(mat: Materials): Room {
   const group = new THREE.Group();
   group.name = 'room';
+  const staticShadowReceivers: THREE.Mesh[] = [];
   const mesh = (g: THREE.BufferGeometry, key: keyof Materials, receive = true): THREE.Mesh => {
     const m = new THREE.Mesh(g, mat[key]);
     m.userData.matKey = key;
     m.receiveShadow = receive;
+    if (receive) staticShadowReceivers.push(m);
     group.add(m);
     return m;
   };
@@ -372,5 +375,8 @@ export function buildRoom(mat: Materials): Room {
     group.add(art);
   });
   mesh(mergeGeometries(frames), 'brass', false);
-  return { group, canopy, lamps, lampBasePos, lampBaseIntensity, wallLights, hemi, scoreboard };
+  return {
+    group, canopy, lamps, lampBasePos, lampBaseIntensity, wallLights, hemi, scoreboard,
+    staticShadowReceivers,
+  };
 }

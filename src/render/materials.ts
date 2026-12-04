@@ -6,7 +6,7 @@
 
 import * as THREE from 'three';
 
-import { BALL_COLOR, BALL_R } from '../../shared/constants.ts';
+import { BALL_COLOR, BALL_R, ROOM_HZ } from '../../shared/constants.ts';
 import { MAX_BALLS, TABLE_SPECS, VARIANTS } from '../../shared/variants.ts';
 import type { ClothTheme, VariantSpec } from '../../shared/variants.ts';
 import { acquireCueSurfaceMaps, isSharedCueTexture } from './cueMaps.ts';
@@ -132,14 +132,18 @@ const CLOTH_MARKINGS = /* glsl */ `
     : 1.0;
   float d = min(dLine, dArc);
   float inside = step(abs(q.x), uTableHalf.x) * step(abs(q.y), uTableHalf.y);
-  float aa = fwidth(d) + 1e-5;
-  float ink = (1.0 - smoothstep(halfWidth - aa, halfWidth + aa, d)) * inside;
+  float fw = max(fwidth(d), 1e-5);
+  float edge = max(halfWidth, fw * 0.85);
+  float cov = clamp((halfWidth * 2.0) / max(halfWidth * 2.0, fw * 1.45), 0.34, 1.0);
+  float ink = (1.0 - smoothstep(edge - fw * 0.75, edge + fw * 0.75, d)) * cov * inside;
   float ds = 1.0;
   for (int i = 0; i < 6; i++) {
     if (i < uSpotCount) ds = min(ds, length(q - uSpots[i]));
   }
-  float aas = fwidth(ds) + 1e-5;
-  ink = max(ink, (1.0 - smoothstep(0.0028 - aas, 0.0028 + aas, ds)) * inside);
+  float fws = max(fwidth(ds), 1e-5);
+  float edgeS = max(0.0028, fws * 0.55);
+  float covS = clamp(0.0056 / max(0.0056, fws * 1.1), 0.35, 1.0);
+  ink = max(ink, (1.0 - smoothstep(edgeS - fws * 0.55, edgeS + fws * 0.55, ds)) * covS * inside);
   diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.78, 0.8, 0.74), 0.62 * ink);
 }
 `;
@@ -182,25 +186,51 @@ export function clothMaterial(
   }
 
   if (tier === 'standard') {
-    const m = new THREE.MeshStandardMaterial({
+    const sheenCol = new THREE.Color(palette.sheen);
+    const m = new THREE.MeshLambertMaterial({
       color: palette.pbr,
       map: tex.map,
       normalMap: tex.normalMap,
       normalScale: new THREE.Vector2(0.55, 0.55),
-      roughness: 0.94,
-      metalness: 0,
       side,
     });
-    if (markings) {
-      m.onBeforeCompile = (shader) => {
-        Object.assign(shader.uniforms, clothUniforms);
-        patchVertex(shader);
-        shader.fragmentShader = shader.fragmentShader
-          .replace('#include <common>', `#include <common>\nvarying vec3 vWp;\n${CLOTH_MARKINGS_PARS}`)
-          .replace('#include <color_fragment>', `#include <color_fragment>\n${CLOTH_MARKINGS}`);
-      };
-      m.customProgramCacheKey = () => 'clothStd1';
-    }
+    m.onBeforeCompile = (shader) => {
+      shader.uniforms.uClothSheen = { value: sheenCol };
+      if (markings) Object.assign(shader.uniforms, clothUniforms);
+      patchVertex(shader);
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>\nvarying vec3 vWp;\nuniform vec3 uClothSheen;\n${markings ? CLOTH_MARKINGS_PARS : ''}`,
+        )
+        .replace(
+          '#include <color_fragment>',
+          /* glsl */ `#include <color_fragment>
+          float b1 = sin(vWp.x * 2.17 + sin(vWp.z * 1.93)) * 0.5 + 0.5;
+          float b2 = sin(vWp.z * 3.41 - vWp.x * 1.37 + b1 * 1.4) * 0.5 + 0.5;
+          diffuseColor.rgb *= 0.90 + 0.11 * b1 + 0.07 * b2;
+          ${markings ? CLOTH_MARKINGS : ''}`,
+        )
+        .replace(
+          '#include <lights_fragment_end>',
+          /* glsl */ `#include <lights_fragment_end>
+          {
+            ${markings ? `
+            vec2 dEdge = max(uTableHalf - abs(vWp.xz), vec2(0.0));
+            float railAO = mix(0.76, 1.0, smoothstep(0.0, 0.065, min(dEdge.x, dEdge.y)));
+            reflectedLight.indirectDiffuse *= railAO;
+            reflectedLight.directDiffuse *= mix(1.0, railAO, 0.45);` : ''}
+            float ndotv = clamp(dot(geometryNormal, geometryViewDir), 0.0, 1.0);
+            float velvet = pow(1.0 - ndotv, 2.5);
+            float directLum = max(reflectedLight.directDiffuse.r, max(reflectedLight.directDiffuse.g, reflectedLight.directDiffuse.b));
+            float indirectLum = max(reflectedLight.indirectDiffuse.r, max(reflectedLight.indirectDiffuse.g, reflectedLight.indirectDiffuse.b));
+            reflectedLight.directDiffuse += uClothSheen * (directLum * velvet * 0.44);
+            reflectedLight.indirectDiffuse += uClothSheen * (indirectLum * velvet * 0.34);
+          }`,
+        )
+        .replace('#include <opaque_fragment>', limitRadiance(12));
+    };
+    m.customProgramCacheKey = () => `clothStd${markings ? 1 : 0}`;
     return m;
   }
 
@@ -294,20 +324,39 @@ function makeBallMaterial(color: number, map: THREE.Texture, tier: MaterialTier)
     const m = new THREE.MeshStandardMaterial({
       color,
       map,
-      roughness: 0.08,
+      roughness: 0.055,
       metalness: 0,
-      envMapIntensity: 0.95,
+      envMapIntensity: 1.05,
     });
     m.onBeforeCompile = (shader) => {
       shader.uniforms.uAmbient = shared.uAmbient;
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', '#include <common>\nuniform float uAmbient;')
         .replace(
+          '#include <lights_fragment_begin>',
+          /* glsl */ `material.specularColor = vec3(0.052);
+          material.specularColorBlended = vec3(0.052);
+          float polish = material.roughness;
+          material.roughness = max(polish, 0.2);
+          #include <lights_fragment_begin>
+          material.roughness = polish;`,
+        )
+        .replace(
           '#include <lights_fragment_maps>',
           /* glsl */ `#include <lights_fragment_maps>
+          vec3 nW = inverseTransformDirection(geometryNormal, viewMatrix);
+          vec3 vW = inverseTransformDirection(geometryViewDir, viewMatrix);
+          float foot = smoothstep(-1.0, -0.25, nW.y);
+          vec3 rW = reflect(-vW, nW);
           #ifdef USE_ENVMAP
-            iblIrradiance *= uAmbient;
+            radiance *= mix(0.22, 1.0, smoothstep(-0.95, -0.25, rW.y));
+            iblIrradiance *= mix(0.20, 1.0, foot) * uAmbient;
           #endif`,
+        )
+        .replace(
+          '#include <lights_fragment_end>',
+          /* glsl */ `#include <lights_fragment_end>
+          reflectedLight.indirectDiffuse *= mix(0.45, 1.0, foot);`,
         )
         .replace('#include <opaque_fragment>', limitRadiance(10));
     };
@@ -508,6 +557,46 @@ export function applyCueShaderPatch<T extends THREE.MeshStandardMaterial>(
   return m;
 }
 
+/**
+ * Evaluates the 4 static wall sconces analytically on matte room walls/panels in medium quality,
+ * reproducing high-tier club wall ambiance without adding 4 dynamic PointLights to every PBR shader.
+ */
+function wallSconceLambert(m: THREE.MeshLambertMaterial): THREE.MeshLambertMaterial {
+  const zNear = (ROOM_HZ - 0.22).toFixed(4);
+  m.onBeforeCompile = (shader) => {
+    patchVertex(shader);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWp;')
+      .replace(
+        '#include <lights_fragment_end>',
+        /* glsl */ `#include <lights_fragment_end>
+        {
+          vec3 nW = inverseTransformDirection(normal, viewMatrix);
+          vec3 l0 = vec3(-1.35, 1.02, -${zNear}) - vWp;
+          vec3 l1 = vec3( 1.35, 1.02, -${zNear}) - vWp;
+          vec3 l2 = vec3(-2.70, 1.02,  ${zNear}) - vWp;
+          vec3 l3 = vec3( 2.70, 1.02,  ${zNear}) - vWp;
+          float d0 = max(dot(l0, l0), 0.04);
+          float d1 = max(dot(l1, l1), 0.04);
+          float d2 = max(dot(l2, l2), 0.04);
+          float d3 = max(dot(l3, l3), 0.04);
+          float inv0 = inversesqrt(d0);
+          float inv1 = inversesqrt(d1);
+          float inv2 = inversesqrt(d2);
+          float inv3 = inversesqrt(d3);
+          float s = 0.0;
+          s += max(dot(nW, l0), 0.0) * max(1.0 - d0 * 0.0111, 0.0) * (inv0 * inv0 * inv0);
+          s += max(dot(nW, l1), 0.0) * max(1.0 - d1 * 0.0111, 0.0) * (inv1 * inv1 * inv1);
+          s += max(dot(nW, l2), 0.0) * max(1.0 - d2 * 0.0111, 0.0) * (inv2 * inv2 * inv2);
+          s += max(dot(nW, l3), 0.0) * max(1.0 - d3 * 0.0111, 0.0) * (inv3 * inv3 * inv3);
+          reflectedLight.directDiffuse += diffuseColor.rgb * (vec3(1.0, 0.51, 0.22) * (0.987 * s));
+        }`,
+      );
+  };
+  m.customProgramCacheKey = () => 'wallSconceLambert';
+  return m;
+}
+
 export function createMaterials(
   tier: MaterialTier = 'physical',
   textureScale: 0.5 | 1 = 1,
@@ -581,33 +670,34 @@ export function createMaterials(
       cushion: clothMaterial(false, 'standard', textureScale, cloth, clothTheme),
       rail: lit(new THREE.MeshStandardMaterial({
         map: lacquer.map, normalMap: lacquer.normalMap, normalScale: new THREE.Vector2(0.12, 0.12),
-        roughness: 0.34, metalness: 0.05, envMapIntensity: 0.30,
+        roughness: 0.24, metalness: 0.05, envMapIntensity: 0.54,
       }), true),
       body: lit(new THREE.MeshStandardMaterial({
-        map: lacquer.map, roughness: 0.42, metalness: 0.06, envMapIntensity: 0.18,
+        map: lacquer.map, roughness: 0.35, metalness: 0.06, envMapIntensity: 0.30,
       }), true),
       joyGold: lit(new THREE.MeshStandardMaterial({
-        color: 0xe2b856, map: goldTex.map, metalness: 0.74, roughness: 0.29, envMapIntensity: 0.72,
+        color: 0xe4ba58, map: goldTex.map, normalMap: goldTex.normalMap, normalScale: new THREE.Vector2(0.16, 0.16),
+        metalness: 0.78, roughness: 0.27, envMapIntensity: 0.86,
       }), true),
       joyBadge: lit(new THREE.MeshStandardMaterial({
-        map: badgeTex, metalness: 0.35, roughness: 0.34, envMapIntensity: 0.32,
+        map: badgeTex, metalness: 0.38, roughness: 0.28, envMapIntensity: 0.45,
       }), true),
       brass: lit(new THREE.MeshStandardMaterial({
-        color: 0xd4a948, metalness: 0.86, roughness: 0.32, envMapIntensity: 0.48,
+        color: 0xd8ae4c, metalness: 0.88, roughness: 0.27, envMapIntensity: 0.68,
       }), true),
       leather: lit(new THREE.MeshStandardMaterial({
-        color: 0x16171b, roughness: 0.48, normalMap: grainN, normalScale: new THREE.Vector2(0.55, 0.55),
+        color: 0x16171b, roughness: 0.46, normalMap: grainN, normalScale: new THREE.Vector2(0.55, 0.55),
         side: THREE.DoubleSide,
       })),
-      pocket: lit(new THREE.MeshStandardMaterial({ color: 0x0a0a0c, roughness: 0.84, side: THREE.DoubleSide })),
-      carpet: lit(new THREE.MeshStandardMaterial({ map: carpet.map, roughness: 1 })),
-      wallpaper: lit(new THREE.MeshStandardMaterial({ map: paper, roughness: 0.92 })),
-      panel: lit(new THREE.MeshStandardMaterial({ map: walnut.map, roughness: 0.48 })),
-      plaster: lit(new THREE.MeshStandardMaterial({ color: 0x1d1713, roughness: 0.95 })),
-      darkMetal: lit(new THREE.MeshStandardMaterial({ color: 0x15171b, metalness: 0.42, roughness: 0.44 })),
+      pocket: new THREE.MeshLambertMaterial({ color: 0x0a0a0c, side: THREE.DoubleSide }),
+      carpet: new THREE.MeshLambertMaterial({ map: carpet.map }),
+      wallpaper: wallSconceLambert(new THREE.MeshLambertMaterial({ map: paper })),
+      panel: wallSconceLambert(new THREE.MeshLambertMaterial({ map: walnut.map })),
+      plaster: new THREE.MeshLambertMaterial({ color: 0x1d1713 }),
+      darkMetal: lit(new THREE.MeshStandardMaterial({ color: 0x17191d, metalness: 0.48, roughness: 0.40 })),
       glow,
       shade,
-      upholstery: lit(new THREE.MeshStandardMaterial({ color: 0x5c191e, roughness: 0.48 })),
+      upholstery: new THREE.MeshLambertMaterial({ color: 0x5c191e }),
       cueWood: lit(new THREE.MeshStandardMaterial({
         map: cueMaps.shaftAlbedo,
         aoMap: cueMaps.shaftOrm,
@@ -620,8 +710,8 @@ export function createMaterials(
         normalScale: new THREE.Vector2(0.85, 0.85),
         envMapIntensity: 0.72,
       })),
-      cueTip: lit(new THREE.MeshStandardMaterial({ color: 0x8a6a48, roughness: 0.9 })),
-      chalk: lit(new THREE.MeshStandardMaterial({ color: 0x2f6fb8, roughness: 1 })),
+      cueTip: new THREE.MeshLambertMaterial({ color: 0x8a6a48 }),
+      chalk: new THREE.MeshLambertMaterial({ color: 0x2f6fb8 }),
     };
   }
 

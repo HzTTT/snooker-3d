@@ -760,14 +760,26 @@ const DQS_VERTEX_GLSL = `
 #endif
 `;
 
-function applyDualQuaternionSkinning<T extends THREE.Material>(mat: T): T {
-  mat.customProgramCacheKey = () => 'dqs-skinning-v1';
+function applyDualQuaternionSkinning<T extends THREE.Material>(mat: T, warmSkinSheen = false): T {
+  mat.customProgramCacheKey = () => (warmSkinSheen ? 'dqs-skinning-v1-sheen' : 'dqs-skinning-v1');
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace('#include <skinning_pars_vertex>', `#include <skinning_pars_vertex>\n${DQS_PARS_GLSL}`)
       .replace('#include <skinbase_vertex>', DQS_BASE_GLSL)
       .replace('#include <skinnormal_vertex>', DQS_NORMAL_GLSL)
       .replace('#include <skinning_vertex>', DQS_VERTEX_GLSL);
+    if (warmSkinSheen) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <lights_fragment_end>',
+        /* glsl */ `#include <lights_fragment_end>
+        {
+          float skinNdotV = clamp(dot(geometryNormal, geometryViewDir), 0.0, 1.0);
+          float skinRim = pow(1.0 - skinNdotV, 2.6);
+          vec3 skinLit = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
+          reflectedLight.directDiffuse += skinLit * vec3(1.0, 0.75, 0.64) * (skinRim * 0.34);
+        }`,
+      );
+    }
   };
   return mat;
 }
@@ -863,9 +875,9 @@ function createHandMaterials(
         normalMap: skinTex.normalMap,
         normalScale: new THREE.Vector2(HAND_SKIN_NORMAL_SCALE, HAND_SKIN_NORMAL_SCALE),
         roughnessMap: skinTex.roughnessMap,
-        roughness: skinTex.roughnessMap ? 0.96 : 0.66,
+        roughness: skinTex.roughnessMap ? 0.94 : 0.64,
         metalness: 0,
-      })),
+      }), true),
       wristSkin: new THREE.MeshStandardMaterial({
         color: wristSkinColor,
         roughness: 0.72,
@@ -877,57 +889,43 @@ function createHandMaterials(
         bumpMap: nailTex.bumpMap,
         bumpScale: 0.00035,
         roughnessMap: nailTex.roughnessMap,
-        roughness: nailTex.roughnessMap ? 1.0 : 0.28,
+        roughness: nailTex.roughnessMap ? 0.92 : 0.22,
         metalness: 0,
+        envMapIntensity: 0.55,
       }),
-      sleeve: new THREE.MeshStandardMaterial({
-        color: 0x1e2128,
+      sleeve: new THREE.MeshLambertMaterial({
+        color: 0x20232b,
         bumpMap: woolTex.bumpMap,
         bumpScale: 0.0014,
-        roughnessMap: woolTex.roughnessMap,
-        roughness: woolTex.roughnessMap ? 1.0 : 0.89,
-        metalness: 0,
       }),
-      sleeveInnerBack: new THREE.MeshStandardMaterial({
+      sleeveInnerBack: new THREE.MeshLambertMaterial({
         color: 0x0f1116,
-        roughness: 0.96,
-        metalness: 0,
         side: THREE.BackSide,
       }),
-      sleeveFade: new THREE.MeshStandardMaterial({
-        color: 0x1e2128,
+      sleeveFade: new THREE.MeshLambertMaterial({
+        color: 0x20232b,
         bumpMap: woolTex.bumpMap,
         bumpScale: 0.0014,
-        roughnessMap: woolTex.roughnessMap,
-        roughness: woolTex.roughnessMap ? 1.0 : 0.89,
-        metalness: 0,
         alphaMap: sleeveFadeAlphaMap,
         transparent: true,
         depthWrite: false,
         side: THREE.FrontSide,
       }),
-      sleeveFadeBack: new THREE.MeshStandardMaterial({
+      sleeveFadeBack: new THREE.MeshLambertMaterial({
         color: 0x101218,
-        roughness: 0.96,
-        metalness: 0,
         alphaMap: sleeveFadeAlphaMap,
         transparent: true,
         depthWrite: false,
         side: THREE.BackSide,
       }),
-      sleeveInner: new THREE.MeshStandardMaterial({
+      sleeveInner: new THREE.MeshLambertMaterial({
         color: 0x0b0c0e,
-        roughness: 0.96,
-        metalness: 0,
         side: THREE.DoubleSide,
       }),
-      cuff: new THREE.MeshStandardMaterial({
+      cuff: new THREE.MeshLambertMaterial({
         color: 0xf0eadc,
         bumpMap: cuffTex.bumpMap,
         bumpScale: 0.00065,
-        roughnessMap: cuffTex.roughnessMap,
-        roughness: cuffTex.roughnessMap ? 1.0 : 0.82,
-        metalness: 0,
       }),
       gold: new THREE.MeshStandardMaterial({
         color: 0xdab258,
@@ -995,13 +993,11 @@ function createHandMaterials(
         envMapIntensity: 0.56,
       }),
       restButt: new THREE.MeshStandardMaterial({ color: 0x161210, roughness: 0.72, metalness: 0.04 }),
-      chalkBody: new THREE.MeshStandardMaterial({ color: chalkColorHex, roughness: 0.96, metalness: 0 }),
-      chalkWell: new THREE.MeshStandardMaterial({ color: chalkWellColor, roughness: 0.98, metalness: 0 }),
-      chalkPaper: new THREE.MeshStandardMaterial({
+      chalkBody: new THREE.MeshLambertMaterial({ color: chalkColorHex }),
+      chalkWell: new THREE.MeshLambertMaterial({ color: chalkWellColor }),
+      chalkPaper: new THREE.MeshLambertMaterial({
         color: chalkPaperColor,
         map: chalkLabelTex,
-        roughness: 0.88,
-        metalness: 0,
       }),
     };
   }
@@ -2167,6 +2163,7 @@ export class BridgeHandView {
   getEnvMaterials(): THREE.Material[] {
     if (this.tier === 'fast') return [];
     return [
+      this.materials.nail,
       this.materials.gold,
       this.materials.restBrass,
       this.materials.restWood,

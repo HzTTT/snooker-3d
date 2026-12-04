@@ -627,10 +627,13 @@ export function buildTable(mat: Materials, spec: TableSpec = TABLE_SPECS.snooker
     goldParts.push(railSightsGeometry(spec));
   }
 
-  add(mergeAndDispose(bodyParts), 'body', true, true);
-  add(mergeAndDispose(goldParts), 'joyGold', true, true);
+  const bodyMesh = add(mergeAndDispose(bodyParts), 'body', true, true);
+  bodyMesh.userData.underTableShadow = true;
+  const goldMesh = add(mergeAndDispose(goldParts), 'joyGold', true, true);
+  goldMesh.userData.underTableShadow = true;
   add(mergeAndDispose(badgeFaces), 'joyBadge', false, true);
-  add(mergeAndDispose(darkMetalParts), 'darkMetal', true, true);
+  const darkMetalMesh = add(mergeAndDispose(darkMetalParts), 'darkMetal', true, true);
+  darkMetalMesh.userData.underTableShadow = true;
   add(mergeAndDispose(pads), 'leather', true, true);
   add(mergeAndDispose(walls), 'pocket', false, true);
   add(mergeAndDispose(plates), 'brass', true, true);
