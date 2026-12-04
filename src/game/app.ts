@@ -36,6 +36,7 @@ import type {
   SetupMode,
   TableTierId,
 } from '../../shared/equipment.ts';
+import type { EtiquetteResolutionEvent, PendingFlukeAck } from '../../shared/etiquette.ts';
 import { MAX_SHOT_SECONDS, MIN_CUE_SPEED, startShot } from '../../shared/match.ts';
 import type { ShotCmd, ShotResult } from '../../shared/match.ts';
 import {
@@ -132,6 +133,7 @@ import {
 } from './camera.ts';
 import { ChalkMotion } from './chalkMotion.ts';
 import type { ChalkFrame } from './chalkMotion.ts';
+import { FlukeApologyController, formatEtiquetteFeedback } from './flukeApology.ts';
 import { RefereeController } from './refereeController.ts';
 import type { RefereeMotionState, RefereePhase } from './refereeController.ts';
 import { buildPostShotTask, buildReplaceTask, buildRerackTask } from './refereeQueue.ts';
@@ -419,6 +421,11 @@ export class SnookerApp {
   private presenceSeq = 0;
   private localEmoteCooldownUntil = 0;
   private emoteCooldownTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly flukeApology = new FlukeApologyController();
+  private pendingEtiquetteReply = false;
+  private localMatchHadFlukeSnub = false;
+  private pendingLocalMatchEvent: Extract<ProgressEvent, { kind: 'match' | 'tour_match' }> | null = null;
+  private lastLocalProgressPromise: Promise<void> = Promise.resolve();
   private lastAvatarShadowAt = 0;
   private lastAvatarShadowSalt = Number.NaN;
   private idleAimSeconds = 0;
@@ -792,6 +799,8 @@ export class SnookerApp {
       viewport: this.viewport.tier,
       touchCapable: this.viewport.touchCapable,
       fineAim: this.fineAim,
+      flukePending: this.flukeApology.getPending(),
+      sportsmanship: this.account.getUser()?.sportsmanship ?? null,
       aspect: Number(this.stage.camera.aspect.toFixed(3)),
       fov: Number(this.cameraRig.getFov().toFixed(1)),
       drawCalls: this.engine.drawCalls,
@@ -936,6 +945,7 @@ export class SnookerApp {
   }
 
   triggerEmote(emote: EmoteId): boolean {
+    const etiquetteReply = emote === 'apologize' && this.flukeApology.isLocalPending(this.seat);
     if (
       this.screen !== 'table' ||
       this.isSoloMode() ||
@@ -944,16 +954,19 @@ export class SnookerApp {
       !this.session ||
       this.paused ||
       this.hud.isHubOpen() ||
-      this.phase.kind === 'frameOver' ||
-      this.phase.kind === 'decide' ||
+      (!etiquetteReply && (this.phase.kind === 'frameOver' || this.phase.kind === 'decide')) ||
       !isEmoteId(emote)
     ) {
       return false;
     }
     const now = performance.now();
-    if (now < this.localEmoteCooldownUntil) return false;
-    this.localEmoteCooldownUntil = now + EMOTE_COOLDOWN_MS;
-    this.scheduleEmoteCooldownSync();
+    if (!etiquetteReply && now < this.localEmoteCooldownUntil) return false;
+    if (!etiquetteReply) {
+      this.localEmoteCooldownUntil = now + EMOTE_COOLDOWN_MS;
+      this.scheduleEmoteCooldownSync();
+    } else {
+      this.pendingEtiquetteReply = true;
+    }
     this.sound.playUiTick();
     this.session.sendEmote(emote);
     this.syncHud();
@@ -1374,19 +1387,82 @@ export class SnookerApp {
     this.avatarMotion.triggerEmote(ev.seat, ev.emote);
     const def = getEmoteDef(ev.emote);
     if (ev.seat === this.seat) {
-      this.localEmoteCooldownUntil = Math.max(this.localEmoteCooldownUntil, performance.now() + EMOTE_COOLDOWN_MS);
-      this.scheduleEmoteCooldownSync();
-      this.hud.showToast(`已发送表情：${def.labelZh}`, 1600);
+      const isEtiquetteReply = ev.emote === 'apologize' && this.pendingEtiquetteReply;
+      if (ev.emote === 'apologize') {
+        this.pendingEtiquetteReply = false;
+      }
+      if (!isEtiquetteReply) {
+        this.localEmoteCooldownUntil = Math.max(this.localEmoteCooldownUntil, performance.now() + EMOTE_COOLDOWN_MS);
+        this.scheduleEmoteCooldownSync();
+        this.hud.showToast(`已发送表情：${def.labelZh}`, 1600);
+      }
       this.syncHud();
       return;
     }
-    if (!this.settings.muteOpponentEmotes) {
+    if (!this.settings.muteOpponentEmotes || def.etiquette) {
       this.sound.playUiTick();
       if (!this.isSeatHeadOnScreen(ev.seat)) {
         const name = this.players[ev.seat]?.name || `Player ${ev.seat + 1}`;
         this.hud.showToast(`${name}：${def.labelZh}`, 1800);
       }
     }
+  }
+
+  private handleEtiquetteEvent(ev: EtiquetteResolutionEvent): void {
+    if (this.screen !== 'table') return;
+    this.flukeApology.clear();
+    const isLocal = ev.seat === this.seat;
+    if (isLocal && ev.kind === 'snubbed') {
+      this.localMatchHadFlukeSnub = true;
+    }
+    if (ev.kind === 'snubbed' && ev.sanctionLevel !== 0) {
+      this.sound.playCrowdSigh(ev.sanctionLevel);
+    }
+    const name = this.players[ev.seat]?.name || `Player ${ev.seat + 1}`;
+    const feedback = formatEtiquetteFeedback(ev, name, isLocal);
+    this.hud.showToast(feedback.message, feedback.durationMs);
+    if ((this.mode === 'ai' || this.mode === 'tour') && isLocal && this.account.isLoggedIn()) {
+      void this.recordLocalEvent({
+        kind: 'etiquette',
+        recordId: `${this.localSessionId}:m${this.localMatchSeq}:${ev.id}:${ev.kind}`,
+        variant: this.variant,
+        mode: this.mode,
+        outcome: ev.kind,
+        reason: ev.reason,
+      });
+      void this.flushPendingLocalMatchEvent();
+    } else if (this.mode === 'online' && this.role === 'player' && this.account.isLoggedIn()) {
+      if (this.phase.kind === 'frameOver' && this.phase.matchWinner >= 0) {
+        void this.syncOnlineProfileAfterEvent(true, true);
+      } else if (isLocal) {
+        void this.account.refreshProfile().then(() => this.syncHud());
+      }
+    }
+    this.syncHud();
+  }
+
+  private flushPendingLocalMatchEvent(): Promise<void> {
+    const ev = this.pendingLocalMatchEvent;
+    if (!ev) return Promise.resolve();
+    this.pendingLocalMatchEvent = null;
+    return this.recordLocalEvent(
+      {
+        ...ev,
+        hadFlukeSnub: this.localMatchHadFlukeSnub,
+      },
+      true,
+    );
+  }
+
+  private async flushPendingLocalProgress(): Promise<void> {
+    this.session?.flushPendingFluke?.();
+    if (this.pendingLocalMatchEvent) {
+      if (this.flukeApology.getPending()) {
+        this.localMatchHadFlukeSnub = true;
+      }
+      await this.flushPendingLocalMatchEvent();
+    }
+    await this.lastLocalProgressPromise;
   }
 
   private resetTransientState(): void {
@@ -1417,6 +1493,8 @@ export class SnookerApp {
     this.rivalPoseFresh = 0;
     this.presenceSeq = 0;
     this.localEmoteCooldownUntil = 0;
+    this.pendingEtiquetteReply = false;
+    this.flukeApology.clear();
     if (this.emoteCooldownTimer !== null) {
       clearTimeout(this.emoteCooldownTimer);
       this.emoteCooldownTimer = null;
@@ -1502,6 +1580,8 @@ export class SnookerApp {
     this.localShotSeq = 0;
     this.localPotStreak = 0;
     this.localFrameFouls = 0;
+    this.localMatchHadFlukeSnub = false;
+    this.pendingLocalMatchEvent = null;
     this.recordedLocalFrames.clear();
     this.recordedLocalMatches.clear();
     this.lastMatchSummary = null;
@@ -1569,6 +1649,7 @@ export class SnookerApp {
         setupMode: this.activeSetupMode,
         seatBags,
         seatMaintenance,
+        initialSportsmanship: mode === 'ai' ? user.sportsmanship : undefined,
       },
     );
   }
@@ -1729,41 +1810,44 @@ export class SnookerApp {
 
   private async startTourEvent(eventId: TourEventId, setupMode: SetupMode): Promise<void> {
     if (this.tourBuyInPending) return;
-    const user = this.requireAuthenticatedUser();
-    if (!user) return;
-    const ev = getTourEvent(eventId);
-    if (user.economy.orderOfMerit < ev.minOrderOfMerit) {
-      this.hud.showToast(`需要 ${ev.minOrderOfMerit} 奖金积分方可报名「${ev.title}」`, 2800);
-      return;
-    }
-    if (ev.buyIn > 0 && user.economy.chips < ev.buyIn) {
-      this.hud.showToast(
-        `筹码不足（报名费 ${ev.buyIn} 筹码），可通过考级/幽灵赛/每日残局赚取或领取免费补贴`,
-        3200,
-      );
-      return;
-    }
-    if (ev.buyIn > 0) {
-      this.tourBuyInPending = true;
-      let buyInRes = null;
-      try {
-        buyInRes = await this.account.enterTourEvent(eventId);
-      } finally {
-        this.tourBuyInPending = false;
-      }
-      if (!buyInRes) {
-        const reason = this.account.getLastProgressError();
-        const msg =
-          reason === 'insufficient_chips'
-            ? `报名扣费失败：筹码不足（需 ${ev.buyIn} 筹码）`
-            : reason === 'insufficient_merit'
-              ? `报名失败：需要 ${ev.minOrderOfMerit} 奖金积分方可报名「${ev.title}」`
-              : `报名「${ev.title}」未通过服务端校验，请稍后重试`;
-        this.hud.showToast(msg, 3000);
-        this.syncHud();
+    this.tourBuyInPending = true;
+    let shouldLaunch = false;
+    try {
+      await this.flushPendingLocalProgress();
+      const user = this.requireAuthenticatedUser();
+      if (!user) return;
+      const ev = getTourEvent(eventId);
+      if (user.economy.orderOfMerit < ev.minOrderOfMerit) {
+        this.hud.showToast(`需要 ${ev.minOrderOfMerit} 奖金积分方可报名「${ev.title}」`, 2800);
         return;
       }
+      if (ev.buyIn > 0 && user.economy.chips < ev.buyIn) {
+        this.hud.showToast(
+          `筹码不足（报名费 ${ev.buyIn} 筹码），可通过考级/幽灵赛/每日残局赚取或领取免费补贴`,
+          3200,
+        );
+        return;
+      }
+      if (ev.buyIn > 0) {
+        const buyInRes = await this.account.enterTourEvent(eventId);
+        if (!buyInRes) {
+          const reason = this.account.getLastProgressError();
+          const msg =
+            reason === 'insufficient_chips'
+              ? `报名扣费失败：筹码不足（需 ${ev.buyIn} 筹码）`
+              : reason === 'insufficient_merit'
+                ? `报名失败：需要 ${ev.minOrderOfMerit} 奖金积分方可报名「${ev.title}」`
+                : `报名「${ev.title}」未通过服务端校验，请稍后重试`;
+          this.hud.showToast(msg, 3000);
+          this.syncHud();
+          return;
+        }
+      }
+      shouldLaunch = true;
+    } finally {
+      this.tourBuyInPending = false;
     }
+    if (!shouldLaunch) return;
 
     const run = createTourRun(eventId);
     this.activeTourSetupMode = setupMode;
@@ -1806,6 +1890,7 @@ export class SnookerApp {
         seatBags: [this.account.getCueBag(), { ...DEFAULT_CUE_BAG }],
         seatMaintenance: [this.account.getCueMaintenance(), { ...FULL_CUE_MAINTENANCE }],
         opponentNames: [opp.name],
+        initialSportsmanship: user.sportsmanship,
       },
     );
     const roundTitle = run.round === 0 ? '1/4 决赛' : run.round === 1 ? '半决赛' : '冠军决赛';
@@ -1869,6 +1954,8 @@ export class SnookerApp {
     if (this.mode === 'tour' && this.activeTour) {
       if (this.phase.kind === 'frameOver' && this.phase.matchWinner >= 0) {
         if (!this.activeTour.run.completed) {
+          this.session?.flushPendingFluke?.();
+          void this.flushPendingLocalMatchEvent();
           this.advanceTourRound();
         } else {
           void this.startTourEvent(this.activeTour.run.eventId, this.activeTourSetupMode);
@@ -1885,15 +1972,23 @@ export class SnookerApp {
       return;
     }
 
-    if (this.mode === 'ai' && this.phase.kind === 'frameOver' && this.phase.matchWinner >= 0) {
-      this.localMatchSeq += 1;
-      this.recordedLocalFrames.clear();
-      this.resetMatchTelemetry();
-    } else if (this.mode === 'online' && this.phase.kind === 'frameOver' && this.phase.matchWinner >= 0) {
-      this.resetMatchTelemetry();
-    }
+    const wasAiRematch = this.mode === 'ai' && this.phase.kind === 'frameOver' && this.phase.matchWinner >= 0;
+    const wasOnlineRematch = this.mode === 'online' && this.phase.kind === 'frameOver' && this.phase.matchWinner >= 0;
     this.lastMatchSummary = null;
     this.session?.next();
+    if (wasAiRematch) {
+      this.localMatchSeq += 1;
+      this.localMatchHadFlukeSnub = false;
+      this.pendingLocalMatchEvent = null;
+      this.recordedLocalFrames.clear();
+      this.resetMatchTelemetry();
+      const latestSr = this.account.getUser()?.sportsmanship;
+      if (latestSr) {
+        this.session?.syncSportsmanship?.(latestSr);
+      }
+    } else if (wasOnlineRematch) {
+      this.resetMatchTelemetry();
+    }
   }
 
   private startOnline(request: OnlineStartRequest): void {
@@ -1961,6 +2056,13 @@ export class SnookerApp {
   }
 
   private disposeSession(): void {
+    if (this.pendingLocalMatchEvent) {
+      if (this.flukeApology.getPending()) {
+        this.localMatchHadFlukeSnub = true;
+      }
+      this.flushPendingLocalMatchEvent();
+    }
+    this.flukeApology.clear();
     this.session?.dispose();
     this.session = null;
   }
@@ -1991,6 +2093,7 @@ export class SnookerApp {
         if (this.mode !== 'practice') this.activePracticeDrill = 'standard';
         this.resetAvatars(room.playerCount);
         this.resetRefereePresentation();
+        this.flukeApology.syncPending(room.pendingFluke ?? null, room.serverNow);
         if (room.presences) {
           const nowSec = performance.now() / 1000;
           for (let i = 0; i < room.presences.length; i++) {
@@ -2042,6 +2145,7 @@ export class SnookerApp {
         this.clearAllStrokeOverrides();
         this.avatarMotion.clearAllBuffers();
         this.avatarMotion.clearAllEmotes();
+        this.flukeApology.clear();
         this.seatHasNativePresence.clear();
         this.idleAimSeconds = 0;
         this.lastAimTrackKey = '';
@@ -2141,6 +2245,13 @@ export class SnookerApp {
       },
       onEmote: (ev: EmoteEvent) => {
         this.handleEmoteEvent(ev);
+      },
+      onFlukePending: (pending: PendingFlukeAck | null, serverNow?: number) => {
+        this.flukeApology.syncPending(pending, serverNow, Date.now(), this.phase.kind === 'stroke');
+        this.syncHud();
+      },
+      onEtiquette: (ev: EtiquetteResolutionEvent) => {
+        this.handleEtiquetteEvent(ev);
       },
       onChalk: (seat: number, chalk: number) => {
         if (this.game && seat >= 0 && seat < this.game.chalk.length) {
@@ -2833,9 +2944,19 @@ export class SnookerApp {
     }
   }
 
-  private async recordLocalEvent(event: ProgressEvent, captureMatchSummary = false): Promise<void> {
+  private recordLocalEvent(event: ProgressEvent, captureMatchSummary = false): Promise<void> {
+    const task = this.runRecordLocalEvent(event, captureMatchSummary);
+    this.lastLocalProgressPromise = this.lastLocalProgressPromise.then(
+      () => task,
+      () => task,
+    );
+    return task;
+  }
+
+  private async runRecordLocalEvent(event: ProgressEvent, captureMatchSummary = false): Promise<void> {
     const res = await this.account.recordLocalProgress(event);
     if (!res || res.duplicate) return;
+    this.session?.syncSportsmanship?.(res.profile.sportsmanship);
     if (res.newlyUnlocked.chipsDelta !== 0) {
       this.matchChipsDelta += res.newlyUnlocked.chipsDelta;
     }
@@ -2914,21 +3035,24 @@ export class SnookerApp {
         }
 
         if (this.account.isLoggedIn()) {
-          void this.recordLocalEvent(
-            {
-              kind: 'tour_match',
-              recordId: `${this.localSessionId}:tour:${run.eventId}:r${run.round}:m${this.localMatchSeq}`,
-              variant: state.variant,
-              eventId: run.eventId,
-              round: run.round,
-              won: wonMatch,
-              wonTitle: adv.next.wonTitle,
-              opponentRating: opp.rating,
-              aiDifficulty: opp.difficulty,
-              tableTier: ev.tableTier,
-            },
-            true,
-          );
+          const tourEvent: Extract<ProgressEvent, { kind: 'tour_match' }> = {
+            kind: 'tour_match',
+            recordId: `${this.localSessionId}:tour:${run.eventId}:r${run.round}:m${this.localMatchSeq}`,
+            variant: state.variant,
+            eventId: run.eventId,
+            round: run.round,
+            won: wonMatch,
+            wonTitle: adv.next.wonTitle,
+            opponentRating: opp.rating,
+            aiDifficulty: opp.difficulty,
+            tableTier: ev.tableTier,
+            hadFlukeSnub: this.localMatchHadFlukeSnub,
+          };
+          if (this.flukeApology.getPending() !== null) {
+            this.pendingLocalMatchEvent = tourEvent;
+          } else {
+            void this.recordLocalEvent(tourEvent, true);
+          }
         }
         this.stage.syncTrophyRoom(this.buildTrophyRoomState());
         this.syncHud();
@@ -2958,19 +3082,22 @@ export class SnookerApp {
       this.recordedLocalMatches.add(this.localMatchSeq);
       const matchRecordId = `${this.localSessionId}:m${this.localMatchSeq}`;
       const matchTpa = Math.round(computeTpa(this.matchTpaMade, this.matchTpaErrors) * 1000);
-      void this.recordLocalEvent(
-        {
-          kind: 'match',
-          recordId: matchRecordId,
-          variant: state.variant,
-          mode: 'ai',
-          won: matchWinner === this.seat,
-          aiDifficulty: this.aiDifficulty,
-          tableTier: this.activeTableTier,
-          matchTpa,
-        },
-        true,
-      );
+      const matchEvent: Extract<ProgressEvent, { kind: 'match' }> = {
+        kind: 'match',
+        recordId: matchRecordId,
+        variant: state.variant,
+        mode: 'ai',
+        won: matchWinner === this.seat,
+        aiDifficulty: this.aiDifficulty,
+        tableTier: this.activeTableTier,
+        matchTpa,
+        hadFlukeSnub: this.localMatchHadFlukeSnub,
+      };
+      if (this.flukeApology.getPending() !== null) {
+        this.pendingLocalMatchEvent = matchEvent;
+      } else {
+        void this.recordLocalEvent(matchEvent, true);
+      }
     }
   }
 
@@ -3595,7 +3722,7 @@ export class SnookerApp {
   }
 
   private announceShotTagCallout(tel: ShotTelemetry, calls: readonly Call[], callShown: boolean): void {
-    if (tel.tags.length === 0) return;
+    if (tel.tags.length === 0 || tel.fluke !== null) return;
     const hasFrameOrFoul = calls.some(
       (c) => c.k === 'foul' || c.k === 'chaseFoul' || c.k === 'frame' || c.k === 'chase' || c.k === 'respot',
     );
@@ -3777,6 +3904,7 @@ export class SnookerApp {
       lastMatchSummary: this.lastMatchSummary,
       cuePreviews: this.hud.isArmoryOpen() ? this.stage.ensureCuePreviews() : this.stage.getCuePreviews(),
       emoteCooldownUntil: this.localEmoteCooldownUntil,
+      flukePrompt: this.paused || this.hud.isHubOpen() ? null : this.flukeApology.getView(this.seat),
     });
     this.syncChalkHud();
   }
@@ -4035,6 +4163,10 @@ export class SnookerApp {
       }
       if (code === 'Digit8' && !ev.repeat) {
         this.triggerEmote('shrug');
+        return;
+      }
+      if (code === 'Digit9' && !ev.repeat) {
+        this.triggerEmote('apologize');
         return;
       }
       if (code === 'KeyR') {
@@ -4630,6 +4762,9 @@ export class SnookerApp {
       const frameEnded = result.state.phase === 'over';
       const matchWinner = frameEnded ? this.computeMatchWinner(result.state, this.currentSpec()) : -1;
 
+      this.flukeApology.markPlaybackDone();
+      this.session?.onShotPlaybackDone?.();
+
       if (this.mode === 'online') {
         if (this.role === 'player') {
           if (matchWinner >= 0) {
@@ -4653,8 +4788,6 @@ export class SnookerApp {
           this.session?.triggerAiReaction?.(result.calls, seat);
         }
       }
-
-      this.session?.onShotPlaybackDone?.();
     }
   }
 
@@ -4910,6 +5043,9 @@ export class SnookerApp {
 
   private stepVisuals(dt: number): void {
     if (this.screen !== 'table' || !this.game) return;
+    if (this.flukeApology.getPending()) {
+      this.hud.syncFlukePrompt(this.paused || this.hud.isHubOpen() ? null : this.flukeApology.getView(this.seat));
+    }
 
     const chalkFrozen = this.paused || this.hud.isHubOpen();
     let chalkFrame: ChalkFrame | null = null;

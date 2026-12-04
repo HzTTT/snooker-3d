@@ -1,5 +1,7 @@
 import { chalkWearForShot } from './chalk.ts';
 import { CUE, TOUCH_EPS, isColour } from './constants.ts';
+import { classifyFlukeShot } from './etiquette.ts';
+import type { FlukeAssessment } from './etiquette.ts';
 import type { ShotCmd } from './match.ts';
 import {
   EV_BALL, EV_CUSHION, EV_JUMP, EV_MISCUE, EV_POCKET, EV_POT, ST_OFF, ST_REST,
@@ -18,6 +20,8 @@ export interface RawShotObservation {
   readonly pottedPockets: Record<number, number>;
   readonly pottedCushionBeforePot: number[];
   readonly pottedPlantBalls: number[];
+  readonly ballCushionCount?: Record<number, number>;
+  readonly ballBallHitsAfterFirst?: Record<number, number>;
   readonly cuePreX: number;
   readonly cuePreZ: number;
   readonly cuePostX: number;
@@ -77,6 +81,7 @@ export interface ShotTelemetry {
   readonly goldenBreak: boolean;
   readonly respotBlackWin: boolean;
   readonly totalClearance: boolean;
+  readonly fluke: FlukeAssessment | null;
 }
 
 export interface ShotTelemetryContext {
@@ -210,6 +215,8 @@ export function observeShot(world: World, pre: GameState, nominated: number, sho
   let cueCushionsBeforeFirstHit = 0;
   const pottedPockets: Record<number, number> = {};
   const ballHitCushion = new Set<number>();
+  const ballCushionCount: Record<number, number> = {};
+  const ballBallHitsAfterFirst: Record<number, number> = {};
   const pottedCushionBeforePot: number[] = [];
   const reachedFromFirstHit = new Set<number>();
   const pottedPlantBalls: number[] = [];
@@ -223,6 +230,8 @@ export function observeShot(world: World, pre: GameState, nominated: number, sho
         push = touching.includes(e.b) && e.t - t0 <= PUSH_WINDOW;
         reachedFromFirstHit.add(firstHit);
       } else if (firstHit >= 0 && e.a > CUE && e.b > CUE) {
+        ballBallHitsAfterFirst[e.a] = (ballBallHitsAfterFirst[e.a] ?? 0) + 1;
+        ballBallHitsAfterFirst[e.b] = (ballBallHitsAfterFirst[e.b] ?? 0) + 1;
         if (reachedFromFirstHit.has(e.a)) reachedFromFirstHit.add(e.b);
         if (reachedFromFirstHit.has(e.b)) reachedFromFirstHit.add(e.a);
       }
@@ -253,7 +262,10 @@ export function observeShot(world: World, pre: GameState, nominated: number, sho
       if (e.a > CUE) breakRailBalls.add(e.a);
       if (e.kind === EV_CUSHION) {
         if (e.a === CUE && firstHit < 0) cueCushionsBeforeFirstHit += 1;
-        if (e.a > CUE) ballHitCushion.add(e.a);
+        if (e.a > CUE) {
+          ballHitCushion.add(e.a);
+          ballCushionCount[e.a] = (ballCushionCount[e.a] ?? 0) + 1;
+        }
       }
     }
   }
@@ -316,6 +328,8 @@ export function observeShot(world: World, pre: GameState, nominated: number, sho
     pottedPockets,
     pottedCushionBeforePot,
     pottedPlantBalls,
+    ballCushionCount,
+    ballBallHitsAfterFirst,
     cuePreX: pre.xz[0],
     cuePreZ: pre.xz[1],
     cuePostX: world.pos[0],
@@ -562,6 +576,17 @@ export function classifyShotTelemetry(
       ? 1
       : 0;
 
+  const fluke = classifyFlukeShot({
+    pre,
+    aimDx: cmd.shot.dx,
+    aimDz: cmd.shot.dz,
+    hadFoul,
+    legalPottedBalls,
+    outcome,
+    raw,
+    tableGeo,
+  });
+
   return {
     legalPots,
     hadFoul,
@@ -581,5 +606,6 @@ export function classifyShotTelemetry(
     goldenBreak,
     respotBlackWin,
     totalClearance,
+    fluke,
   };
 }

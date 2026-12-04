@@ -679,7 +679,8 @@ export class AvatarMotionController {
           const fadeOut = EMOTE_FADE_OUT_SEC > 0 ? (duration - elapsed) / EMOTE_FADE_OUT_SEC : 1;
           const weight = smoothstep01(Math.min(1, fadeIn, fadeOut));
           const phase = duration > 1e-4 ? clamp(elapsed / duration, 0, 1) : 1;
-          const suppressed = muteOpponentEmotes && seat !== localSeat;
+          const def = getEmoteDef(emote);
+          const suppressed = muteOpponentEmotes && seat !== localSeat && !def.etiquette;
           if (!suppressed) {
             emoteOut = { emote, elapsed, duration, weight, phase };
           }
@@ -923,6 +924,19 @@ export class AvatarMotionController {
         gazeTarget,
         idleClock: state.idleClock,
       });
+    }
+
+    if (playerCount >= 2) {
+      for (let i = 0; i < resolved.length; i++) {
+        const r = resolved[i];
+        if (r.activeEmote && getEmoteDef(r.activeEmote.emote).gazeTarget === 'opponent') {
+          const opp = resolved[(r.seat + 1) % playerCount];
+          if (opp) {
+            const headY = opp.slotKind === 'armchair' ? 1.18 : 1.56;
+            resolved[i] = { ...r, gazeTarget: [opp.x, headY, opp.z] };
+          }
+        }
+      }
     }
 
     return resolved;

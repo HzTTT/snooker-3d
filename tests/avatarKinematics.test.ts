@@ -287,6 +287,29 @@ test('layered upper-body emotes modify arms without moving seated hips or lower-
       `${emoteId}: visibly animates both arms (L=${leftHandShift.toFixed(3)}, R=${rightHandShift.toFixed(3)})`,
     );
   }
+
+  const apolPoseA = solveAvatarKinematics(
+    makeMotion({
+      ...baseMotion,
+      activeEmote: { emote: 'apologize', elapsed: 0.5, duration: 2.0, weight: 1.0, phase: 0.125 },
+    }),
+    spec,
+  );
+  const apolPoseB = solveAvatarKinematics(
+    makeMotion({
+      ...baseMotion,
+      activeEmote: { emote: 'apologize', elapsed: 0.75, duration: 2.0, weight: 1.0, phase: 0.375 },
+    }),
+    spec,
+  );
+  assertPoseFiniteAndValid(apolPoseA, 'seated-apologize-a');
+  assertPoseFiniteAndValid(apolPoseB, 'seated-apologize-b');
+  for (const lb of lowerBones) {
+    assert.ok(apolPoseA.boneWorldPos[lb].distanceTo(basePose.boneWorldPos[lb]) < 1e-6);
+  }
+  assert.ok(apolPoseA.boneWorldPos.leftHand.y > apolPoseA.boneWorldPos.chest.y + 0.12, 'apologize raises left hand');
+  assert.ok(apolPoseA.boneWorldPos.leftHand.distanceTo(apolPoseB.boneWorldPos.leftHand) > 0.08, 'apologize waves across phase');
+  assert.ok(apolPoseA.boneWorldPos.rightHand.distanceTo(basePose.boneWorldPos.rightHand) < 0.06, 'apologize keeps right hand relaxed');
 });
 
 test('procedural look-at clamps extreme yaw and pitch within anatomical limits', () => {

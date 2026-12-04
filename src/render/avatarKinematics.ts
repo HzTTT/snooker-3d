@@ -1225,6 +1225,9 @@ export function solveAvatarKinematics(
         leftShElev = 0.24 * emoteWeight;
         rightShElev = 0.24 * emoteWeight;
         extraHeadRoll = 0.20 * emoteWeight;
+      } else if (emote.emote === 'apologize') {
+        emoteSpineDelta = 0.06 * emoteWeight;
+        baseNeckPitch += 0.10 * emoteWeight;
       }
     }
 
@@ -1487,6 +1490,15 @@ export function solveAvatarKinematics(
           .addScaledVector(WORLD_UP, 0.08);
         leftElbowPole = left.clone().multiplyScalar(0.55).addScaledVector(WORLD_UP, -0.82);
         rightElbowPole = right.clone().multiplyScalar(0.55).addScaledVector(WORLD_UP, -0.82);
+      } else if (emote.emote === 'apologize') {
+        const wave = Math.sin(p * Math.PI * 4) * 0.075;
+        const lift = 0.28 + Math.sin(p * Math.PI) * 0.05;
+        emoteLeft = chest
+          .clone()
+          .addScaledVector(fwd, 0.26)
+          .addScaledVector(left, 0.22 + wave)
+          .addScaledVector(WORLD_UP, lift);
+        leftElbowPole = left.clone().multiplyScalar(0.62).addScaledVector(WORLD_UP, -0.45);
       }
 
       leftHandTarget.lerp(emoteLeft, emoteWeight);

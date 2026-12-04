@@ -5,6 +5,16 @@ import { join, resolve } from 'node:path';
 import { FULL_CUE_MAINTENANCE, normalizeMaintenanceState } from '../shared/equipment.ts';
 import type { CueBagSpec, CueMaintenanceState, TableTierId } from '../shared/equipment.ts';
 import {
+  applyEtiquetteOutcome,
+  createDefaultSportsmanship,
+  sportsmanshipRewardMultiplier,
+} from '../shared/etiquette.ts';
+import type {
+  EtiquetteResolutionKind,
+  FlukeReason,
+  SanctionLevel,
+} from '../shared/etiquette.ts';
+import {
   INITIAL_RATING,
   applyLoadoutPatch,
   buildLeaderboard,
@@ -45,6 +55,7 @@ export interface OnlineMatchSeat {
   readonly matchTpa?: number;
   readonly tableTier?: TableTierId;
   readonly chaseDelta?: number;
+  readonly hadFlukeSnub?: boolean;
 }
 
 function toView(profile: UserProfile): UserProfileView {
@@ -187,6 +198,46 @@ export class ProfileStore {
     return existing.stats.ratings.online[variant]?.rating ?? existing.stats.rating ?? INITIAL_RATING;
   }
 
+  recordEtiquetteOutcome(
+    rawUsername: unknown,
+    variant: GameVariant,
+    recordId: string,
+    outcome: EtiquetteResolutionKind,
+    reason: FlukeReason,
+  ): { sanctionLevel: SanctionLevel; srDelta: number; rewardMultiplier: number } | undefined {
+    if (!this.isTrackableOnlinePlayer(rawUsername)) {
+      return undefined;
+    }
+    const normalized = normalizeUsername(rawUsername);
+    const existing = normalized ? this.profiles.get(normalized.key) : undefined;
+    const before = existing ? existing.sportsmanship : createDefaultSportsmanship();
+    const expected = applyEtiquetteOutcome(before, outcome);
+    const recorded = this.recordProgressForExistingOrEnsure(
+      rawUsername,
+      {
+        kind: 'etiquette',
+        recordId,
+        variant,
+        mode: 'online',
+        outcome,
+        reason,
+      },
+      true,
+    );
+    if (!recorded.ok || recorded.result.duplicate) {
+      return {
+        sanctionLevel: expected.sanctionLevel,
+        srDelta: 0,
+        rewardMultiplier: sportsmanshipRewardMultiplier(before),
+      };
+    }
+    return {
+      sanctionLevel: expected.sanctionLevel,
+      srDelta: recorded.result.profile.sportsmanship.rating - before.rating,
+      rewardMultiplier: expected.rewardMultiplier,
+    };
+  }
+
   recordOnlineMatch(
     seats: readonly OnlineMatchSeat[],
     variant: GameVariant,
@@ -220,6 +271,7 @@ export class ProfileStore {
           tableTier: seat.tableTier ?? tableTier,
           matchTpa: seat.matchTpa,
           chaseDelta: seat.chaseDelta,
+          ...(seat.hadFlukeSnub !== undefined ? { hadFlukeSnub: seat.hadFlukeSnub } : {}),
         },
         true,
       );

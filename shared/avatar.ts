@@ -1,7 +1,7 @@
 import { ROOM_HX, ROOM_HZ } from './constants.ts';
 import type { Pose } from './protocol.ts';
 
-export type EmoteId = 'hurry' | 'taunt' | 'applaud' | 'shrug';
+export type EmoteId = 'hurry' | 'taunt' | 'applaud' | 'shrug' | 'apologize';
 
 export type AvatarActivity =
   | 'seated'
@@ -12,7 +12,7 @@ export type AvatarActivity =
   | 'feathering'
   | 'stroking';
 
-export type EmoteGazeTarget = 'shooter' | 'ball';
+export type EmoteGazeTarget = 'shooter' | 'ball' | 'opponent';
 
 export interface EmoteDef {
   readonly id: EmoteId;
@@ -22,6 +22,7 @@ export interface EmoteDef {
   readonly cooldownMs: number;
   readonly interruptible: boolean;
   readonly gazeTarget: EmoteGazeTarget;
+  readonly etiquette?: boolean;
 }
 
 export const EMOTE_COOLDOWN_MS = 3200;
@@ -62,6 +63,16 @@ export const EMOTE_DEFS: readonly EmoteDef[] = [
     cooldownMs: EMOTE_COOLDOWN_MS,
     interruptible: true,
     gazeTarget: 'shooter',
+  },
+  {
+    id: 'apologize',
+    labelZh: '摆手致歉',
+    shortLabelZh: '致歉',
+    durationSec: 2.0,
+    cooldownMs: EMOTE_COOLDOWN_MS,
+    interruptible: true,
+    gazeTarget: 'opponent',
+    etiquette: true,
   },
 ];
 

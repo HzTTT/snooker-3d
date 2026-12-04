@@ -13,6 +13,20 @@ import type {
   SetupMode,
   TableTierId,
 } from '../../shared/equipment.ts';
+import {
+  FLUKE_ACK_WINDOW_MS,
+  INITIAL_SPORTSMANSHIP_RATING,
+  applyEtiquetteOutcome,
+  createDefaultSportsmanship,
+  parseEtiquetteResolution,
+  parsePendingFlukeAck,
+} from '../../shared/etiquette.ts';
+import type {
+  EtiquetteResolutionEvent,
+  EtiquetteResolutionKind,
+  PendingFlukeAck,
+  SportsmanshipState,
+} from '../../shared/etiquette.ts';
 import { Match } from '../../shared/match.ts';
 import type { ShotCmd, ShotResult } from '../../shared/match.ts';
 import { isCueStyleId } from '../../shared/progression.ts';
@@ -43,6 +57,8 @@ export interface RoomSnapshot {
   spectators: SpectatorInfo[];
   state: GameState | null;
   presences?: (SeatPresence | null)[];
+  pendingFluke?: PendingFlukeAck | null;
+  serverNow?: number;
 }
 
 export interface SessionCallbacks {
@@ -55,6 +71,8 @@ export interface SessionCallbacks {
   onPose(pose: Pose, seat?: number): void;
   onPresence?(seat: number, presence: SeatPresence): void;
   onEmote?(event: EmoteEvent): void;
+  onFlukePending?(pending: PendingFlukeAck | null, serverNow?: number): void;
+  onEtiquette?(event: EtiquetteResolutionEvent): void;
   onChalk?(seat: number, chalk: number): void;
   onCardPlayed?(seat: number, cardId: string, state: GameState): void;
   onReject(state: GameState | null): void;
@@ -89,6 +107,8 @@ export interface GameSession {
   sendLoadout?(cueStyle: CueStyleId): void;
   triggerAiReaction?(calls: readonly Call[], shooterSeat: number): void;
   setSeatMaintenance?(seat: number, maintenance: CueMaintenanceState): void;
+  syncSportsmanship?(sr: SportsmanshipState): void;
+  flushPendingFluke?(): void;
   onShotPlaybackDone?(): void;
   undo?(): boolean;
   rerack?(drill: PracticeDrill): void;
@@ -107,6 +127,7 @@ export interface LocalSessionOptions {
   initialState?: GameState;
   opponentNames?: readonly string[];
   customModeTag?: string;
+  initialSportsmanship?: SportsmanshipState;
 }
 
 function cloneState(s: GameState): GameState {
@@ -180,6 +201,12 @@ export class LocalSession implements GameSession {
   private aiChalkTimer: ReturnType<typeof setInterval> | null = null;
   private aiPoseTimer: ReturnType<typeof setInterval> | null = null;
   private aiReactionTimer: ReturnType<typeof setTimeout> | null = null;
+  private aiApologyTimer: ReturnType<typeof setTimeout> | null = null;
+  private flukeTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingFluke: PendingFlukeAck | null = null;
+  private pendingAiApologySeat: number | null = null;
+  private localSrRating: number;
+  private localSnubStreak: number;
   private readonly lastEmoteAt: number[] = [];
   private aiPresenceSeq = 0;
   private humanPotRun = 0;
@@ -215,6 +242,8 @@ export class LocalSession implements GameSession {
       ...normalizeMaintenanceState(options?.seatMaintenance?.[i] ?? FULL_CUE_MAINTENANCE),
     }));
     this.customModeTag = options?.customModeTag ?? null;
+    this.localSrRating = options?.initialSportsmanship?.rating ?? INITIAL_SPORTSMANSHIP_RATING;
+    this.localSnubStreak = options?.initialSportsmanship?.recentSnubStreak ?? 0;
 
     const seed = Math.floor(Math.random() * 0xffffffff);
     this.match = new Match(bestOf, seed, {
@@ -302,11 +331,19 @@ export class LocalSession implements GameSession {
     this.match.setSeatMaintenance(seat, normalized);
   }
 
+  syncSportsmanship(sr: SportsmanshipState): void {
+    this.localSrRating = sr.rating;
+    this.localSnubStreak = sr.recentSnubStreak;
+  }
+
   shoot(cmd: ShotCmd): void {
     if (this.disposed) return;
     if (this.mode === 'ai' && this.match.state.turn !== this.seat) {
       this.cb.onReject(cloneState(this.match.state));
       return;
+    }
+    if (this.mode === 'ai') {
+      this.resolveLocalFluke('snubbed');
     }
     const pre = cloneState(this.match.state);
     const striker = this.match.state.turn;
@@ -336,7 +373,35 @@ export class LocalSession implements GameSession {
         this.humanPotRun = 0;
       }
     }
+    const pendingNow = this.trackShotFluke(striker, pre, res);
     this.cb.onShot(striker, cmd, { ...res, state: this.state }, usedMaintenance);
+    if (pendingNow !== null && this.pendingFluke?.id === pendingNow.fluke.id) {
+      this.cb.onFlukePending?.(this.pendingFluke, pendingNow.now);
+    }
+  }
+
+  private trackShotFluke(
+    striker: number,
+    pre: GameState,
+    res: ShotResult,
+  ): { fluke: PendingFlukeAck; now: number } | null {
+    if (this.mode !== 'ai' || this.customModeTag !== null || !res.telemetry.fluke) return null;
+    if (striker === this.seat) {
+      const now = Date.now();
+      const openedAt = now + Math.max(0, Math.round(res.duration * 1000)) + 1200;
+      const fluke: PendingFlukeAck = {
+        id: `local:f${pre.frameNo}:s${res.state.shotNo}`,
+        seat: striker,
+        reason: res.telemetry.fluke.reason,
+        openedAt,
+        deadlineAt: openedAt + FLUKE_ACK_WINDOW_MS,
+        frameOver: res.state.phase === 'over',
+      };
+      this.pendingFluke = fluke;
+      return { fluke, now };
+    }
+    this.pendingAiApologySeat = striker;
+    return null;
   }
 
   decide(what: 'putBack' | 'replace'): void {
@@ -353,8 +418,14 @@ export class LocalSession implements GameSession {
     }
   }
 
+  flushPendingFluke(): void {
+    if (this.disposed) return;
+    this.resolveLocalFluke('snubbed');
+  }
+
   concede(): void {
     if (this.disposed) return;
+    this.flushPendingFluke();
     this.clearAiTimers();
     this.humanPotRun = 0;
     const ruling = this.match.concede(this.seat);
@@ -365,6 +436,7 @@ export class LocalSession implements GameSession {
 
   next(): void {
     if (this.disposed) return;
+    this.flushPendingFluke();
     this.clearAiTimers();
     this.humanPotRun = 0;
     if (this.mode === 'practice') {
@@ -411,9 +483,16 @@ export class LocalSession implements GameSession {
   sendEmote(emote: EmoteId): void {
     if (this.disposed) return;
     const now = Date.now();
-    if (now - (this.lastEmoteAt[this.seat] ?? -Infinity) < EMOTE_COOLDOWN_MS) return;
-    this.lastEmoteAt[this.seat] = now;
+    const pendingApology =
+      emote === 'apologize' && this.pendingFluke !== null && this.pendingFluke.seat === this.seat;
+    if (!pendingApology && now - (this.lastEmoteAt[this.seat] ?? -Infinity) < EMOTE_COOLDOWN_MS) return;
+    if (!pendingApology) {
+      this.lastEmoteAt[this.seat] = now;
+    }
     this.cb.onEmote?.({ seat: this.seat, emote, ts: now });
+    if (pendingApology) {
+      this.resolveLocalFluke('acknowledged');
+    }
   }
 
   sendLoadout(cueStyle: CueStyleId): void {
@@ -468,8 +547,29 @@ export class LocalSession implements GameSession {
 
   onShotPlaybackDone(): void {
     if (this.disposed || this.mode !== 'ai') return;
+    let aiApologyScheduled = false;
+    if (this.pendingAiApologySeat !== null) {
+      const aiSeat = this.pendingAiApologySeat;
+      this.pendingAiApologySeat = null;
+      this.scheduleAiApology(aiSeat);
+      aiApologyScheduled = true;
+    }
+    if (this.pendingFluke !== null) {
+      const now = Date.now();
+      this.pendingFluke = {
+        ...this.pendingFluke,
+        openedAt: now,
+        deadlineAt: now + FLUKE_ACK_WINDOW_MS,
+      };
+      this.cb.onFlukePending?.(this.pendingFluke, now);
+      this.clearFlukeTimer();
+      this.flukeTimer = setTimeout(() => {
+        this.flukeTimer = null;
+        this.resolveLocalFluke('snubbed');
+      }, FLUKE_ACK_WINDOW_MS);
+    }
     if (this.state.phase !== 'over' && this.state.turn !== this.seat) {
-      this.scheduleAiTurn();
+      this.scheduleAiTurn(aiApologyScheduled ? 1500 : 0);
     }
   }
 
@@ -497,6 +597,10 @@ export class LocalSession implements GameSession {
   replaceState(state: GameState): void {
     if (this.disposed) return;
     this.clearAiTimers();
+    this.clearFlukeTimer();
+    this.pendingFluke = null;
+    this.pendingAiApologySeat = null;
+    this.cb.onFlukePending?.(null);
     this.undoStack.length = 0;
     const fresh = cloneState(state);
     this.match.state = cloneState(fresh);
@@ -511,6 +615,53 @@ export class LocalSession implements GameSession {
   dispose(): void {
     this.disposed = true;
     this.clearAiTimers();
+    this.clearFlukeTimer();
+    this.pendingFluke = null;
+    this.pendingAiApologySeat = null;
+  }
+
+  private clearFlukeTimer(): void {
+    if (this.flukeTimer !== null) {
+      clearTimeout(this.flukeTimer);
+      this.flukeTimer = null;
+    }
+  }
+
+  private resolveLocalFluke(outcome: EtiquetteResolutionKind): void {
+    const cur = this.pendingFluke;
+    if (!cur) return;
+    this.clearFlukeTimer();
+    this.pendingFluke = null;
+    this.cb.onFlukePending?.(null);
+    if (this.disposed) return;
+    const state = createDefaultSportsmanship();
+    state.rating = this.localSrRating;
+    state.recentSnubStreak = this.localSnubStreak;
+    const res = applyEtiquetteOutcome(state, outcome);
+    this.localSrRating = res.next.rating;
+    this.localSnubStreak = res.next.recentSnubStreak;
+    this.cb.onEtiquette?.({
+      id: cur.id,
+      seat: cur.seat,
+      kind: outcome,
+      reason: cur.reason,
+      sanctionLevel: res.sanctionLevel,
+      srDelta: res.srDelta,
+      rewardMultiplier: res.rewardMultiplier,
+      ts: Date.now(),
+    });
+  }
+
+  private scheduleAiApology(aiSeat: number): void {
+    if (this.aiApologyTimer !== null) {
+      clearTimeout(this.aiApologyTimer);
+      this.aiApologyTimer = null;
+    }
+    this.aiApologyTimer = setTimeout(() => {
+      this.aiApologyTimer = null;
+      if (this.disposed) return;
+      this.cb.onEmote?.({ seat: aiSeat, emote: 'apologize', ts: Date.now() });
+    }, 450);
   }
 
   private clearAiTurnTimers(): void {
@@ -534,9 +685,13 @@ export class LocalSession implements GameSession {
       clearTimeout(this.aiReactionTimer);
       this.aiReactionTimer = null;
     }
+    if (this.aiApologyTimer !== null) {
+      clearTimeout(this.aiApologyTimer);
+      this.aiApologyTimer = null;
+    }
   }
 
-  private scheduleAiTurn(): void {
+  private scheduleAiTurn(extraDelayMs = 0): void {
     this.clearAiTurnTimers();
     this.aiTimer = setTimeout(() => {
       this.aiTimer = null;
@@ -653,11 +808,16 @@ export class LocalSession implements GameSession {
             this.clearAiTurnTimers();
             if (this.disposed || this.match.state.phase === 'over' || this.match.state.turn !== activeSeat) return;
             this.humanPotRun = 0;
+            const pre = cloneState(this.match.state);
             const usedMaintenance = { ...(this.seatMaintenance[activeSeat] ?? FULL_CUE_MAINTENANCE) };
             const res = this.match.shoot(activeSeat, cmd);
             if (res) {
               this.state = cloneState(res.state);
+              const pendingNow = this.trackShotFluke(activeSeat, pre, res);
               this.cb.onShot(activeSeat, cmd, { ...res, state: this.state }, usedMaintenance);
+              if (pendingNow !== null && this.pendingFluke?.id === pendingNow.fluke.id) {
+                this.cb.onFlukePending?.(this.pendingFluke, pendingNow.now);
+              }
             }
           }
         }, 65);
@@ -708,7 +868,7 @@ export class LocalSession implements GameSession {
       }
 
       startAimSequence();
-    }, 480);
+    }, 480 + Math.max(0, extraDelayMs));
   }
 }
 
@@ -1010,6 +1170,8 @@ export class OnlineSession implements GameSession {
             void 0;
           }
         }
+        const roomFluke = parsePendingFlukeAck(msg.pendingFluke);
+        const roomServerNow = typeof msg.serverNow === 'number' && Number.isFinite(msg.serverNow) ? msg.serverNow : undefined;
         this.cb.onRoom({
           code: msg.code,
           role: msg.role,
@@ -1027,7 +1189,10 @@ export class OnlineSession implements GameSession {
           spectators: msg.spectators,
           state: msg.state,
           ...(msg.presences !== undefined ? { presences: msg.presences } : {}),
+          ...(roomFluke ? { pendingFluke: roomFluke } : msg.pendingFluke === null ? { pendingFluke: null } : {}),
+          ...(roomServerNow !== undefined ? { serverNow: roomServerNow } : {}),
         });
+        this.cb.onFlukePending?.(roomFluke, roomServerNow);
         return;
       case 'players':
         this.players = msg.players;
@@ -1039,6 +1204,7 @@ export class OnlineSession implements GameSession {
         return;
       case 'frame':
         this.state = msg.state;
+        this.cb.onFlukePending?.(null);
         this.cb.onFrame(msg.state);
         return;
       case 'shot': {
@@ -1049,6 +1215,12 @@ export class OnlineSession implements GameSession {
           ),
         };
         this.cb.onShot(msg.seat, msg.cmd, msg.result, usedMaintenance);
+        if (msg.pendingFluke !== undefined) {
+          const parsedShotFluke = parsePendingFlukeAck(msg.pendingFluke);
+          const shotServerNow =
+            typeof msg.serverNow === 'number' && Number.isFinite(msg.serverNow) ? msg.serverNow : undefined;
+          this.cb.onFlukePending?.(parsedShotFluke, shotServerNow);
+        }
         if (Array.isArray(msg.seatMaintenance)) {
           this.seatMaintenance = msg.seatMaintenance.map((m) => ({ ...normalizeMaintenanceState(m) }));
         }
@@ -1056,6 +1228,9 @@ export class OnlineSession implements GameSession {
       }
       case 'update':
         this.state = msg.state;
+        if (msg.pendingFluke !== undefined) {
+          this.cb.onFlukePending?.(parsePendingFlukeAck(msg.pendingFluke));
+        }
         this.cb.onUpdate(msg.state, msg.calls);
         return;
       case 'reject':
@@ -1071,6 +1246,14 @@ export class OnlineSession implements GameSession {
       case 'emote':
         this.cb.onEmote?.({ seat: msg.seat, emote: msg.emote, ts: msg.ts });
         return;
+      case 'etiquette': {
+        this.cb.onFlukePending?.(null);
+        const parsedEtiquette = parseEtiquetteResolution(msg.event);
+        if (parsedEtiquette) {
+          this.cb.onEtiquette?.(parsedEtiquette);
+        }
+        return;
+      }
       case 'chalk':
         if (this.state && msg.seat >= 0 && msg.seat < this.state.chalk.length) {
           const chalk = this.state.chalk.slice();
