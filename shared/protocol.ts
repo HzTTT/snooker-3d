@@ -1,4 +1,6 @@
+import type { CueBagSpec, SetupMode, TableTierId } from './equipment.ts';
 import type { ShotCmd, ShotResult } from './match.ts';
+import type { HandicapPlan } from './progression.ts';
 import type { Call, GameState } from './rules.ts';
 import type { GameVariant } from './variants.ts';
 
@@ -23,8 +25,19 @@ export interface PlayerInfo {
 export type RoomError = 'noRoom' | 'full' | 'bad' | 'version';
 
 export type ClientMsg =
-  | { t: 'create'; v: number; name: string; bestOf: number; variant?: GameVariant; playerCount?: number }
-  | { t: 'join'; v: number; name: string; code: string }
+  | {
+      t: 'create';
+      v: number;
+      name: string;
+      bestOf: number;
+      variant?: GameVariant;
+      playerCount?: number;
+      tableTier?: TableTierId;
+      setupMode?: SetupMode;
+      handicap?: boolean;
+      cueBag?: CueBagSpec;
+    }
+  | { t: 'join'; v: number; name: string; code: string; cueBag?: CueBagSpec }
   | { t: 'rejoin'; v: number; code: string; token: string }
   | { t: 'shoot'; cmd: ShotCmd }
   | { t: 'decide'; what: 'putBack' | 'replace' }
@@ -42,6 +55,11 @@ export type ServerMsg =
       bestOf: number;
       variant: GameVariant;
       playerCount: number;
+      tableTier: TableTierId;
+      setupMode: SetupMode;
+      handicap: boolean;
+      handicapPlan: HandicapPlan | null;
+      seatBags: CueBagSpec[];
       players: PlayerInfo[];
       state: GameState | null;
     }

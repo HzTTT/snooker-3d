@@ -10,7 +10,12 @@ import { gzipSync } from 'node:zlib';
 import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
 
-import { parseLeaderboardScope, parseLoginPayload, parseProgressEvent } from '../shared/progression.ts';
+import {
+  parseLeaderboardScope,
+  parseLeaderboardVariant,
+  parseLoginPayload,
+  parseProgressEvent,
+} from '../shared/progression.ts';
 import { WS_CLOSE_REPLACED } from '../shared/protocol.ts';
 import { Lobby } from './lobby.ts';
 import type { Conn, LobbyHooks } from './lobby.ts';
@@ -145,6 +150,9 @@ function readJsonBody(req: IncomingMessage): Promise<JsonBodyResult> {
 
 function createProgressionHooks(store: ProfileStore): LobbyHooks {
   return {
+    resolvePlayerRating(name, variant) {
+      return store.getVariantOnlineRating(name, variant);
+    },
     onOnlineShot(event) {
       if (!store.isTrackableOnlinePlayer(event.playerName)) return;
       store.recordProgressForExistingOrEnsure(
@@ -157,6 +165,19 @@ function createProgressionHooks(store: ProfileStore): LobbyHooks {
           pots: event.pots,
           snookerBreak: event.snookerBreak,
           potStreak: event.potStreak,
+          tags: event.tags,
+          longPotAttempt: event.longPotAttempt,
+          longPotMade: event.longPotMade,
+          safetyAttempt: event.safetyAttempt,
+          safetySuccess: event.safetySuccess,
+          tpaMade: event.tpaMade,
+          tpaErrors: event.tpaErrors,
+          bigGold: event.bigGold,
+          smallGold: event.smallGold,
+          goldenBreak: event.goldenBreak,
+          respotBlackWin: event.respotBlackWin,
+          totalClearance: event.totalClearance,
+          comebackSnookers: event.comebackSnookers,
         },
         true,
       );
@@ -164,6 +185,9 @@ function createProgressionHooks(store: ProfileStore): LobbyHooks {
     onOnlineFrame(event) {
       for (const seat of event.seats) {
         if (!store.isTrackableOnlinePlayer(seat.name)) continue;
+        // Frame-ending shot specials (bigGold/smallGold/goldenBreak/respotBlackWin/
+        // totalClearance/comebackSnookers) are already recorded authoritatively in
+        // onOnlineShot, so only record frame win/loss, cleanFrame, and chaseDelta here.
         store.recordProgressForExistingOrEnsure(
           seat.name,
           {
@@ -173,14 +197,14 @@ function createProgressionHooks(store: ProfileStore): LobbyHooks {
             mode: 'online',
             won: seat.won,
             cleanFrame: seat.cleanFrame,
-            bigGold: seat.bigGold,
+            chaseDelta: seat.chaseDelta,
           },
           true,
         );
       }
     },
     onOnlineMatch(event) {
-      store.recordOnlineMatch(event.seats, event.variant, event.recordId);
+      store.recordOnlineMatch(event.seats, event.variant, event.recordId, event.tableTier);
     },
   };
 }
@@ -224,6 +248,7 @@ async function serveApi(
       return;
     }
     const scope = parseLeaderboardScope(url.searchParams.get('scope'));
+    const variant = parseLeaderboardVariant(url.searchParams.get('variant'));
     const viewer = url.searchParams.get('viewer') ?? undefined;
     const rawLimit = url.searchParams.get('limit');
     let limit = 50;
@@ -233,7 +258,7 @@ async function serveApi(
         limit = Math.min(MAX_LEADERBOARD_LIMIT, Math.floor(parsed));
       }
     }
-    sendJson(res, 200, store.getLeaderboard(scope, viewer, limit));
+    sendJson(res, 200, store.getLeaderboard(scope, viewer, limit, variant));
     return;
   }
 

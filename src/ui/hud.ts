@@ -72,8 +72,14 @@ const ACHIEVEMENT_CATEGORY_ZH: Record<AchievementCategory, string> = {
 const UNLOCK_KIND_META: Record<UnlockNotice['kind'], { eyebrow: string; tag: string }> = {
   achievement: { eyebrow: 'ACHIEVEMENT UNLOCKED · 成就解锁', tag: '成就' },
   cue: { eyebrow: 'CUE UNLOCKED · 球杆解锁', tag: '球杆' },
+  breakCue: { eyebrow: 'BREAK CUE UNLOCKED · 冲杆解锁', tag: '冲杆' },
+  tip: { eyebrow: 'CUE TIP UNLOCKED · 皮头解锁', tag: '皮头' },
+  chalk: { eyebrow: 'CHALK UNLOCKED · 巧克解锁', tag: '巧克' },
+  rest: { eyebrow: 'REST UNLOCKED · 架杆解锁', tag: '架杆' },
+  cloth: { eyebrow: 'CLOTH UNLOCKED · 台呢解锁', tag: '台呢' },
   gesture: { eyebrow: 'GESTURE UNLOCKED · 手势解锁', tag: '手势' },
   accessory: { eyebrow: 'ACCESSORY UNLOCKED · 手架解锁', tag: '手架' },
+  trophy: { eyebrow: 'TROPHY EARNED · 荣誉奖杯', tag: '奖杯' },
 };
 
 type HubTab = 'armory' | 'achievements' | 'leaderboard';

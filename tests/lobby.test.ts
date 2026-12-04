@@ -2,13 +2,18 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { Lobby, ROOM_TTL_MS } from '../server/lobby.ts';
-import type { Conn } from '../server/lobby.ts';
+import type { Conn, OnlineFrameEvent, OnlineMatchEvent, OnlineShotEvent } from '../server/lobby.ts';
 import { BAULK_X } from '../shared/constants.ts';
 import { minElevation } from '../shared/cue.ts';
+import { DEFAULT_CUE_BAG, resolveShotPhysics } from '../shared/equipment.ts';
+import type { CueBagSpec } from '../shared/equipment.ts';
+import { MAX_SHOT_SECONDS, startShot } from '../shared/match.ts';
 import type { ShotCmd } from '../shared/match.ts';
+import { World } from '../shared/physics.ts';
 import { PROTOCOL } from '../shared/protocol.ts';
 import type { ClientMsg, Pose, ServerMsg } from '../shared/protocol.ts';
 import type { GameState } from '../shared/rules.ts';
+import { computeTpa } from '../shared/telemetry.ts';
 
 type Of<T extends ServerMsg['t']> = Extract<ServerMsg, { t: T }>;
 
@@ -219,4 +224,219 @@ test('rooms nobody is connected to are forgotten after a while', () => {
   const late = new Peer();
   say(lobby, late, { t: 'rejoin', v: PROTOCOL, code, token: tokens[0] });
   assert.deepEqual(late.take('error'), { t: 'error', code: 'noRoom' });
+});
+
+test('room validates tableTier, setupMode, handicap, and cueBag, computes handicapPlan, and stays bit-deterministic in Open Setup', () => {
+  const clock = { now: 2_000_000 };
+  const ratings: Record<string, number> = { Alice: 1300, Bob: 1000 };
+  const lobby = new Lobby(() => clock.now, {
+    resolvePlayerRating: (name) => ratings[name] ?? 1000,
+  });
+
+  const bad = new Peer();
+  lobby.handle(bad, JSON.stringify({ t: 'create', v: PROTOCOL, name: 'Bad', bestOf: 3, tableTier: 'mythic' }));
+  assert.deepEqual(bad.take('error'), { t: 'error', code: 'bad' });
+  lobby.handle(bad, JSON.stringify({ t: 'create', v: PROTOCOL, name: 'Bad', bestOf: 3, setupMode: 'turbo' }));
+  assert.deepEqual(bad.take('error'), { t: 'error', code: 'bad' });
+  lobby.handle(bad, JSON.stringify({ t: 'create', v: PROTOCOL, name: 'Bad', bestOf: 3, handicap: 'yes' }));
+  assert.deepEqual(bad.take('error'), { t: 'error', code: 'bad' });
+
+  const aliceBag: CueBagSpec = {
+    cueStyle: 'carbon',
+    breakCue: 'carbon_breaker',
+    tipId: 'kamui_pro',
+    chalkId: 'taom_pro',
+  };
+  const a = new Peer();
+  const b = new Peer();
+  say(lobby, a, {
+    t: 'create',
+    v: PROTOCOL,
+    name: 'Alice',
+    bestOf: 3,
+    variant: 'snooker',
+    tableTier: 'pro',
+    setupMode: 'open',
+    handicap: true,
+    cueBag: aliceBag,
+  });
+  const waiting = a.take('room');
+  assert.equal(waiting.tableTier, 'pro');
+  assert.equal(waiting.setupMode, 'open');
+  assert.equal(waiting.handicap, true);
+  assert.equal(waiting.handicapPlan, null);
+  assert.deepEqual(waiting.seatBags, [aliceBag, { ...DEFAULT_CUE_BAG }]);
+
+  // Bob sends a partially malformed cueBag; invalid fields fall back to DEFAULT_CUE_BAG.
+  lobby.handle(
+    b,
+    JSON.stringify({
+      t: 'join',
+      v: PROTOCOL,
+      name: 'Bob',
+      code: waiting.code,
+      cueBag: { cueStyle: 'rosewood', breakCue: 'bogus_break', tipId: 'soft_spin', chalkId: 123 },
+    }),
+  );
+  const forA = a.take('room');
+  const forB = b.take('room');
+  assert.ok(forA.state && forB.state);
+  assert.equal(forA.tableTier, 'pro');
+  assert.equal(forA.setupMode, 'open');
+  assert.equal(forA.handicap, true);
+  assert.ok(forA.handicapPlan?.enabled);
+  assert.equal(forA.handicapPlan.ratingDiff, 300);
+  assert.deepEqual(forA.handicapPlan.startingScores, [0, 42]);
+  assert.deepEqual(forA.state.scores, [0, 42]);
+  assert.deepEqual(forA.handicapPlan, forB.handicapPlan);
+  assert.deepEqual(forA.seatBags, [
+    aliceBag,
+    {
+      cueStyle: 'rosewood',
+      breakCue: DEFAULT_CUE_BAG.breakCue,
+      tipId: 'soft_spin',
+      chalkId: DEFAULT_CUE_BAG.chalkId,
+    },
+  ]);
+  assert.deepEqual(forA.seatBags, forB.seatBags);
+
+  // Execute a side-spin stroke and verify client-side replay with authoritative tableTier + seatBags matches hash bit-for-bit.
+  const strikerSeat = forA.state.turn;
+  const striker = strikerSeat === 0 ? a : b;
+  const cue: [number, number] = [BAULK_X - 0.1, 0.18];
+  const xz = forA.state.xz.slice();
+  [xz[0], xz[1]] = cue;
+  const el = minElevation(xz, forA.state.on, 1, -0.08, 0.35, -0.2);
+  const cmd: ShotCmd = {
+    shot: { dx: 1, dz: -0.08, ec: Math.cos(el), es: Math.sin(el), oa: 0.35, ob: -0.2, speed: 2.8 },
+    nominated: -1,
+    cue,
+  };
+  say(lobby, striker, { t: 'shoot', cmd });
+  const shotMsg = a.take('shot');
+  assert.deepEqual(b.take('shot'), shotMsg);
+
+  const clientWorld = World.forVariant(forA.variant, forA.tableTier);
+  const physics = resolveShotPhysics(forA.setupMode, forA.seatBags[strikerSeat], false);
+  assert.ok(startShot(clientWorld, forA.state, cmd, physics));
+  clientWorld.simulate(MAX_SHOT_SECONDS);
+  assert.equal(clientWorld.hash(), shotMsg.result.hash, 'client Open Setup replay must match server hash bit-for-bit');
+
+  const fixedClubWorld = World.forVariant(forA.variant, 'club');
+  assert.ok(startShot(fixedClubWorld, forA.state, cmd));
+  fixedClubWorld.simulate(MAX_SHOT_SECONDS);
+  assert.notEqual(fixedClubWorld.hash(), shotMsg.result.hash, 'pro table + open bag physics must affect outcome');
+});
+
+test('Lobby emits authoritative shot telemetry, TPA, tableTier, handicap raceTargets, and chaseDelta via LobbyHooks', () => {
+  const clock = { now: 3_000_000 };
+  const shotEvents: OnlineShotEvent[] = [];
+  const frameEvents: OnlineFrameEvent[] = [];
+  const matchEvents: OnlineMatchEvent[] = [];
+  const ratings: Record<string, number> = { Strong: 1250, Underdog: 1000 };
+
+  const lobby = new Lobby(() => clock.now, {
+    resolvePlayerRating: (name) => ratings[name] ?? 1000,
+    onOnlineShot: (ev) => shotEvents.push(ev),
+    onOnlineFrame: (ev) => frameEvents.push(ev),
+    onOnlineMatch: (ev) => matchEvents.push(ev),
+  });
+
+  // 1) Chinese 8-Ball with handicap raceTargets (diff=250, bestOf=3 -> baseTarget=2, Strong needs 4, Underdog needs 2)
+  const sA = new Peer();
+  const sB = new Peer();
+  say(lobby, sA, {
+    t: 'create',
+    v: PROTOCOL,
+    name: 'Strong',
+    bestOf: 3,
+    variant: 'chinese8',
+    tableTier: 'tour',
+    handicap: true,
+  });
+  const c8Room = sA.take('room');
+  say(lobby, sB, { t: 'join', v: PROTOCOL, name: 'Underdog', code: c8Room.code });
+  const startA = sA.take('room');
+  sB.take('room');
+  assert.ok(startA.handicapPlan?.enabled);
+  assert.deepEqual(startA.handicapPlan.raceTargets, [4, 2]);
+
+  // Underdog wins 2 racks via Strong conceding -> match ends immediately for Underdog!
+  say(lobby, sA, { t: 'concede' });
+  sA.take('update');
+  sB.take('update');
+  assert.equal(frameEvents.length, 1);
+  assert.equal(frameEvents[0].tableTier, 'tour');
+  assert.equal(matchEvents.length, 0, 'match still ongoing after 1 rack');
+
+  say(lobby, sA, { t: 'next' });
+  say(lobby, sB, { t: 'next' });
+  sA.take('frame');
+  sB.take('frame');
+
+  say(lobby, sA, { t: 'concede' });
+  sA.take('update');
+  sB.take('update');
+  assert.equal(matchEvents.length, 1, 'Underdog reached raceTarget=2 and won the match');
+  assert.equal(matchEvents[0].tableTier, 'tour');
+  assert.equal(matchEvents[0].seats.find((s) => s.name === 'Underdog')?.won, true);
+
+  // 2) Snooker shot telemetry + TPA accumulation into OnlineMatchEvent
+  const p1 = new Peer();
+  const p2 = new Peer();
+  say(lobby, p1, { t: 'create', v: PROTOCOL, name: 'Alpha', bestOf: 1, variant: 'snooker', tableTier: 'pro' });
+  const snCode = p1.take('room').code;
+  say(lobby, p2, { t: 'join', v: PROTOCOL, name: 'Beta', code: snCode });
+  const snRoom = p1.take('room');
+  p2.take('room');
+  assert.ok(snRoom.state);
+
+  const strikerSeat = snRoom.state.turn;
+  const strikerPeer = strikerSeat === 0 ? p1 : p2;
+  const strikerName = strikerSeat === 0 ? 'Alpha' : 'Beta';
+  say(lobby, strikerPeer, { t: 'shoot', cmd: breakOff(snRoom.state) });
+  p1.take('shot');
+  p2.take('shot');
+
+  assert.equal(shotEvents.length, 1);
+  const shotEv = shotEvents[0];
+  assert.equal(shotEv.playerName, strikerName);
+  assert.equal(shotEv.tableTier, 'pro');
+  assert.ok(Array.isArray(shotEv.tags));
+  assert.equal(typeof shotEv.longPotAttempt, 'boolean');
+  assert.equal(typeof shotEv.safetyAttempt, 'boolean');
+  assert.equal(typeof shotEv.tpaMade, 'number');
+  assert.equal(typeof shotEv.tpaErrors, 'number');
+
+  say(lobby, p2, { t: 'concede' });
+  p1.take('update');
+  p2.take('update');
+  const snMatch = matchEvents[matchEvents.length - 1];
+  assert.equal(snMatch.tableTier, 'pro');
+  const strikerMatchSeat = snMatch.seats.find((s) => s.name === strikerName)!;
+  assert.equal(
+    strikerMatchSeat.matchTpa,
+    Math.round(computeTpa(shotEv.tpaMade, shotEv.tpaErrors) * 1000),
+  );
+  assert.equal(strikerMatchSeat.tableTier, 'pro');
+
+  // 3) Chase 9-Ball emits non-zero zero-sum chaseDelta on frame & match
+  const c1 = new Peer();
+  const c2 = new Peer();
+  say(lobby, c1, { t: 'create', v: PROTOCOL, name: 'ChaserA', bestOf: 1, variant: 'chase9', tableTier: 'club' });
+  const chCode = c1.take('room').code;
+  say(lobby, c2, { t: 'join', v: PROTOCOL, name: 'ChaserB', code: chCode });
+  c1.take('room');
+  c2.take('room');
+  say(lobby, c1, { t: 'concede' });
+  c1.take('update');
+  c2.take('update');
+
+  const chFrame = frameEvents[frameEvents.length - 1];
+  const chMatch = matchEvents[matchEvents.length - 1];
+  assert.equal(chFrame.variant, 'chase9');
+  assert.ok(chFrame.seats.some((s) => s.chaseDelta > 0));
+  assert.equal(chFrame.seats.reduce((sum, s) => sum + s.chaseDelta, 0), 0);
+  assert.ok(chMatch.seats.some((s) => s.chaseDelta > 0));
+  assert.equal(chMatch.seats.reduce((sum, s) => sum + s.chaseDelta, 0), 0);
 });

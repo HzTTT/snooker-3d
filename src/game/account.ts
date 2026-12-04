@@ -1,4 +1,9 @@
 import {
+  getBreakCue,
+  getChalkBrand,
+  getClothStyle,
+  getCueTip,
+  getRestStyle,
   isBreakCueId,
   isChalkBrandId,
   isClothStyleId,
@@ -9,12 +14,15 @@ import type {
   BreakCueId,
   ChalkBrandId,
   ClothStyleId,
+  CueBagSpec,
   CueTipId,
   RestStyleId,
 } from '../../shared/equipment.ts';
-import { isTrophyId } from '../../shared/modes.ts';
+import { getTrophyDef, isTrophyId } from '../../shared/modes.ts';
 import type { TrophyId } from '../../shared/modes.ts';
 import {
+  DEFAULT_LOADOUT,
+  SHOP_PRICES,
   applyLoadoutPatch,
   applyProgressEvent,
   buildLeaderboard,
@@ -44,6 +52,7 @@ import type {
   LeaderboardEntry,
   LeaderboardResponse,
   LeaderboardScope,
+  LeaderboardVariant,
   NewlyUnlocked,
   ProgressApplyResult,
   ProgressEvent,
@@ -55,6 +64,7 @@ import type {
   UserProfileView,
 } from '../../shared/progression.ts';
 import { NAME_MAX } from '../../shared/protocol.ts';
+import type { GameVariant } from '../../shared/variants.ts';
 
 export const ACTIVE_USER_STORAGE_KEY = 'snooker_active_user_v1';
 export const RECENT_USERS_STORAGE_KEY = 'snooker_recent_users_v1';
@@ -71,7 +81,17 @@ export interface StorageLike {
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
 export interface UnlockNotice {
-  kind: 'achievement' | 'cue' | 'gesture' | 'accessory';
+  kind:
+    | 'achievement'
+    | 'cue'
+    | 'breakCue'
+    | 'tip'
+    | 'chalk'
+    | 'rest'
+    | 'cloth'
+    | 'gesture'
+    | 'accessory'
+    | 'trophy';
   title: string;
   subtitle: string;
 }
@@ -147,9 +167,33 @@ export function formatUnlockNotices(newly: NewlyUnlocked): UnlockNotice[] {
     const def = getAchievement(id);
     notices.push({ kind: 'achievement', title: def.title, subtitle: def.description });
   }
+  for (const id of newly.trophies) {
+    const def = getTrophyDef(id);
+    notices.push({ kind: 'trophy', title: def.title, subtitle: def.subtitle });
+  }
   for (const id of newly.cues) {
     const def = getCueStyle(id);
     notices.push({ kind: 'cue', title: def.label, subtitle: def.subtitle });
+  }
+  for (const id of newly.breakCues) {
+    const def = getBreakCue(id);
+    notices.push({ kind: 'breakCue', title: def.label, subtitle: def.subtitle });
+  }
+  for (const id of newly.tips) {
+    const def = getCueTip(id);
+    notices.push({ kind: 'tip', title: def.label, subtitle: def.subtitle });
+  }
+  for (const id of newly.chalks) {
+    const def = getChalkBrand(id);
+    notices.push({ kind: 'chalk', title: def.label, subtitle: def.subtitle });
+  }
+  for (const id of newly.rests) {
+    const def = getRestStyle(id);
+    notices.push({ kind: 'rest', title: def.label, subtitle: def.subtitle });
+  }
+  for (const id of newly.cloths) {
+    const def = getClothStyle(id);
+    notices.push({ kind: 'cloth', title: def.label, subtitle: def.subtitle });
   }
   for (const id of newly.gestures) {
     const def = getHandGesture(id);
@@ -269,7 +313,11 @@ function parseLeaderboardEntry(raw: unknown): LeaderboardEntry | null {
   };
 }
 
-function parseLeaderboardResponse(raw: unknown, fallbackScope: LeaderboardScope): LeaderboardResponse | null {
+function parseLeaderboardResponse(
+  raw: unknown,
+  fallbackScope: LeaderboardScope,
+  fallbackVariant: LeaderboardVariant = 'all',
+): LeaderboardResponse | null {
   if (!isRecord(raw) || !Array.isArray(raw.entries) || typeof raw.totalPlayers !== 'number') return null;
   const entries: LeaderboardEntry[] = [];
   for (const item of raw.entries) {
@@ -279,7 +327,7 @@ function parseLeaderboardResponse(raw: unknown, fallbackScope: LeaderboardScope)
   const viewer = raw.viewer === null || raw.viewer === undefined ? null : parseLeaderboardEntry(raw.viewer);
   return {
     scope: parseLeaderboardScope(raw.scope ?? fallbackScope),
-    variant: parseLeaderboardVariant(raw.variant),
+    variant: parseLeaderboardVariant(raw.variant ?? fallbackVariant),
     totalPlayers: raw.totalPlayers,
     entries,
     viewer,
@@ -322,6 +370,7 @@ export class AccountManager {
   private recentUsers: string[] = [];
   private onlineMode = false;
   private sessionEpoch = 0;
+  private economyTxSeq = 0;
   private progressChain: Promise<unknown> = Promise.resolve();
 
   constructor(options: AccountManagerOptions = {}) {
@@ -339,6 +388,16 @@ export class AccountManager {
 
   getUnlocks(): UnlockSnapshot {
     return this.unlocks ?? GUEST_STARTER_UNLOCKS;
+  }
+
+  getCueBag(): CueBagSpec {
+    const loadout = this.profile ? sanitizeLoadout(this.profile) : DEFAULT_LOADOUT;
+    return {
+      cueStyle: loadout.cueStyle,
+      breakCue: loadout.breakCue,
+      tipId: loadout.tipId,
+      chalkId: loadout.chalkId,
+    };
   }
 
   getRecentUsers(): readonly string[] {
@@ -437,6 +496,9 @@ export class AccountManager {
           return { view: null, newlyUnlocked: emptyNewlyUnlocked(), ratingDelta: 0 };
         }
         const newlyUnlocked = diffUnlockSnapshots(prevUnlocks, view.unlocks);
+        const prevTrophies = new Set(prevProfile.economy.trophies);
+        newlyUnlocked.trophies = view.profile.economy.trophies.filter((t) => !prevTrophies.has(t));
+        newlyUnlocked.chipsDelta = view.profile.economy.chips - prevProfile.economy.chips;
         const ratingDelta = view.profile.stats.rating - prevRating;
         this.onlineMode = true;
         this.commitProfile(view.profile, view.unlocks);
@@ -604,15 +666,63 @@ export class AccountManager {
     return next;
   }
 
-  async fetchLeaderboard(scope: LeaderboardScope): Promise<LeaderboardResponse> {
-    const params = new URLSearchParams({ scope });
+  async buyShopItem(itemId: string, variant?: GameVariant): Promise<ProgressApplyResult | null> {
+    if (!this.profile || !(itemId in SHOP_PRICES)) return null;
+    const price = SHOP_PRICES[itemId];
+    if (this.profile.economy.ownedItems.includes(itemId) || this.profile.economy.chips < price) {
+      return null;
+    }
+    return this.recordLocalProgress({
+      kind: 'economy_tx',
+      recordId: `eco:buy:${itemId}`,
+      variant: this.resolveEconomyVariant(variant),
+      action: 'buy_item',
+      itemKey: itemId,
+    });
+  }
+
+  async claimClubStipend(variant?: GameVariant): Promise<ProgressApplyResult | null> {
+    if (!this.profile) return null;
+    return this.recordLocalProgress({
+      kind: 'economy_tx',
+      recordId: this.nextEconomyRecordId('stipend'),
+      variant: this.resolveEconomyVariant(variant),
+      action: 'club_stipend',
+    });
+  }
+
+  async refillChalk(variant?: GameVariant): Promise<ProgressApplyResult | null> {
+    if (!this.profile) return null;
+    return this.recordLocalProgress({
+      kind: 'economy_tx',
+      recordId: this.nextEconomyRecordId('chalk'),
+      variant: this.resolveEconomyVariant(variant),
+      action: 'chalk_refill',
+    });
+  }
+
+  async reshapeTip(variant?: GameVariant): Promise<ProgressApplyResult | null> {
+    if (!this.profile) return null;
+    return this.recordLocalProgress({
+      kind: 'economy_tx',
+      recordId: this.nextEconomyRecordId('tip'),
+      variant: this.resolveEconomyVariant(variant),
+      action: 'tip_reshape',
+    });
+  }
+
+  async fetchLeaderboard(
+    scope: LeaderboardScope,
+    variant: LeaderboardVariant = 'all',
+  ): Promise<LeaderboardResponse> {
+    const params = new URLSearchParams({ scope, variant });
     if (this.profile) {
       params.set('viewer', this.profile.username);
     }
 
     const apiResult = await this.requestJson(`/api/leaderboard?${params.toString()}`, { method: 'GET' });
     if (apiResult.kind === 'ok') {
-      const parsed = parseLeaderboardResponse(apiResult.data, scope);
+      const parsed = parseLeaderboardResponse(apiResult.data, scope, variant);
       if (parsed) {
         this.onlineMode = true;
         return parsed;
@@ -624,7 +734,16 @@ export class AccountManager {
     if (this.profile) {
       localProfiles.set(this.profile.key, this.profile);
     }
-    return buildLeaderboard(localProfiles.values(), scope, this.profile?.key ?? null, 50);
+    return buildLeaderboard(localProfiles.values(), scope, this.profile?.key ?? null, 50, variant);
+  }
+
+  private resolveEconomyVariant(variant?: GameVariant): GameVariant {
+    return variant ?? this.profile?.stats.variantsPlayed[0] ?? 'snooker';
+  }
+
+  private nextEconomyRecordId(tag: string): string {
+    this.economyTxSeq += 1;
+    return `eco:${tag}:${this.now().toString(36)}:${this.economyTxSeq}`;
   }
 
   private commitProfile(profile: UserProfile, unlocks: UnlockSnapshot): void {

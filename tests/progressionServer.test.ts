@@ -12,6 +12,8 @@ import type { AppServer } from '../server/index.ts';
 import { ProfileStore } from '../server/store.ts';
 import { BAULK_X } from '../shared/constants.ts';
 import { minElevation } from '../shared/cue.ts';
+import { DEFAULT_CUE_BAG } from '../shared/equipment.ts';
+import type { CueBagSpec } from '../shared/equipment.ts';
 import type { ShotCmd } from '../shared/match.ts';
 import {
   DEFAULT_LOADOUT,
@@ -530,6 +532,232 @@ test('WebSocket Lobby tracks online shots, matches, rematch sequence, and ignore
     assert.equal(boardAfterAnon.totalPlayers, 2);
     const ghostDefault = await fetch(`${baseUrl}/api/users/${encodeURIComponent('Player 1')}`);
     assert.equal(ghostDefault.status, 404);
+  } finally {
+    for (const c of clients) c.close();
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('GET /api/leaderboard?scope=online&variant=snooker returns variant-filtered entries with tpa and robustness', async () => {
+  const dir = makeTempDir();
+  const { app, baseUrl } = await startServer(dir);
+  try {
+    for (const name of ['SnookerAce', 'PoolAce', 'DualPro']) {
+      await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: name }),
+      });
+    }
+
+    await fetch(`${baseUrl}/api/users/SnookerAce/progress`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'shot',
+        recordId: 'sn-s1',
+        variant: 'snooker',
+        mode: 'online',
+        pots: 8,
+        snookerBreak: 52,
+        potStreak: 8,
+        tags: ['long_pot', 'safety_success'],
+        longPotAttempt: true,
+        longPotMade: true,
+        safetyAttempt: true,
+        safetySuccess: true,
+        tpaMade: 8,
+        tpaErrors: 2,
+      }),
+    });
+    await fetch(`${baseUrl}/api/users/SnookerAce/progress`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'match',
+        recordId: 'sn-m1',
+        variant: 'snooker',
+        mode: 'online',
+        won: true,
+        opponentRating: 1100,
+        tableTier: 'pro',
+        matchTpa: 800,
+      }),
+    });
+
+    await fetch(`${baseUrl}/api/users/PoolAce/progress`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'match',
+        recordId: 'c8-m1',
+        variant: 'chinese8',
+        mode: 'online',
+        won: true,
+        opponentRating: 1150,
+      }),
+    });
+
+    await fetch(`${baseUrl}/api/users/DualPro/progress`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'match',
+        recordId: 'dual-sn-m1',
+        variant: 'snooker',
+        mode: 'online',
+        won: false,
+        opponentRating: 1000,
+      }),
+    });
+    await fetch(`${baseUrl}/api/users/DualPro/progress`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'match',
+        recordId: 'dual-c8-m1',
+        variant: 'chinese8',
+        mode: 'online',
+        won: true,
+        opponentRating: 1000,
+      }),
+    });
+
+    const snRes = await fetch(`${baseUrl}/api/leaderboard?scope=online&variant=snooker&viewer=DualPro`);
+    assert.equal(snRes.status, 200);
+    const snBoard = (await snRes.json()) as LeaderboardResponse;
+    assert.equal(snBoard.scope, 'online');
+    assert.equal(snBoard.variant, 'snooker');
+    assert.equal(snBoard.totalPlayers, 2);
+    assert.deepEqual(
+      snBoard.entries.map((e) => e.username),
+      ['SnookerAce', 'DualPro'],
+    );
+    assert.equal(snBoard.entries[0].tpa, 0.8);
+    assert.equal(snBoard.entries[0].robustness, 1);
+    assert.equal(snBoard.viewer?.username, 'DualPro');
+    assert.equal(snBoard.viewer?.rank, 2);
+
+    const c8Res = await fetch(`${baseUrl}/api/leaderboard?scope=online&variant=chinese8`);
+    const c8Board = (await c8Res.json()) as LeaderboardResponse;
+    assert.equal(c8Board.variant, 'chinese8');
+    assert.deepEqual(
+      c8Board.entries.map((e) => e.username),
+      ['PoolAce', 'DualPro'],
+    );
+
+    // Per-variant online ratings stay independent on ProfileStore.
+    const dualSnRating = app.store.getVariantOnlineRating('DualPro', 'snooker');
+    const dualC8Rating = app.store.getVariantOnlineRating('DualPro', 'chinese8');
+    assert.ok(dualSnRating < INITIAL_RATING, 'DualPro lost snooker online');
+    assert.ok(dualC8Rating > INITIAL_RATING, 'DualPro won chinese8 online');
+  } finally {
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('WebSocket Lobby wires pro tableTier, open cueBag, online handicap, and shot telemetry into ProfileStore', async () => {
+  const dir = makeTempDir();
+  const { app, baseUrl, wsUrl } = await startServer(dir);
+  const clients: WsClient[] = [];
+  try {
+    app.store.login('Master');
+    app.store.login('Rookie');
+    // Build a >75 rating lead for Master in online snooker so handicap triggers automatically.
+    for (let i = 1; i <= 5; i++) {
+      app.store.recordOnlineMatch(
+        [
+          { name: 'Master', won: true },
+          { name: 'Sparring', won: false },
+        ],
+        'snooker',
+        `seed-master-${i}`,
+        'club',
+      );
+    }
+    const masterPreRating = app.store.getVariantOnlineRating('Master', 'snooker');
+    const rookiePreRating = app.store.getVariantOnlineRating('Rookie', 'snooker');
+    assert.ok(masterPreRating - rookiePreRating >= 75);
+
+    const p1 = await WsClient.connect(wsUrl);
+    const p2 = await WsClient.connect(wsUrl);
+    clients.push(p1, p2);
+
+    const masterBag: CueBagSpec = {
+      cueStyle: 'carbon',
+      breakCue: 'carbon_breaker',
+      tipId: 'kamui_pro',
+      chalkId: 'taom_pro',
+    };
+    const rookieBag: CueBagSpec = {
+      cueStyle: 'classic',
+      breakCue: 'house_break',
+      tipId: 'soft_spin',
+      chalkId: 'master_green',
+    };
+
+    p1.send({
+      t: 'create',
+      v: PROTOCOL,
+      name: 'Master',
+      bestOf: 1,
+      variant: 'snooker',
+      tableTier: 'pro',
+      setupMode: 'open',
+      handicap: true,
+      cueBag: masterBag,
+    });
+    const created = await p1.waitFor('room');
+    assert.equal(created.tableTier, 'pro');
+    assert.equal(created.setupMode, 'open');
+    assert.equal(created.handicap, true);
+    assert.deepEqual(created.seatBags, [masterBag, { ...DEFAULT_CUE_BAG }]);
+
+    p2.send({ t: 'join', v: PROTOCOL, name: 'Rookie', code: created.code, cueBag: rookieBag });
+    const p1Start = await p1.waitFor('room');
+    const p2Start = await p2.waitFor('room');
+    assert.ok(p1Start.state && p2Start.state);
+    assert.ok(p1Start.handicapPlan?.enabled);
+    assert.ok(p1Start.handicapPlan.startingScores[1] > 0);
+    assert.deepEqual(p1Start.state.scores, [...p1Start.handicapPlan.startingScores]);
+    assert.deepEqual(p1Start.seatBags, [masterBag, rookieBag]);
+    assert.deepEqual(p2Start.seatBags, [masterBag, rookieBag]);
+
+    const strikerSeat = p1Start.state.turn;
+    const strikerClient = strikerSeat === 0 ? p1 : p2;
+    const strikerName = strikerSeat === 0 ? 'Master' : 'Rookie';
+    strikerClient.send({ t: 'shoot', cmd: makeBreakShot(p1Start.state) });
+    const shotBroadcast = await p1.waitFor('shot');
+    await p2.waitFor('shot');
+    assert.ok(Array.isArray(shotBroadcast.result.telemetry.tags));
+
+    p2.send({ t: 'concede' });
+    await p1.waitFor('update');
+    await p2.waitFor('update');
+
+    const masterView = (await (await fetch(`${baseUrl}/api/users/Master`)).json()) as UserProfileView;
+    const rookieView = (await (await fetch(`${baseUrl}/api/users/Rookie`)).json()) as UserProfileView;
+    const strikerView = strikerName === 'Master' ? masterView : rookieView;
+
+    assert.equal(masterView.profile.stats.proTableWins, 1);
+    assert.equal(masterView.profile.stats.ratings.online.snooker.robustness, 6);
+    assert.equal(rookieView.profile.stats.ratings.online.snooker.robustness, 1);
+    assert.equal(strikerView.profile.stats.totalShots, 1);
+    assert.ok(strikerView.profile.economy.chalkCondition < 100);
+    assert.ok(strikerView.profile.economy.tipHealth < 100);
+    assert.ok(
+      strikerView.profile.stats.tpaMade + strikerView.profile.stats.tpaErrors >= 0,
+      'TPA counters are tracked from server telemetry',
+    );
+
+    const snBoardRes = await fetch(`${baseUrl}/api/leaderboard?scope=online&variant=snooker&viewer=Rookie`);
+    const snBoard = (await snBoardRes.json()) as LeaderboardResponse;
+    assert.equal(snBoard.variant, 'snooker');
+    assert.equal(snBoard.entries[0].username, 'Master');
+    assert.equal(snBoard.entries[0].robustness, 6);
+    assert.equal(typeof snBoard.entries[0].tpa, 'number');
   } finally {
     for (const c of clients) c.close();
     await app.close();

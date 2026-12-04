@@ -1,5 +1,8 @@
+import { DEFAULT_CUE_BAG } from '../../shared/equipment.ts';
+import type { CueBagSpec, SetupMode, TableTierId } from '../../shared/equipment.ts';
 import { Match } from '../../shared/match.ts';
 import type { ShotCmd, ShotResult } from '../../shared/match.ts';
+import type { HandicapPlan } from '../../shared/progression.ts';
 import { PROTOCOL, WS_CLOSE_REPLACED } from '../../shared/protocol.ts';
 import type { ClientMsg, PlayerInfo, Pose, RoomError, ServerMsg } from '../../shared/protocol.ts';
 import type { Call, GameState } from '../../shared/rules.ts';
@@ -14,6 +17,11 @@ export interface RoomSnapshot {
   bestOf: number;
   variant: GameVariant;
   playerCount: number;
+  tableTier: TableTierId;
+  setupMode: SetupMode;
+  handicap: boolean;
+  handicapPlan: HandicapPlan | null;
+  seatBags: CueBagSpec[];
   players: PlayerInfo[];
   state: GameState | null;
 }
@@ -36,6 +44,10 @@ export interface GameSession {
   readonly bestOf: number;
   readonly variant: GameVariant;
   readonly playerCount: number;
+  readonly tableTier: TableTierId;
+  readonly setupMode: SetupMode;
+  readonly seatBags: readonly CueBagSpec[];
+  readonly handicapPlan: HandicapPlan | null;
   readonly players: PlayerInfo[];
   readonly state: GameState | null;
   shoot(cmd: ShotCmd): void;
@@ -46,12 +58,19 @@ export interface GameSession {
   onShotPlaybackDone?(): void;
   undo?(): boolean;
   rerack?(drill: PracticeDrill): void;
+  replaceState?(state: GameState): void;
   dispose(): void;
 }
 
 export interface LocalSessionOptions {
   variant?: GameVariant;
   playerCount?: number;
+  tableTier?: TableTierId;
+  setupMode?: SetupMode;
+  seatBags?: readonly CueBagSpec[];
+  initialState?: GameState;
+  opponentNames?: readonly string[];
+  customModeTag?: string;
 }
 
 function cloneState(s: GameState): GameState {
@@ -82,6 +101,11 @@ export class LocalSession implements GameSession {
   readonly bestOf: number;
   readonly variant: GameVariant;
   readonly playerCount: number;
+  readonly tableTier: TableTierId;
+  readonly setupMode: SetupMode;
+  readonly seatBags: readonly CueBagSpec[];
+  readonly handicapPlan: HandicapPlan | null = null;
+  readonly customModeTag: string | null;
   players: PlayerInfo[];
   state: GameState;
 
@@ -109,15 +133,29 @@ export class LocalSession implements GameSession {
     this.drill = drill;
     this.cb = cb;
 
-    const variant: GameVariant = options?.variant ?? 'snooker';
+    const variant: GameVariant = options?.variant ?? options?.initialState?.variant ?? 'snooker';
     const spec = getVariant(variant);
-    const playerCount = options?.playerCount ?? spec.defaultPlayers;
+    const playerCount = options?.playerCount ?? options?.initialState?.playerCount ?? spec.defaultPlayers;
     this.variant = variant;
     this.playerCount = playerCount;
+    this.tableTier = options?.tableTier ?? 'club';
+    this.setupMode = options?.setupMode ?? 'fixed';
+    this.seatBags = Array.from({ length: playerCount }, (_, i) =>
+      options?.seatBags?.[i] ? { ...options.seatBags[i] } : { ...DEFAULT_CUE_BAG },
+    );
+    this.customModeTag = options?.customModeTag ?? null;
 
     const seed = Math.floor(Math.random() * 0xffffffff);
-    this.match = new Match(bestOf, seed, { variant, playerCount });
-    if (mode === 'practice') {
+    this.match = new Match(bestOf, seed, {
+      variant,
+      playerCount,
+      tableTier: this.tableTier,
+      setupMode: this.setupMode,
+      seatBags: this.seatBags,
+    });
+    if (options?.initialState) {
+      this.match.state = cloneState(options.initialState);
+    } else if (mode === 'practice') {
       this.match.state = createDrillState(drill, seed, variant, playerCount);
     } else {
       this.match.state.turn = 0;
@@ -128,7 +166,14 @@ export class LocalSession implements GameSession {
       { name: playerName || 'Player', online: true, ready: false },
     ];
     for (let i = 1; i < playerCount; i++) {
-      if (mode === 'practice') {
+      const customOpponent = options?.opponentNames?.[i - 1]?.trim();
+      if (customOpponent) {
+        players.push({
+          name: customOpponent,
+          online: true,
+          ready: false,
+        });
+      } else if (mode === 'practice') {
         players.push({
           name: playerCount === 2 ? 'Practice' : `Practice ${i}`,
           online: true,
@@ -146,11 +191,16 @@ export class LocalSession implements GameSession {
     this.players = players;
 
     this.cb.onRoom({
-      code: mode === 'practice' ? 'PRACTICE' : 'VS-AI',
+      code: this.customModeTag ?? (mode === 'practice' ? 'PRACTICE' : 'VS-AI'),
       seat: 0,
       bestOf,
       variant: this.variant,
       playerCount: this.playerCount,
+      tableTier: this.tableTier,
+      setupMode: this.setupMode,
+      handicap: false,
+      handicapPlan: null,
+      seatBags: this.seatBags.map((b) => ({ ...b })),
       players: this.players,
       state: this.state,
     });
@@ -169,7 +219,7 @@ export class LocalSession implements GameSession {
       this.cb.onReject(cloneState(this.match.state));
       return;
     }
-    if (this.mode === 'practice') {
+    if (this.mode === 'practice' && this.customModeTag === null) {
       this.undoStack.push(pre);
       if (this.undoStack.length > 40) this.undoStack.shift();
       if (res.state.phase !== 'over') {
@@ -210,7 +260,7 @@ export class LocalSession implements GameSession {
     if (this.disposed) return;
     this.clearAiTimers();
     if (this.mode === 'practice') {
-      this.rerack(this.drill);
+      if (this.customModeTag === null) this.rerack(this.drill);
       return;
     }
     const nextState = this.match.next();
@@ -234,7 +284,7 @@ export class LocalSession implements GameSession {
   }
 
   undo(): boolean {
-    if (this.mode !== 'practice' || this.undoStack.length === 0) return false;
+    if (this.mode !== 'practice' || this.customModeTag !== null || this.undoStack.length === 0) return false;
     const prev = this.undoStack.pop();
     if (!prev) return false;
     this.match.state = cloneState(prev);
@@ -252,6 +302,20 @@ export class LocalSession implements GameSession {
     this.match.state = cloneState(fresh);
     this.state = cloneState(fresh);
     this.cb.onFrame(this.state);
+  }
+
+  replaceState(state: GameState): void {
+    if (this.disposed) return;
+    this.clearAiTimers();
+    this.undoStack.length = 0;
+    const fresh = cloneState(state);
+    this.match.state = cloneState(fresh);
+    this.state = fresh;
+    this.cb.onFrame(cloneState(fresh));
+  }
+
+  setCustomState(state: GameState): void {
+    this.replaceState(state);
   }
 
   dispose(): void {
@@ -370,8 +434,18 @@ export function clearSavedOnlineSeat(): void {
 }
 
 export type OnlineConnectAction =
-  | { kind: 'create'; name: string; bestOf: number; variant?: GameVariant; playerCount?: number }
-  | { kind: 'join'; name: string; code: string }
+  | {
+      kind: 'create';
+      name: string;
+      bestOf: number;
+      variant?: GameVariant;
+      playerCount?: number;
+      tableTier?: TableTierId;
+      setupMode?: SetupMode;
+      handicap?: boolean;
+      cueBag?: CueBagSpec;
+    }
+  | { kind: 'join'; name: string; code: string; cueBag?: CueBagSpec }
   | { kind: 'rejoin'; code: string; token: string; name?: string };
 
 export class OnlineSession implements GameSession {
@@ -380,6 +454,11 @@ export class OnlineSession implements GameSession {
   bestOf = 3;
   variant: GameVariant = 'snooker';
   playerCount = 2;
+  tableTier: TableTierId = 'club';
+  setupMode: SetupMode = 'fixed';
+  handicap = false;
+  handicapPlan: HandicapPlan | null = null;
+  seatBags: CueBagSpec[] = [{ ...DEFAULT_CUE_BAG }, { ...DEFAULT_CUE_BAG }];
   players: PlayerInfo[] = [];
   state: GameState | null = null;
   code = '';
@@ -402,6 +481,12 @@ export class OnlineSession implements GameSession {
     if (action.kind === 'create') {
       this.variant = action.variant ?? 'snooker';
       this.playerCount = action.playerCount ?? getVariant(this.variant).defaultPlayers;
+      this.tableTier = action.tableTier ?? 'club';
+      this.setupMode = action.setupMode ?? 'fixed';
+      this.handicap = action.handicap === true;
+      this.seatBags = Array.from({ length: this.playerCount }, (_, i) =>
+        i === 0 && action.cueBag ? { ...action.cueBag } : { ...DEFAULT_CUE_BAG },
+      );
     }
     this.connect(action);
   }
@@ -466,9 +551,19 @@ export class OnlineSession implements GameSession {
           bestOf: action.bestOf,
           variant: action.variant,
           playerCount: action.playerCount,
+          tableTier: action.tableTier,
+          setupMode: action.setupMode,
+          handicap: action.handicap,
+          cueBag: action.cueBag,
         });
       } else if (action.kind === 'join') {
-        this.send({ t: 'join', v: PROTOCOL, name: action.name, code: action.code });
+        this.send({
+          t: 'join',
+          v: PROTOCOL,
+          name: action.name,
+          code: action.code,
+          cueBag: action.cueBag,
+        });
       } else {
         this.send({ t: 'rejoin', v: PROTOCOL, code: action.code, token: action.token });
       }
@@ -522,6 +617,13 @@ export class OnlineSession implements GameSession {
         this.bestOf = msg.bestOf;
         this.variant = msg.variant;
         this.playerCount = msg.playerCount;
+        this.tableTier = msg.tableTier ?? 'club';
+        this.setupMode = msg.setupMode ?? 'fixed';
+        this.handicap = msg.handicap ?? false;
+        this.handicapPlan = msg.handicapPlan ?? null;
+        this.seatBags = Array.isArray(msg.seatBags)
+          ? msg.seatBags.map((b) => ({ ...b }))
+          : Array.from({ length: msg.playerCount }, () => ({ ...DEFAULT_CUE_BAG }));
         this.players = msg.players;
         this.state = msg.state;
         try {
@@ -538,6 +640,11 @@ export class OnlineSession implements GameSession {
           bestOf: msg.bestOf,
           variant: msg.variant,
           playerCount: msg.playerCount,
+          tableTier: this.tableTier,
+          setupMode: this.setupMode,
+          handicap: this.handicap,
+          handicapPlan: this.handicapPlan,
+          seatBags: this.seatBags.map((b) => ({ ...b })),
           players: msg.players,
           state: msg.state,
         });

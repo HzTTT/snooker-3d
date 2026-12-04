@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  CHALK_REFILL_COST,
+  FREE_CLUB_STIPEND_FLOOR,
+  INITIAL_CHIPS,
   INITIAL_RATING,
+  SHOP_PRICES,
+  TIP_RESHAPE_COST,
   applyLoadoutPatch,
   applyProgressEvent,
   buildLeaderboard,
@@ -13,6 +18,7 @@ import {
   isGestureUnlocked,
   normalizeUsername,
   parseLeaderboardScope,
+  parseLeaderboardVariant,
   parseLoadoutPatch,
   parseLoginPayload,
   parseProgressEvent,
@@ -78,9 +84,10 @@ function createMockApiBackend(now: () => number = () => 1_700_000_000_000): {
 
     if (method === 'GET' && parts.length === 2 && parts[1] === 'leaderboard') {
       const scope = parseLeaderboardScope(url.searchParams.get('scope'));
+      const variant = parseLeaderboardVariant(url.searchParams.get('variant'));
       const rawViewer = url.searchParams.get('viewer');
       const viewer = rawViewer ? normalizeUsername(rawViewer) : null;
-      return jsonResponse(200, buildLeaderboard(profiles.values(), scope, viewer?.key ?? null, 50));
+      return jsonResponse(200, buildLeaderboard(profiles.values(), scope, viewer?.key ?? null, 50, variant));
     }
 
     if (method === 'GET' && parts.length === 3 && parts[1] === 'users') {
@@ -396,4 +403,198 @@ test('logout clears active user, keeps recent users, resets guest unlocks, and i
   });
   assert.equal(guestProgress, null);
   assert.equal(api.requests.length, reqCountBefore);
+});
+
+test('AccountManager handles full Cue Bag loadout updates, shop purchases, stipend floor, maintenance, and variant leaderboards', async () => {
+  const storage = new MemoryStorage();
+  const api = createMockApiBackend();
+  const unlockEvents: NewlyUnlocked[] = [];
+
+  const manager = new AccountManager({
+    fetchImpl: api.fetchImpl,
+    storage,
+    onUnlocks: (newly) => unlockEvents.push(newly),
+  });
+
+  await manager.login('Neil');
+  assert.deepEqual(manager.getCueBag(), {
+    cueStyle: 'classic',
+    breakCue: 'house_break',
+    tipId: 'medium_standard',
+    chalkId: 'club_blue',
+  });
+  assert.equal(manager.getUser()?.economy.chips, INITIAL_CHIPS);
+
+  const lockedBreak = await manager.updateLoadout({ breakCue: 'ash_power' });
+  assert.equal(lockedBreak.ok, false);
+  if (!lockedBreak.ok) assert.equal(lockedBreak.error, 'locked');
+
+  assert.equal(await manager.buyShopItem('unknown:item'), null);
+
+  const buyBreak = await manager.buyShopItem('break:ash_power');
+  assert.ok(buyBreak && !buyBreak.duplicate);
+  assert.equal(buyBreak.profile.economy.chips, INITIAL_CHIPS - SHOP_PRICES['break:ash_power']);
+  assert.ok(buyBreak.newlyUnlocked.breakCues.includes('ash_power'));
+  assert.ok(unlockEvents.some((ev) => ev.breakCues.includes('ash_power')));
+
+  // Second purchase of an already-owned item is a safe no-op without extra spend.
+  const buyBreakAgain = await manager.buyShopItem('break:ash_power');
+  assert.equal(buyBreakAgain, null);
+  assert.equal(manager.getUser()?.economy.chips, INITIAL_CHIPS - SHOP_PRICES['break:ash_power']);
+
+  const equipBreak = await manager.updateLoadout({ breakCue: 'ash_power' });
+  assert.equal(equipBreak.ok, true);
+  assert.equal(manager.getCueBag().breakCue, 'ash_power');
+
+  // Buy soft_spin tip (180 chips) -> 500 - 260 - 180 = 60 chips (< FREE_CLUB_STIPEND_FLOOR = 100).
+  const buyTip = await manager.buyShopItem('tip:soft_spin');
+  assert.ok(buyTip);
+  assert.equal(buyTip.profile.economy.chips, 60);
+  const equipTip = await manager.updateLoadout({ tipId: 'soft_spin' });
+  assert.equal(equipTip.ok, true);
+  assert.equal(manager.getCueBag().tipId, 'soft_spin');
+
+  // Claim stipend floor -> tops up from 60 to 100; calling again keeps chips at 100.
+  const stipend1 = await manager.claimClubStipend();
+  assert.ok(stipend1);
+  assert.equal(stipend1.profile.economy.chips, FREE_CLUB_STIPEND_FLOOR);
+  const stipend2 = await manager.claimClubStipend();
+  assert.ok(stipend2);
+  assert.equal(stipend2.profile.economy.chips, FREE_CLUB_STIPEND_FLOOR);
+
+  // Wear chalk and tip through official shots, then refill chalk and reshape tip.
+  for (let i = 1; i <= 4; i++) {
+    await manager.recordLocalProgress({
+      kind: 'shot',
+      recordId: `neil:wear:${i}`,
+      variant: 'snooker',
+      mode: 'ai',
+      pots: 0,
+      snookerBreak: 0,
+      potStreak: 0,
+    });
+  }
+  assert.equal(manager.getUser()?.economy.chalkCondition, 92);
+  assert.equal(manager.getUser()?.economy.tipHealth, 96);
+
+  const chalkRefilled = await manager.refillChalk();
+  assert.ok(chalkRefilled);
+  assert.equal(chalkRefilled.profile.economy.chalkCondition, 100);
+  assert.equal(chalkRefilled.profile.economy.chips, FREE_CLUB_STIPEND_FLOOR - CHALK_REFILL_COST);
+
+  const tipReshaped = await manager.reshapeTip();
+  assert.ok(tipReshaped);
+  assert.equal(tipReshaped.profile.economy.tipHealth, 100);
+  assert.equal(
+    tipReshaped.profile.economy.chips,
+    FREE_CLUB_STIPEND_FLOOR - CHALK_REFILL_COST - TIP_RESHAPE_COST,
+  );
+
+  // Verify variant-scoped leaderboard query param and response.
+  await manager.recordLocalProgress({
+    kind: 'match',
+    recordId: 'neil:m1',
+    variant: 'snooker',
+    mode: 'online',
+    won: true,
+    opponentRating: INITIAL_RATING,
+  });
+  const snLb = await manager.fetchLeaderboard('online', 'snooker');
+  assert.equal(snLb.variant, 'snooker');
+  assert.equal(snLb.entries.length, 1);
+  assert.equal(snLb.entries[0].username, 'Neil');
+  assert.ok(
+    api.requests.some((r) => r.url.includes('/api/leaderboard?') && r.url.includes('variant=snooker')),
+    'fetchLeaderboard must pass variant query param',
+  );
+
+  const c8Lb = await manager.fetchLeaderboard('online', 'chinese8');
+  assert.equal(c8Lb.variant, 'chinese8');
+  assert.equal(c8Lb.entries.length, 0);
+
+  // Offline fallback also respects variant filtering.
+  const offlineManager = new AccountManager({
+    fetchImpl: async () => {
+      throw new Error('offline');
+    },
+    storage,
+  });
+  await offlineManager.login('Neil');
+  const offSn = await offlineManager.fetchLeaderboard('online', 'snooker');
+  const offC8 = await offlineManager.fetchLeaderboard('online', 'chinese8');
+  assert.equal(offSn.variant, 'snooker');
+  assert.equal(offSn.entries.length, 1);
+  assert.equal(offC8.variant, 'chinese8');
+  assert.equal(offC8.entries.length, 0);
+});
+
+test('formatUnlockNotices covers all 10 reward kinds and refreshProfile diffs trophies and chipsDelta', async () => {
+  const allKinds: NewlyUnlocked = {
+    achievements: ['first_pot'],
+    cues: ['maple'],
+    breakCues: ['ash_power'],
+    tips: ['kamui_pro'],
+    chalks: ['taom_pro'],
+    rests: ['gold_spider'],
+    cloths: ['tourBlue'],
+    gestures: ['closed-loop'],
+    accessories: ['glove'],
+    trophies: ['crucible_trophy'],
+    chipsDelta: 2500,
+  };
+  const notices = formatUnlockNotices(allKinds);
+  assert.equal(notices.length, 10);
+  const kinds = new Set(notices.map((n) => n.kind));
+  for (const expected of [
+    'achievement',
+    'trophy',
+    'cue',
+    'breakCue',
+    'tip',
+    'chalk',
+    'rest',
+    'cloth',
+    'gesture',
+    'accessory',
+  ] as const) {
+    assert.ok(kinds.has(expected), `missing notice for kind ${expected}`);
+  }
+  for (const notice of notices) {
+    assert.ok(notice.title.length > 0 && notice.subtitle.length > 0);
+  }
+
+  // Verify refreshProfile captures server-side trophy awards and chipsDelta.
+  const storage = new MemoryStorage();
+  const api = createMockApiBackend();
+  const unlockEvents: NewlyUnlocked[] = [];
+  const manager = new AccountManager({
+    fetchImpl: api.fetchImpl,
+    storage,
+    onUnlocks: (newly) => unlockEvents.push(newly),
+  });
+
+  await manager.login('Ronnie');
+  const norm = normalizeUsername('Ronnie')!;
+  const serverProfile = api.profiles.get(norm.key)!;
+  const afterTour = applyProgressEvent(
+    serverProfile,
+    {
+      kind: 'tour_match',
+      recordId: 'tour:crucible:final',
+      variant: 'snooker',
+      eventId: 'crucible_championship',
+      round: 2,
+      won: true,
+      wonTitle: true,
+    },
+    1_700_000_010_000,
+  );
+  api.profiles.set(norm.key, afterTour.profile);
+
+  const refreshed = await manager.refreshProfile();
+  assert.ok(refreshed.view);
+  assert.ok(refreshed.newlyUnlocked.trophies.includes('crucible_trophy'));
+  assert.ok(refreshed.newlyUnlocked.chipsDelta > 0);
+  assert.equal(unlockEvents.length, 1);
+  assert.ok(unlockEvents[0].trophies.includes('crucible_trophy'));
 });

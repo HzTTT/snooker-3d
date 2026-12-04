@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
+import type { TableTierId } from '../shared/equipment.ts';
 import {
   INITIAL_RATING,
   applyLoadoutPatch,
@@ -17,6 +18,7 @@ import {
 import type {
   LeaderboardResponse,
   LeaderboardScope,
+  LeaderboardVariant,
   ProgressApplyResult,
   ProgressEvent,
   UserKey,
@@ -38,6 +40,9 @@ export type ProgressRecordResult =
 export interface OnlineMatchSeat {
   readonly name: string;
   readonly won: boolean;
+  readonly matchTpa?: number;
+  readonly tableTier?: TableTierId;
+  readonly chaseDelta?: number;
 }
 
 function toView(profile: UserProfile): UserProfileView {
@@ -144,12 +149,21 @@ export class ProfileStore {
     return { ok: true, result };
   }
 
-  recordOnlineMatch(seats: readonly OnlineMatchSeat[], variant: GameVariant, recordId: string): void {
-    const preRatings = seats.map((seat) => {
-      const normalized = normalizeUsername(seat.name);
-      const existing = normalized ? this.profiles.get(normalized.key) : undefined;
-      return existing ? existing.stats.rating : INITIAL_RATING;
-    });
+  getVariantOnlineRating(name: string, variant: GameVariant): number {
+    const normalized = normalizeUsername(name);
+    if (!normalized) return INITIAL_RATING;
+    const existing = this.profiles.get(normalized.key);
+    if (!existing) return INITIAL_RATING;
+    return existing.stats.ratings.online[variant]?.rating ?? existing.stats.rating ?? INITIAL_RATING;
+  }
+
+  recordOnlineMatch(
+    seats: readonly OnlineMatchSeat[],
+    variant: GameVariant,
+    recordId: string,
+    tableTier?: TableTierId,
+  ): void {
+    const preRatings = seats.map((seat) => this.getVariantOnlineRating(seat.name, variant));
 
     for (let i = 0; i < seats.length; i++) {
       const seat = seats[i];
@@ -173,15 +187,23 @@ export class ProfileStore {
           mode: 'online',
           won: seat.won,
           opponentRating,
+          tableTier: seat.tableTier ?? tableTier,
+          matchTpa: seat.matchTpa,
+          chaseDelta: seat.chaseDelta,
         },
         true,
       );
     }
   }
 
-  getLeaderboard(scope: LeaderboardScope, rawViewer?: unknown, limit?: number): LeaderboardResponse {
+  getLeaderboard(
+    scope: LeaderboardScope,
+    rawViewer?: unknown,
+    limit?: number,
+    variant: LeaderboardVariant = 'all',
+  ): LeaderboardResponse {
     const viewer = normalizeUsername(rawViewer);
-    return buildLeaderboard(this.profiles.values(), scope, viewer ? viewer.key : null, limit);
+    return buildLeaderboard(this.profiles.values(), scope, viewer ? viewer.key : null, limit, variant);
   }
 
   private loadExisting(): void {
