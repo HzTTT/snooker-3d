@@ -5,9 +5,11 @@ import { VARIANTS } from '../../shared/variants.ts';
 import type { InHandZone, VariantSpec } from '../../shared/variants.ts';
 
 const LIFT = 0.0018;
+const TARGET_ZONE_Y = 0.0022;
 const MAX_CHALK = 96;
 const ZONE_INSET = 0.012;
 const ZONE_BORDER_W = 0.01;
+const CHALK_DUST_WHITE = new THREE.Color(0xffffff);
 
 interface ChalkParticle {
   life: number;
@@ -24,9 +26,9 @@ function softDotTexture(): THREE.CanvasTexture {
   const ctx = c.getContext('2d');
   if (ctx) {
     const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
-    g.addColorStop(0, 'rgba(210, 232, 255, 0.95)');
-    g.addColorStop(0.45, 'rgba(155, 198, 240, 0.45)');
-    g.addColorStop(1, 'rgba(120, 175, 230, 0)');
+    g.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+    g.addColorStop(0.45, 'rgba(235, 240, 246, 0.45)');
+    g.addColorStop(1, 'rgba(220, 226, 232, 0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 64, 64);
   }
@@ -91,6 +93,11 @@ export class TableEffects {
   private targetRingGeo: THREE.BufferGeometry;
   private targetRings: THREE.Mesh[] = [];
   private targetMats: THREE.MeshBasicMaterial[] = [];
+
+  private readonly targetZoneGroup = new THREE.Group();
+  private readonly targetZoneDiscMat: THREE.MeshBasicMaterial;
+  private readonly targetZoneRingMat: THREE.MeshBasicMaterial;
+  private readonly targetZoneInnerMat: THREE.MeshBasicMaterial;
 
   private readonly pocketRings: THREE.Mesh[] = [];
   private pocketTimers = new Float32Array(6);
@@ -169,6 +176,59 @@ export class TableEffects {
 
     this.group.add(this.dZone, this.kitchenZone, this.anywhereZone, this.placeBall, this.placeRing);
 
+    this.targetZoneDiscMat = new THREE.MeshBasicMaterial({
+      color: 0xf2c85b,
+      transparent: true,
+      opacity: 0.16,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+    const targetZoneDisc = new THREE.Mesh(
+      new THREE.CircleGeometry(1, 64).rotateX(-Math.PI / 2),
+      this.targetZoneDiscMat,
+    );
+    targetZoneDisc.renderOrder = 2;
+
+    this.targetZoneRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffe082,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    const targetZoneRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.92, 1.0, 64).rotateX(-Math.PI / 2),
+      this.targetZoneRingMat,
+    );
+    targetZoneRing.renderOrder = 3;
+
+    this.targetZoneInnerMat = new THREE.MeshBasicMaterial({
+      color: 0xffe9a6,
+      transparent: true,
+      opacity: 0.44,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    const targetZoneInner = new THREE.Mesh(
+      new THREE.RingGeometry(0.30, 0.35, 48).rotateX(-Math.PI / 2),
+      this.targetZoneInnerMat,
+    );
+    targetZoneInner.renderOrder = 3;
+
+    this.targetZoneGroup.name = 'examTargetZone';
+    this.targetZoneGroup.position.set(0, TARGET_ZONE_Y, 0);
+    this.targetZoneGroup.add(targetZoneDisc, targetZoneRing, targetZoneInner);
+    this.targetZoneGroup.visible = false;
+    this.group.add(this.targetZoneGroup);
+
     this.targetRingGeo = new THREE.RingGeometry(table.ballR * 1.16, table.ballR * 1.42, 40).rotateX(-Math.PI / 2);
     this.buildTargetRings(spec.numBalls);
 
@@ -195,6 +255,7 @@ export class TableEffects {
     this.chalkAttr.setUsage(THREE.DynamicDrawUsage);
     chalkGeo.setAttribute('position', this.chalkAttr);
     this.chalkMat = new THREE.PointsMaterial({
+      color: new THREE.Color(0x2f6fb8).lerp(CHALK_DUST_WHITE, 0.35),
       size: 0.026,
       map: softDotTexture(),
       transparent: true,
@@ -259,6 +320,7 @@ export class TableEffects {
     this.placeRing.geometry.dispose();
     this.placeRing.geometry = new THREE.RingGeometry(table.ballR * 1.15, table.ballR * 1.48, 48).rotateX(-Math.PI / 2);
     this.placeRing.visible = false;
+    this.targetZoneGroup.visible = false;
 
     this.targetRingGeo.dispose();
     this.targetRingGeo = new THREE.RingGeometry(table.ballR * 1.16, table.ballR * 1.42, 40).rotateX(-Math.PI / 2);
@@ -320,6 +382,20 @@ export class TableEffects {
     for (const r of this.targetRings) r.visible = false;
   }
 
+  setChalkColor(hexColor: number): void {
+    this.chalkMat.color.setHex(hexColor).lerp(CHALK_DUST_WHITE, 0.35);
+  }
+
+  setTargetZone(visible: boolean, x: number, z: number, radius: number): void {
+    if (!visible || !Number.isFinite(radius) || radius <= 0.001) {
+      this.targetZoneGroup.visible = false;
+      return;
+    }
+    this.targetZoneGroup.position.set(x, TARGET_ZONE_Y, z);
+    this.targetZoneGroup.scale.set(radius, 1, radius);
+    this.targetZoneGroup.visible = true;
+  }
+
   burstChalk(x: number, y: number, z: number, dx: number, dz: number, power: number, miscue: boolean): void {
     const count = miscue ? 26 : Math.min(20, Math.max(6, Math.round(6 + power * 3)));
     const spread = miscue ? 0.42 : 0.16;
@@ -352,6 +428,12 @@ export class TableEffects {
     this.clock += dt;
     const pulse = 1 + 0.08 * Math.sin(this.clock * 4.5);
     if (this.placeRing.visible) this.placeRing.scale.setScalar(pulse);
+    if (this.targetZoneGroup.visible) {
+      const wave = 0.5 + 0.5 * Math.sin(this.clock * 3.6);
+      this.targetZoneDiscMat.opacity = 0.13 + 0.07 * wave;
+      this.targetZoneRingMat.opacity = 0.76 + 0.18 * wave;
+      this.targetZoneInnerMat.opacity = 0.36 + 0.18 * wave;
+    }
     for (let i = 0; i < this.targetRings.length; i++) {
       if (this.targetRings[i].visible) this.targetRings[i].scale.setScalar(pulse);
     }

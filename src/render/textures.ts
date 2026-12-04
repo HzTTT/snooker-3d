@@ -889,6 +889,253 @@ export function paintingTexture(seed: number): THREE.Texture {
   return finish(new THREE.CanvasTexture(c), true, false);
 }
 
+/** Framed museum plaque for the club trophy room (768x512 walnut/emerald velvet with brass border). */
+export function plaqueTexture(
+  kind: 'break' | 'honor' | 'cert',
+  headline: string,
+  valueText: string,
+  subline: string,
+  accentHex: string,
+): THREE.CanvasTexture {
+  const w = 768;
+  const h = 512;
+  const [c, ctx] = canvas(w, h);
+
+  // 1. Rich velvet / dark walnut museum backdrop
+  const bg = ctx.createRadialGradient(w * 0.5, h * 0.42, 24, w * 0.5, h * 0.5, w * 0.68);
+  if (kind === 'break') {
+    bg.addColorStop(0, '#143826');
+    bg.addColorStop(0.62, '#0c2217');
+    bg.addColorStop(1, '#06120c');
+  } else if (kind === 'honor') {
+    bg.addColorStop(0, '#2e1b14');
+    bg.addColorStop(0.6, '#1c100c');
+    bg.addColorStop(1, '#0d0705');
+  } else {
+    bg.addColorStop(0, '#162825');
+    bg.addColorStop(0.62, '#0e1918');
+    bg.addColorStop(1, '#070e0d');
+  }
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle top gallery spotlight sheen
+  const sheen = ctx.createLinearGradient(0, 0, 0, h);
+  sheen.addColorStop(0, 'rgba(255, 236, 186, 0.08)');
+  sheen.addColorStop(0.35, 'rgba(255, 236, 186, 0.015)');
+  sheen.addColorStop(1, 'rgba(0, 0, 0, 0.24)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(0, 0, w, h);
+
+  // Recessed inner velvet mat for certificate depth
+  if (kind === 'cert') {
+    ctx.fillStyle = 'rgba(244, 234, 208, 0.045)';
+    ctx.fillRect(46, 42, w - 92, h - 84);
+  }
+
+  // 2. Layered brass border & museum corner ornaments
+  const brassGrad = ctx.createLinearGradient(0, 0, w, h);
+  brassGrad.addColorStop(0, '#c89e48');
+  brassGrad.addColorStop(0.26, '#f3da92');
+  brassGrad.addColorStop(0.5, '#c2963e');
+  brassGrad.addColorStop(0.76, '#f6e1a2');
+  brassGrad.addColorStop(1, '#a87d2e');
+
+  ctx.strokeStyle = brassGrad;
+  ctx.lineWidth = 6;
+  ctx.strokeRect(20, 20, w - 40, h - 40);
+
+  ctx.strokeStyle = 'rgba(232, 198, 118, 0.45)';
+  ctx.lineWidth = 1.6;
+  ctx.strokeRect(34, 34, w - 68, h - 68);
+
+  const corners: readonly (readonly [number, number, number, number])[] = [
+    [42, 42, 1, 1],
+    [w - 42, 42, -1, 1],
+    [42, h - 42, 1, -1],
+    [w - 42, h - 42, -1, -1],
+  ];
+  ctx.strokeStyle = accentHex;
+  ctx.lineWidth = 2.5;
+  for (const [cx, cy, sx, sy] of corners) {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy + sy * 22);
+    ctx.lineTo(cx, cy);
+    ctx.lineTo(cx + sx * 22, cy);
+    ctx.stroke();
+
+    ctx.fillStyle = brassGrad;
+    ctx.beginPath();
+    ctx.arc(cx + sx * 8, cy + sy * 8, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 3. Top crest / emblem motif tailored to plaque kind
+  const crestY = 92;
+  ctx.save();
+  ctx.translate(w * 0.5, crestY);
+  if (kind === 'break') {
+    ctx.strokeStyle = brassGrad;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(-42, 12);
+    ctx.lineTo(42, -12);
+    ctx.moveTo(-42, -12);
+    ctx.lineTo(42, 12);
+    ctx.stroke();
+
+    ctx.fillStyle = accentHex;
+    for (const [bx, by] of [[0, -9], [-9, 6], [9, 6]] as const) {
+      ctx.beginPath();
+      ctx.arc(bx, by, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (kind === 'honor') {
+    ctx.strokeStyle = brassGrad;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(-26, 2, 18, Math.PI * 0.65, Math.PI * 1.45);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(26, 2, 18, -Math.PI * 0.45, Math.PI * 0.35);
+    ctx.stroke();
+
+    ctx.fillStyle = accentHex;
+    ctx.beginPath();
+    ctx.moveTo(-20, 12);
+    ctx.lineTo(-24, -8);
+    ctx.lineTo(-9, 1);
+    ctx.lineTo(0, -14);
+    ctx.lineTo(9, 1);
+    ctx.lineTo(24, -8);
+    ctx.lineTo(20, 12);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    ctx.fillStyle = accentHex;
+    ctx.beginPath();
+    ctx.moveTo(-10, 12);
+    ctx.lineTo(-16, 30);
+    ctx.lineTo(-6, 25);
+    ctx.lineTo(0, 31);
+    ctx.lineTo(0, 12);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(10, 12);
+    ctx.lineTo(16, 30);
+    ctx.lineTo(6, 25);
+    ctx.lineTo(0, 31);
+    ctx.lineTo(0, 12);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    const teeth = 14;
+    for (let i = 0; i < teeth * 2; i++) {
+      const a = (i / (teeth * 2)) * Math.PI * 2;
+      const r = i % 2 === 0 ? 20 : 16.5;
+      const px = Math.cos(a) * r;
+      const py = Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = brassGrad;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(0, 0, 12, 0, Math.PI * 2);
+    ctx.fillStyle = '#0e1918';
+    ctx.fill();
+    ctx.strokeStyle = accentHex;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = accentHex;
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // 4. Headline with flanking brass rules
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = accentHex;
+  ctx.font = '600 28px Georgia, "Times New Roman", "Songti SC", serif';
+  const headY = 158;
+  ctx.fillText(headline, w * 0.5, headY, w - 180);
+
+  const headW = Math.min(w - 220, ctx.measureText(headline).width);
+  const ruleGap = headW * 0.5 + 18;
+  if (w * 0.5 - ruleGap > 74) {
+    ctx.strokeStyle = 'rgba(218, 182, 98, 0.55)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(74, headY);
+    ctx.lineTo(w * 0.5 - ruleGap, headY);
+    ctx.moveTo(w * 0.5 + ruleGap, headY);
+    ctx.lineTo(w - 74, headY);
+    ctx.stroke();
+  }
+
+  // 5. Hero serif value figure / grade
+  const valLen = valueText.length;
+  const valFontSize = valLen <= 4 ? 116 : valLen <= 8 ? 92 : valLen <= 12 ? 72 : 56;
+  ctx.font = `700 ${valFontSize}px Georgia, "Times New Roman", "Songti SC", serif`;
+  const valGrad = ctx.createLinearGradient(0, 215, 0, 325);
+  valGrad.addColorStop(0, '#fff9e8');
+  valGrad.addColorStop(0.55, '#f0d894');
+  valGrad.addColorStop(1, '#c89b44');
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+  ctx.shadowBlur = 12;
+  ctx.shadowOffsetY = 4;
+  ctx.fillStyle = valGrad;
+  ctx.fillText(valueText, w * 0.5, 274, w - 120);
+  ctx.restore();
+
+  // 6. Ornamental divider flourish
+  const divY = 346;
+  ctx.strokeStyle = 'rgba(218, 182, 98, 0.58)';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(118, divY);
+  ctx.lineTo(w * 0.5 - 16, divY);
+  ctx.moveTo(w * 0.5 + 16, divY);
+  ctx.lineTo(w - 118, divY);
+  ctx.stroke();
+
+  ctx.fillStyle = accentHex;
+  ctx.beginPath();
+  ctx.moveTo(w * 0.5, divY - 6);
+  ctx.lineTo(w * 0.5 + 8, divY);
+  ctx.lineTo(w * 0.5, divY + 6);
+  ctx.lineTo(w * 0.5 - 8, divY);
+  ctx.closePath();
+  ctx.fill();
+
+  // 7. Crisp subtitle & museum archive footer
+  ctx.fillStyle = '#e5dac0';
+  ctx.font = '500 26px Georgia, "Songti SC", "PingFang SC", "Microsoft YaHei", serif';
+  ctx.fillText(subline, w * 0.5, 396, w - 120);
+
+  ctx.fillStyle = 'rgba(212, 174, 96, 0.62)';
+  ctx.font = '600 15px Georgia, "Times New Roman", serif';
+  const footer =
+    kind === 'break'
+      ? 'CLUB HALL OF BREAKS'
+      : kind === 'honor'
+        ? 'OFFICIAL TOUR ROLL OF HONOUR'
+        : 'PLAYING ABILITY CERTIFICATION';
+  ctx.fillText(footer, w * 0.5, 450);
+
+  return finish(new THREE.CanvasTexture(c), true, false);
+}
+
 export function tableShadowTexture(spec: TableSpec = TABLE_SPECS.snooker12): THREE.Texture {
   const w = 256, h = 128;
   const [c, ctx] = canvas(w, h);

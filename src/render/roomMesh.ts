@@ -6,9 +6,12 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 import { BED_HEIGHT, ROOM_H, ROOM_HX, ROOM_HZ } from '../../shared/constants.ts';
+import type { ExamGrade, TrophyId } from '../../shared/modes.ts';
+import { getCueStyle } from '../../shared/progression.ts';
+import type { CueStyleId } from '../../shared/progression.ts';
 import { box, worldUV } from './geo.ts';
 import type { Materials } from './materials.ts';
-import { paintingTexture } from './textures.ts';
+import { cueTexture, paintingTexture, plaqueTexture } from './textures.ts';
 
 export const FLOOR_Y = -BED_HEIGHT;
 export const CEILING_Y = ROOM_H - BED_HEIGHT;
@@ -186,6 +189,19 @@ export class Scoreboard {
   }
 }
 
+export interface TrophyRoomState {
+  readonly unlockedCues: readonly CueStyleId[];
+  readonly trophies: readonly TrophyId[];
+  readonly bestSnookerBreak: number;
+  readonly centuries: number;
+  readonly maximum147s: number;
+  readonly bigGolds: number;
+  readonly passedExams: number;
+  readonly bestExamGrade: ExamGrade;
+  readonly orderOfMerit: number;
+  readonly username: string;
+}
+
 export interface Room {
   group: THREE.Group;
   canopy: THREE.Group;
@@ -195,6 +211,423 @@ export interface Room {
   wallLights: THREE.PointLight[];
   hemi: THREE.HemisphereLight;
   scoreboard: Scoreboard;
+  updateTrophyRoom(state: TrophyRoomState | null, textureScale: 0.5 | 1): void;
+  getTrophyVersion(): number;
+  getEnvMaterials(): THREE.MeshStandardMaterial[];
+}
+
+const RACK_SLOT_ZS: readonly number[] = [-0.325, -0.195, -0.065, 0.065, 0.195, 0.325];
+const RACK_CUE_ORDER: readonly CueStyleId[] = ['classic', 'maple', 'rosewood', 'carbon', 'ivory', 'imperial'];
+const FRAME_XS: readonly number[] = [-2.7, 0, 2.7];
+const FRAME_SEEDS: readonly number[] = [71, 84, 97];
+
+const EXAM_GRADE_LABEL: Readonly<Record<ExamGrade, string>> = {
+  none: 'PASSED',
+  bronze: 'BRONZE',
+  silver: 'SILVER',
+  gold: 'GOLD',
+  master: 'MASTER',
+};
+
+const EXAM_GRADE_ACCENT: Readonly<Record<ExamGrade, string>> = {
+  none: '#4ea874',
+  bronze: '#c87d4b',
+  silver: '#c8d4e0',
+  gold: '#e5bc52',
+  master: '#f5cc54',
+};
+
+function mergeParts(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const prepared = geos.map((g) => {
+    const out = g.index ? g.toNonIndexed() : g;
+    if (out !== g) g.dispose();
+    if (!out.getAttribute('normal')) out.computeVertexNormals();
+    if (!out.getAttribute('uv')) worldUV(out);
+    return out;
+  });
+  const merged = mergeGeometries(prepared);
+  for (const g of prepared) g.dispose();
+  return merged;
+}
+
+interface TrophySilverwareRig {
+  readonly group: THREE.Group;
+  readonly byId: Readonly<Record<TrophyId, THREE.Group>>;
+  readonly envMaterials: THREE.MeshStandardMaterial[];
+}
+
+function buildTrophySilverware(): TrophySilverwareRig {
+  const group = new THREE.Group();
+  group.name = 'trophyGroup';
+  group.position.set(0, FLOOR_Y + 0.578, ROOM_HZ - 0.45);
+
+  const ebonyMat = new THREE.MeshStandardMaterial({
+    color: 0x161210,
+    roughness: 0.38,
+    metalness: 0.06,
+    envMapIntensity: 0.45,
+  });
+  const walnutMat = new THREE.MeshStandardMaterial({
+    color: 0x3b1e11,
+    roughness: 0.42,
+    metalness: 0.04,
+    envMapIntensity: 0.4,
+  });
+  const bronzeMat = new THREE.MeshStandardMaterial({
+    color: 0xc87d4b,
+    metalness: 0.80,
+    roughness: 0.28,
+    envMapIntensity: 0.85,
+  });
+  const silverMat = new THREE.MeshStandardMaterial({
+    color: 0xd6dee6,
+    metalness: 0.84,
+    roughness: 0.22,
+    envMapIntensity: 0.92,
+  });
+  const brushedSilverMat = new THREE.MeshStandardMaterial({
+    color: 0xc4ced8,
+    metalness: 0.80,
+    roughness: 0.30,
+    envMapIntensity: 0.82,
+  });
+  const crystalMat = new THREE.MeshPhysicalMaterial({
+    color: 0xdaf2ff,
+    metalness: 0.14,
+    roughness: 0.08,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.06,
+    transparent: true,
+    opacity: 0.78,
+    envMapIntensity: 1.0,
+    side: THREE.DoubleSide,
+  });
+  const goldMat = new THREE.MeshStandardMaterial({
+    color: 0xf2c549,
+    metalness: 0.86,
+    roughness: 0.20,
+    envMapIntensity: 0.96,
+  });
+  const plaqueBrassMat = new THREE.MeshStandardMaterial({
+    color: 0xdcb454,
+    metalness: 0.82,
+    roughness: 0.28,
+    envMapIntensity: 0.75,
+  });
+
+  const makeMesh = (geo: THREE.BufferGeometry, material: THREE.Material): THREE.Mesh => {
+    const m = new THREE.Mesh(geo, material);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    return m;
+  };
+
+  // 1. club_cup — Bronze chalice (lathed cup + knopped stem + stepped dark plinth)
+  const clubCup = new THREE.Group();
+  clubCup.name = 'trophy_club_cup';
+  clubCup.position.set(0.13, 0, 0.02);
+  {
+    const plinthGeo = new THREE.LatheGeometry([
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(0.041, 0.0),
+      new THREE.Vector2(0.041, 0.012),
+      new THREE.Vector2(0.036, 0.016),
+      new THREE.Vector2(0.034, 0.032),
+      new THREE.Vector2(0.030, 0.035),
+      new THREE.Vector2(0.0, 0.035),
+    ], 24);
+    const chaliceGeo = new THREE.LatheGeometry([
+      new THREE.Vector2(0.0, 0.035),
+      new THREE.Vector2(0.027, 0.035),
+      new THREE.Vector2(0.025, 0.042),
+      new THREE.Vector2(0.010, 0.052),
+      new THREE.Vector2(0.008, 0.074),
+      new THREE.Vector2(0.014, 0.084),
+      new THREE.Vector2(0.009, 0.095),
+      new THREE.Vector2(0.016, 0.106),
+      new THREE.Vector2(0.035, 0.128),
+      new THREE.Vector2(0.040, 0.160),
+      new THREE.Vector2(0.044, 0.184),
+      new THREE.Vector2(0.046, 0.189),
+      new THREE.Vector2(0.041, 0.190),
+      new THREE.Vector2(0.037, 0.164),
+      new THREE.Vector2(0.028, 0.128),
+      new THREE.Vector2(0.0, 0.114),
+    ], 28);
+    const plateGeo = new THREE.BoxGeometry(0.028, 0.012, 0.003).translate(0, 0.022, -0.035);
+    clubCup.add(
+      makeMesh(plinthGeo, walnutMat),
+      makeMesh(chaliceGeo, bronzeMat),
+      makeMesh(plateGeo, plaqueBrassMat),
+    );
+  }
+
+  // 2. ranking_shield — Silver octagonal shield mounted on a dark wood easel stand
+  const rankingShield = new THREE.Group();
+  rankingShield.name = 'trophy_ranking_shield';
+  rankingShield.position.set(-0.125, 0, 0.04);
+  rankingShield.rotation.y = 0.28;
+  {
+    const easelParts: THREE.BufferGeometry[] = [
+      // Left and right front A-frame legs leaning gently back (+z)
+      new THREE.BoxGeometry(0.011, 0.185, 0.011).rotateZ(0.14).rotateX(0.22).translate(-0.034, 0.088, 0.006),
+      new THREE.BoxGeometry(0.011, 0.185, 0.011).rotateZ(-0.14).rotateX(0.22).translate(0.034, 0.088, 0.006),
+      // Rear hinged support strut
+      new THREE.BoxGeometry(0.011, 0.165, 0.011).rotateX(-0.34).translate(0, 0.078, 0.048),
+      // Horizontal display ledge supporting the shield base
+      new THREE.BoxGeometry(0.105, 0.012, 0.022).translate(0, 0.028, -0.010),
+    ];
+    rankingShield.add(makeMesh(mergeParts(easelParts), walnutMat));
+
+    const shieldTilt = new THREE.Group();
+    shieldTilt.position.set(0, 0.105, -0.004);
+    shieldTilt.rotation.x = 0.22;
+
+    const backingGeo = new THREE.CylinderGeometry(0.068, 0.068, 0.009, 8)
+      .rotateY(Math.PI / 8)
+      .rotateX(Math.PI / 2);
+    const faceGeo = new THREE.CylinderGeometry(0.060, 0.063, 0.007, 8)
+      .rotateY(Math.PI / 8)
+      .rotateX(Math.PI / 2)
+      .translate(0, 0, -0.006);
+    const bossGeo = new THREE.CylinderGeometry(0.020, 0.026, 0.008, 8)
+      .rotateY(Math.PI / 8)
+      .rotateX(Math.PI / 2)
+      .translate(0, 0.004, -0.010);
+    const crestGeo = new THREE.BoxGeometry(0.042, 0.011, 0.004).translate(0, -0.030, -0.010);
+
+    shieldTilt.add(
+      makeMesh(backingGeo, walnutMat),
+      makeMesh(faceGeo, silverMat),
+      makeMesh(bossGeo, brushedSilverMat),
+      makeMesh(crestGeo, plaqueBrassMat),
+    );
+    rankingShield.add(shieldTilt);
+  }
+
+  // 3. masters_bowl — Footed brushed-silver & crystal wide bowl
+  const mastersBowl = new THREE.Group();
+  mastersBowl.name = 'trophy_masters_bowl';
+  mastersBowl.position.set(0, 0, -0.11);
+  {
+    const footGeo = new THREE.LatheGeometry([
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(0.042, 0.0),
+      new THREE.Vector2(0.040, 0.008),
+      new THREE.Vector2(0.032, 0.014),
+      new THREE.Vector2(0.018, 0.026),
+      new THREE.Vector2(0.022, 0.036),
+      new THREE.Vector2(0.030, 0.046),
+      new THREE.Vector2(0.0, 0.046),
+    ], 28);
+    const bowlGeo = new THREE.LatheGeometry([
+      new THREE.Vector2(0.0, 0.045),
+      new THREE.Vector2(0.030, 0.046),
+      new THREE.Vector2(0.052, 0.062),
+      new THREE.Vector2(0.066, 0.088),
+      new THREE.Vector2(0.070, 0.110),
+      new THREE.Vector2(0.064, 0.110),
+      new THREE.Vector2(0.058, 0.086),
+      new THREE.Vector2(0.044, 0.064),
+      new THREE.Vector2(0.022, 0.052),
+      new THREE.Vector2(0.0, 0.050),
+    ], 16);
+    const rimGeo = new THREE.TorusGeometry(0.067, 0.0032, 10, 32)
+      .rotateX(Math.PI / 2)
+      .translate(0, 0.110, 0);
+
+    mastersBowl.add(
+      makeMesh(footGeo, brushedSilverMat),
+      makeMesh(bowlGeo, crystalMat),
+      makeMesh(rimGeo, silverMat),
+    );
+  }
+
+  // 4. crucible_trophy — Tall gold championship cup with dual curved handles on dark ebony base
+  const crucibleTrophy = new THREE.Group();
+  crucibleTrophy.name = 'trophy_crucible_trophy';
+  crucibleTrophy.position.set(0, 0, 0.055);
+  {
+    const baseGeo = new THREE.LatheGeometry([
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(0.052, 0.0),
+      new THREE.Vector2(0.052, 0.014),
+      new THREE.Vector2(0.046, 0.018),
+      new THREE.Vector2(0.044, 0.056),
+      new THREE.Vector2(0.048, 0.062),
+      new THREE.Vector2(0.042, 0.068),
+      new THREE.Vector2(0.0, 0.068),
+    ], 28);
+    const winnerBandGeo = new THREE.CylinderGeometry(0.0455, 0.0455, 0.016, 28).translate(0, 0.037, 0);
+
+    const cupGeo = new THREE.LatheGeometry([
+      new THREE.Vector2(0.0, 0.068),
+      new THREE.Vector2(0.036, 0.068),
+      new THREE.Vector2(0.033, 0.078),
+      new THREE.Vector2(0.014, 0.092),
+      new THREE.Vector2(0.011, 0.118),
+      new THREE.Vector2(0.019, 0.130),
+      new THREE.Vector2(0.012, 0.144),
+      new THREE.Vector2(0.024, 0.158),
+      new THREE.Vector2(0.044, 0.184),
+      new THREE.Vector2(0.048, 0.222),
+      new THREE.Vector2(0.045, 0.246),
+      new THREE.Vector2(0.052, 0.260),
+      new THREE.Vector2(0.046, 0.266),
+      new THREE.Vector2(0.036, 0.278),
+      new THREE.Vector2(0.016, 0.292),
+      new THREE.Vector2(0.005, 0.298),
+      new THREE.Vector2(0.011, 0.308),
+      new THREE.Vector2(0.008, 0.316),
+      new THREE.Vector2(0.0, 0.318),
+    ], 32);
+
+    const handleParts: THREE.BufferGeometry[] = [];
+    for (const side of [-1, 1] as const) {
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.046, 0.252, 0),
+        new THREE.Vector3(side * 0.072, 0.254, 0),
+        new THREE.Vector3(side * 0.076, 0.214, 0),
+        new THREE.Vector3(side * 0.060, 0.176, 0),
+        new THREE.Vector3(side * 0.035, 0.166, 0),
+      ]);
+      handleParts.push(new THREE.TubeGeometry(curve, 20, 0.0042, 8, false));
+    }
+
+    crucibleTrophy.add(
+      makeMesh(baseGeo, ebonyMat),
+      makeMesh(winnerBandGeo, plaqueBrassMat),
+      makeMesh(cupGeo, goldMat),
+      makeMesh(mergeParts(handleParts), goldMat),
+    );
+  }
+
+  const byId: Readonly<Record<TrophyId, THREE.Group>> = {
+    club_cup: clubCup,
+    ranking_shield: rankingShield,
+    masters_bowl: mastersBowl,
+    crucible_trophy: crucibleTrophy,
+  };
+
+  for (const trophy of Object.values(byId)) {
+    trophy.visible = false;
+    group.add(trophy);
+  }
+
+  return {
+    group,
+    byId,
+    envMaterials: [ebonyMat, walnutMat, bronzeMat, silverMat, brushedSilverMat, crystalMat, goldMat, plaqueBrassMat],
+  };
+}
+
+interface FramePlaqueSpec {
+  readonly key: string;
+  readonly plaque: {
+    readonly kind: 'break' | 'honor' | 'cert';
+    readonly headline: string;
+    readonly valueText: string;
+    readonly subline: string;
+    readonly accentHex: string;
+  } | null;
+}
+
+function resolveFrameSpecs(state: TrophyRoomState | null): readonly [FramePlaqueSpec, FramePlaqueSpec, FramePlaqueSpec] {
+  if (!state) {
+    return [
+      { key: 'painting:0', plaque: null },
+      { key: 'painting:1', plaque: null },
+      { key: 'painting:2', plaque: null },
+    ];
+  }
+
+  const playerTag = state.username.trim() || 'CLUB MEMBER';
+
+  // Frame 0 (left): Break milestones
+  let frame0: FramePlaqueSpec = { key: 'painting:0', plaque: null };
+  if (state.maximum147s > 0) {
+    const val = state.maximum147s > 1 ? `147 ×${state.maximum147s}` : '147';
+    const sub = `${playerTag} · MAXIMUM CLEARANCE`;
+    frame0 = {
+      key: `break:147:${val}:${sub}`,
+      plaque: { kind: 'break', headline: 'MAXIMUM 147', valueText: val, subline: sub, accentHex: '#f2c549' },
+    };
+  } else if (state.centuries > 0) {
+    const best = Math.max(100, Math.round(state.bestSnookerBreak));
+    const val = String(best);
+    const sub = `${state.centuries} CENTUR${state.centuries === 1 ? 'Y' : 'IES'} · ${playerTag}`;
+    frame0 = {
+      key: `break:100:${val}:${sub}`,
+      plaque: { kind: 'break', headline: 'CENTURY CLUB', valueText: val, subline: sub, accentHex: '#d8b25a' },
+    };
+  } else if (state.bestSnookerBreak >= 25) {
+    const val = String(Math.round(state.bestSnookerBreak));
+    const sub = `${playerTag} · SNOOKER HIGH BREAK`;
+    frame0 = {
+      key: `break:25:${val}:${sub}`,
+      plaque: { kind: 'break', headline: 'HIGHEST BREAK', valueText: val, subline: sub, accentHex: '#4ea874' },
+    };
+  }
+
+  // Frame 1 (center): Order of Merit / Champion honours
+  let frame1: FramePlaqueSpec = { key: 'painting:1', plaque: null };
+  if (state.trophies.length > 0 || state.orderOfMerit > 0) {
+    const hasTrophy = state.trophies.length > 0;
+    const hasCrucible = state.trophies.includes('crucible_trophy');
+    const headline = hasCrucible ? 'WORLD CHAMPION' : hasTrophy ? 'CHAMPION' : 'ORDER OF MERIT';
+    const meritText = `${Math.round(state.orderOfMerit).toLocaleString('en-US')} PT`;
+    const val = state.orderOfMerit > 0
+      ? meritText
+      : `${state.trophies.length} TITLE${state.trophies.length === 1 ? '' : 'S'}`;
+    const sub = hasTrophy
+      ? `${playerTag} · ${state.trophies.length} TROPH${state.trophies.length === 1 ? 'Y' : 'IES'}`
+      : `${playerTag} · ORDER OF MERIT`;
+    const accentHex = hasCrucible ? '#f2c549' : hasTrophy ? '#e2b856' : '#d4a948';
+    frame1 = {
+      key: `honor:${headline}:${val}:${sub}:${accentHex}`,
+      plaque: { kind: 'honor', headline, valueText: val, subline: sub, accentHex },
+    };
+  }
+
+  // Frame 2 (right): PAT / BU Certified Diploma or Big Gold Master
+  let frame2: FramePlaqueSpec = { key: 'painting:2', plaque: null };
+  if (state.passedExams > 0) {
+    const val = EXAM_GRADE_LABEL[state.bestExamGrade] ?? 'PASSED';
+    const accentHex = EXAM_GRADE_ACCENT[state.bestExamGrade] ?? '#4ea874';
+    const sub = `${playerTag} · ${state.passedExams} EXAM${state.passedExams === 1 ? '' : 'S'} PASSED`;
+    frame2 = {
+      key: `cert:exam:${val}:${sub}:${accentHex}`,
+      plaque: { kind: 'cert', headline: 'PAT / BU CERTIFIED', valueText: val, subline: sub, accentHex },
+    };
+  } else if (state.bigGolds > 0) {
+    const val = state.bigGolds > 1 ? `×${state.bigGolds}` : 'BIG GOLD';
+    const sub = `${playerTag} · BREAK & RUN CLEARANCE`;
+    frame2 = {
+      key: `cert:biggold:${val}:${sub}`,
+      plaque: { kind: 'cert', headline: 'BIG GOLD MASTER', valueText: val, subline: sub, accentHex: '#eab949' },
+    };
+  }
+
+  return [frame0, frame1, frame2];
+}
+
+function buildTrophyStateSignature(state: TrophyRoomState | null, textureScale: 0.5 | 1): string {
+  if (!state) return `null|${textureScale}`;
+  const cues = RACK_CUE_ORDER.filter((id) => state.unlockedCues.includes(id)).join(',');
+  const trophies = [...new Set(state.trophies)].sort().join(',');
+  return [
+    textureScale,
+    cues,
+    trophies,
+    Math.round(state.bestSnookerBreak),
+    Math.round(state.centuries),
+    Math.round(state.maximum147s),
+    Math.round(state.bigGolds),
+    Math.round(state.passedExams),
+    state.bestExamGrade,
+    Math.round(state.orderOfMerit),
+    state.username.trim(),
+  ].join('|');
 }
 
 /** Everything fixed to one wall, in a frame where the wall runs along x and the room lies towards +z. */
@@ -225,7 +658,7 @@ function armchair(): THREE.BufferGeometry {
   return mergeGeometries(parts);
 }
 
-export function buildRoom(mat: Materials): Room {
+export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Room {
   const group = new THREE.Group();
   group.name = 'room';
   const mesh = (g: THREE.BufferGeometry, key: keyof Materials, receive = true): THREE.Mesh => {
@@ -343,15 +776,121 @@ export function buildRoom(mat: Materials): Room {
   scoreboard.group.rotation.y = -Math.PI / 2;
   group.add(scoreboard.group);
 
-  // Cue rack on the baulk-end wall.
-  const rack = [box(0.04, 1.75, 0.86, -ROOM_HX + 0.045, FLOOR_Y + 1.02, 0), box(0.09, 0.05, 0.8, -ROOM_HX + 0.1, FLOOR_Y + 1.5, 0),
-    box(0.11, 0.05, 0.8, -ROOM_HX + 0.11, FLOOR_Y + 0.22, 0)];
+  // Cue rack on the baulk-end wall (-ROOM_HX) with 6 individual slots + brass clips.
+  const rack = [
+    box(0.04, 1.75, 0.86, -ROOM_HX + 0.045, FLOOR_Y + 1.02, 0),
+    box(0.09, 0.05, 0.8, -ROOM_HX + 0.1, FLOOR_Y + 1.5, 0),
+    box(0.11, 0.05, 0.8, -ROOM_HX + 0.11, FLOOR_Y + 0.22, 0),
+  ];
   mesh(mergeGeometries(rack), 'panel');
-  const cues = [-0.27, -0.09, 0.09, 0.27].map((z) =>
-    new THREE.CylinderGeometry(0.0055, 0.0145, 1.46, 16).rotateZ(-0.035).translate(-ROOM_HX + 0.125, FLOOR_Y + 0.975, z));
-  mesh(mergeGeometries(cues), 'cueWood');
 
-  // Two armchairs and a small table against the long wall, pictures on the other.
+  const rackClips: THREE.BufferGeometry[] = [];
+  const rackCups: THREE.BufferGeometry[] = [];
+  for (const slotZ of RACK_SLOT_ZS) {
+    // Open brass C-clip prongs on the upper shelf so empty locked slots visibly show clips
+    rackClips.push(
+      box(0.022, 0.018, 0.005, -ROOM_HX + 0.149, FLOOR_Y + 1.5, slotZ - 0.011),
+      box(0.022, 0.018, 0.005, -ROOM_HX + 0.149, FLOOR_Y + 1.5, slotZ + 0.011),
+      box(0.006, 0.020, 0.026, -ROOM_HX + 0.138, FLOOR_Y + 1.5, slotZ),
+    );
+    // Butt rest collar on the lower shelf
+    rackCups.push(
+      new THREE.CylinderGeometry(0.021, 0.022, 0.006, 16).translate(-ROOM_HX + 0.099, FLOOR_Y + 0.248, slotZ),
+    );
+  }
+  mesh(mergeParts(rackClips), 'brass', false);
+  mesh(mergeParts(rackCups), 'darkMetal', true);
+
+  const rackCueGroup = new THREE.Group();
+  rackCueGroup.name = 'cueRackCues';
+  group.add(rackCueGroup);
+
+  const rackShaftGeo = new THREE.CylinderGeometry(0.0056, 0.0145, 1.44, 18).translate(0, -0.01, 0);
+  const rackFerruleGeo = new THREE.CylinderGeometry(0.0053, 0.0056, 0.014, 14).translate(0, 0.717, 0);
+  const rackTipGeo = new THREE.CylinderGeometry(0.0046, 0.0053, 0.007, 12).translate(0, 0.7275, 0);
+
+  let dynamicRackMaterials: THREE.MeshStandardMaterial[] = [];
+  let dynamicRackTextures: THREE.Texture[] = [];
+
+  const clearRackCues = (): void => {
+    rackCueGroup.clear();
+    for (const m of dynamicRackMaterials) m.dispose();
+    for (const tex of dynamicRackTextures) tex.dispose();
+    dynamicRackMaterials = [];
+    dynamicRackTextures = [];
+  };
+
+  const rebuildRackCues = (state: TrophyRoomState | null, textureScale: 0.5 | 1): void => {
+    clearRackCues();
+    const texturesByStyle = new Map<CueStyleId, THREE.Texture>();
+    const slotStyles: (CueStyleId | null)[] = RACK_SLOT_ZS.map(() => null);
+
+    if (!state) {
+      // Guest default: classic cue + 1 house cue
+      slotStyles[0] = 'classic';
+      slotStyles[1] = 'classic';
+    } else {
+      const unlocked = new Set(state.unlockedCues);
+      for (let i = 0; i < RACK_CUE_ORDER.length && i < slotStyles.length; i++) {
+        const styleId = RACK_CUE_ORDER[i];
+        if (unlocked.has(styleId)) {
+          slotStyles[i] = styleId;
+        }
+      }
+    }
+
+    for (let i = 0; i < slotStyles.length; i++) {
+      const styleId = slotStyles[i];
+      if (!styleId) continue;
+
+      let tex = texturesByStyle.get(styleId);
+      if (!tex) {
+        tex = cueTexture(textureScale, styleId);
+        texturesByStyle.set(styleId, tex);
+        dynamicRackTextures.push(tex);
+      }
+
+      const visual = getCueStyle(styleId).visual;
+      const isCarbon = visual.pattern === 'carbon';
+      const isHouseGuestCue = !state && i === 1;
+
+      const shaftMat = new THREE.MeshStandardMaterial({
+        map: tex,
+        color: isHouseGuestCue ? 0xdfd4c0 : 0xffffff,
+        roughness: isCarbon ? 0.52 : 0.34,
+        metalness: isCarbon ? 0.14 : 0,
+        envMapIntensity: isCarbon ? 0.38 : 0.58,
+      });
+      const ferruleMat = new THREE.MeshStandardMaterial({
+        color: isHouseGuestCue ? 0xb5914a : visual.ferruleColor,
+        metalness: isHouseGuestCue ? 0.72 : visual.ferruleMetalness,
+        roughness: isHouseGuestCue ? 0.38 : visual.ferruleRoughness,
+        envMapIntensity: 0.52,
+      });
+      const tipMat = new THREE.MeshStandardMaterial({
+        color: visual.chalkColor,
+        roughness: 0.96,
+      });
+      dynamicRackMaterials.push(shaftMat, ferruleMat, tipMat);
+
+      const cueHolder = new THREE.Group();
+      cueHolder.name = isHouseGuestCue ? 'rackCue_house' : `rackCue_${styleId}`;
+      cueHolder.position.set(-ROOM_HX + 0.125, FLOOR_Y + 0.975, RACK_SLOT_ZS[i]);
+      cueHolder.rotation.z = -0.035;
+
+      const shaftMesh = new THREE.Mesh(rackShaftGeo, shaftMat);
+      shaftMesh.castShadow = true;
+      shaftMesh.receiveShadow = true;
+      const ferruleMesh = new THREE.Mesh(rackFerruleGeo, ferruleMat);
+      ferruleMesh.castShadow = true;
+      const tipMesh = new THREE.Mesh(rackTipGeo, tipMat);
+
+      cueHolder.add(shaftMesh, ferruleMesh, tipMesh);
+      rackCueGroup.add(cueHolder);
+    }
+  };
+
+  // Two armchairs and a small side table against the long wall (+ROOM_HZ), pictures/plaques on the other (-ROOM_HZ).
   const seats = [-1.15, 1.15].map((x) => armchair().translate(x, FLOOR_Y, ROOM_HZ - 0.5));
   mesh(mergeGeometries(seats), 'upholstery');
   const side = [
@@ -361,16 +900,97 @@ export function buildRoom(mat: Materials): Room {
   ];
   for (const g of side) worldUV(g);
   mesh(mergeGeometries(side), 'panel');
+
+  const trophyRig = buildTrophySilverware();
+  group.add(trophyRig.group);
+
   const frames: THREE.BufferGeometry[] = [];
-  [-2.7, 0, 2.7].forEach((x, i) => {
+  const frameArts: {
+    readonly material: THREE.MeshLambertMaterial;
+    texture: THREE.Texture;
+    key: string;
+  }[] = [];
+
+  FRAME_XS.forEach((x, i) => {
     frames.push(box(1.04, 0.74, 0.04, x, 1.0, -ROOM_HZ + 0.045));
-    const art = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.92, 0.62),
-      new THREE.MeshLambertMaterial({ map: paintingTexture(71 + i * 13) }),
-    );
+    const initialTex = paintingTexture(FRAME_SEEDS[i]);
+    const artMat = new THREE.MeshLambertMaterial({ map: initialTex });
+    const art = new THREE.Mesh(new THREE.PlaneGeometry(0.92, 0.62), artMat);
+    art.name = `wallFrameArt_${i}`;
     art.position.set(x, 1.0, -ROOM_HZ + 0.067);
     group.add(art);
+    frameArts.push({ material: artMat, texture: initialTex, key: `painting:${i}` });
   });
   mesh(mergeGeometries(frames), 'brass', false);
-  return { group, canopy, lamps, lampBasePos, lampBaseIntensity, wallLights, hemi, scoreboard };
+
+  let lastStateSig = '';
+  let lastRackSig = '';
+  let trophyVersion = 0;
+
+  const updateTrophyRoom = (state: TrophyRoomState | null, textureScale: 0.5 | 1): void => {
+    const sig = buildTrophyStateSignature(state, textureScale);
+    if (sig === lastStateSig) return;
+    lastStateSig = sig;
+    trophyVersion += 1;
+
+    // 1. Update baulk-wall cue rack only when unlocked cues or texture scale changed
+    const rackSig = state
+      ? `user|${textureScale}|${RACK_CUE_ORDER.filter((id) => state.unlockedCues.includes(id)).join(',')}`
+      : `guest|${textureScale}`;
+    if (rackSig !== lastRackSig) {
+      lastRackSig = rackSig;
+      rebuildRackCues(state, textureScale);
+    }
+
+    // 2. Update the 3 framed wall paintings/plaques individually with zero texture leaks
+    const nextSpecs = resolveFrameSpecs(state);
+    for (let i = 0; i < frameArts.length; i++) {
+      const slot = frameArts[i];
+      const spec = nextSpecs[i];
+      if (slot.key === spec.key) continue;
+
+      const prevTex = slot.texture;
+      const nextTex = spec.plaque
+        ? plaqueTexture(
+            spec.plaque.kind,
+            spec.plaque.headline,
+            spec.plaque.valueText,
+            spec.plaque.subline,
+            spec.plaque.accentHex,
+          )
+        : paintingTexture(FRAME_SEEDS[i]);
+
+      slot.material.map = nextTex;
+      slot.material.emissiveMap = spec.plaque ? nextTex : null;
+      slot.material.emissive.setHex(spec.plaque ? 0xffffff : 0x000000);
+      slot.material.emissiveIntensity = spec.plaque ? 0.12 : 0;
+      slot.material.needsUpdate = true;
+      slot.texture = nextTex;
+      slot.key = spec.key;
+      prevTex.dispose();
+    }
+
+    // 3. Toggle side-table 3D silverware trophies
+    const ownedTrophies = new Set<TrophyId>(state?.trophies ?? []);
+    for (const [id, trophyMeshGroup] of Object.entries(trophyRig.byId) as [TrophyId, THREE.Group][]) {
+      trophyMeshGroup.visible = ownedTrophies.has(id);
+    }
+  };
+
+  // Populate initial guest cue rack & default trophy visibility
+  updateTrophyRoom(null, initialTextureScale);
+
+  return {
+    group,
+    canopy,
+    lamps,
+    lampBasePos,
+    lampBaseIntensity,
+    wallLights,
+    hemi,
+    scoreboard,
+    updateTrophyRoom,
+    getTrophyVersion: () => trophyVersion,
+    getEnvMaterials: () => [...trophyRig.envMaterials, ...dynamicRackMaterials],
+  };
 }

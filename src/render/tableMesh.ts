@@ -477,7 +477,204 @@ function addBadgePlaque(
   badges.push(face);
 }
 
-export function buildTable(mat: Materials, spec: TableSpec = TABLE_SPECS.snooker12): THREE.Group {
+const CHALK_CUBE_SIZE = 0.023;
+const CHALK_CUBE_HALF = CHALK_CUBE_SIZE * 0.5;
+const CHALK_CUP_RADIUS = 0.0086;
+const CHALK_CUP_DEPTH = 0.0044;
+
+function computeChalkWrapperColor(hexColor: number): THREE.Color {
+  return new THREE.Color(hexColor).multiplyScalar(0.55).lerp(new THREE.Color(0x181c24), 0.25);
+}
+
+function chalkWrapperTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const n = 128;
+  const c = document.createElement('canvas');
+  c.width = n;
+  c.height = n;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#d6dae0';
+  ctx.fillRect(0, 0, n, n);
+
+  // Subtle top paper band & bottom trim matching classic wrapped billiard chalk
+  ctx.fillStyle = '#f4f0e4';
+  ctx.fillRect(0, 0, n, 14);
+  ctx.fillRect(0, n - 12, n, 12);
+
+  ctx.strokeStyle = 'rgba(255, 252, 240, 0.85)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(10, 22, n - 20, n - 42);
+
+  // Small central diamond crest
+  ctx.fillStyle = 'rgba(255, 250, 236, 0.85)';
+  ctx.beginPath();
+  ctx.moveTo(n * 0.5, 42);
+  ctx.lineTo(n * 0.5 + 18, n * 0.5);
+  ctx.lineTo(n * 0.5, n - 42);
+  ctx.lineTo(n * 0.5 - 18, n * 0.5);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#8b929e';
+  ctx.beginPath();
+  ctx.arc(n * 0.5, n * 0.5, 6.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** 0.023m chalk cube with wrapped paper sides (group 0) and concave hollowed chalk top (group 1). */
+function railChalkCubeGeometry(): THREE.BufferGeometry {
+  const h = CHALK_CUBE_HALF;
+  const pos: number[] = [];
+  const nor: number[] = [];
+  const uv: number[] = [];
+
+  const pushTri = (
+    p0: readonly [number, number, number],
+    p1: readonly [number, number, number],
+    p2: readonly [number, number, number],
+    n0: readonly [number, number, number],
+    n1: readonly [number, number, number],
+    n2: readonly [number, number, number],
+    uv0: readonly [number, number],
+    uv1: readonly [number, number],
+    uv2: readonly [number, number],
+  ): void => {
+    pos.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2]);
+    nor.push(n0[0], n0[1], n0[2], n1[0], n1[1], n1[2], n2[0], n2[1], n2[2]);
+    uv.push(uv0[0], uv0[1], uv1[0], uv1[1], uv2[0], uv2[1]);
+  };
+
+  const pushQuad = (
+    bl: readonly [number, number, number],
+    br: readonly [number, number, number],
+    tr: readonly [number, number, number],
+    tl: readonly [number, number, number],
+    n: readonly [number, number, number],
+  ): void => {
+    pushTri(bl, br, tr, n, n, n, [0, 0], [1, 0], [1, 1]);
+    pushTri(bl, tr, tl, n, n, n, [0, 0], [1, 1], [0, 1]);
+  };
+
+  // Group 0: 4 vertical paper-wrapped faces + bottom face
+  pushQuad([-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h], [0, 0, 1]);
+  pushQuad([h, -h, -h], [-h, -h, -h], [-h, h, -h], [h, h, -h], [0, 0, -1]);
+  pushQuad([h, -h, h], [h, -h, -h], [h, h, -h], [h, h, h], [1, 0, 0]);
+  pushQuad([-h, -h, -h], [-h, -h, h], [-h, h, h], [-h, h, -h], [-1, 0, 0]);
+  pushQuad([-h, -h, -h], [h, -h, -h], [h, -h, h], [-h, -h, h], [0, -1, 0]);
+  const wrapperVerts = pos.length / 3;
+
+  // Group 1: subdivided top face with smooth concave tip hollow
+  const segs = 14;
+  const cupR2 = CHALK_CUP_RADIUS * CHALK_CUP_RADIUS;
+  const sampleTop = (x: number, z: number): {
+    p: readonly [number, number, number];
+    n: readonly [number, number, number];
+    t: readonly [number, number];
+  } => {
+    const r2 = x * x + z * z;
+    let y = h;
+    let nx = 0;
+    let ny = 1;
+    let nz = 0;
+    if (r2 < cupR2) {
+      const s = 1 - r2 / cupR2;
+      y = h - CHALK_CUP_DEPTH * s * s;
+      const k = (4 * CHALK_CUP_DEPTH * s) / cupR2;
+      const dydx = k * x;
+      const dydz = k * z;
+      const inv = 1 / Math.hypot(dydx, 1, dydz);
+      nx = -dydx * inv;
+      ny = inv;
+      nz = -dydz * inv;
+    }
+    return {
+      p: [x, y, z],
+      n: [nx, ny, nz],
+      t: [(x + h) / CHALK_CUBE_SIZE, (z + h) / CHALK_CUBE_SIZE],
+    };
+  };
+
+  for (let iz = 0; iz < segs; iz++) {
+    const z0 = -h + (CHALK_CUBE_SIZE * iz) / segs;
+    const z1 = -h + (CHALK_CUBE_SIZE * (iz + 1)) / segs;
+    for (let ix = 0; ix < segs; ix++) {
+      const x0 = -h + (CHALK_CUBE_SIZE * ix) / segs;
+      const x1 = -h + (CHALK_CUBE_SIZE * (ix + 1)) / segs;
+      const v00 = sampleTop(x0, z0);
+      const v10 = sampleTop(x1, z0);
+      const v01 = sampleTop(x0, z1);
+      const v11 = sampleTop(x1, z1);
+      pushTri(v00.p, v01.p, v10.p, v00.n, v01.n, v10.n, v00.t, v01.t, v10.t);
+      pushTri(v10.p, v01.p, v11.p, v10.n, v01.n, v11.n, v10.t, v01.t, v11.t);
+    }
+  }
+  const topVerts = pos.length / 3 - wrapperVerts;
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.addGroup(0, wrapperVerts, 0);
+  geo.addGroup(wrapperVerts, topVerts, 1);
+  return geo;
+}
+
+function buildRailChalkCube(spec: TableSpec, chalkColor: number): THREE.Mesh {
+  const wrapperMat = new THREE.MeshStandardMaterial({
+    color: computeChalkWrapperColor(chalkColor),
+    map: chalkWrapperTexture(),
+    roughness: 0.78,
+    metalness: 0.02,
+  });
+  const chalkMat = new THREE.MeshStandardMaterial({
+    color: chalkColor,
+    roughness: 0.96,
+    metalness: 0,
+  });
+
+  const cube = new THREE.Mesh(railChalkCubeGeometry(), [wrapperMat, chalkMat]);
+  cube.name = 'railChalkCube';
+  cube.userData.role = 'railChalk';
+  cube.userData.ownedMaterial = true;
+  cube.userData.wrapperMaterial = wrapperMat;
+  cube.userData.chalkMaterial = chalkMat;
+  cube.position.set(
+    -spec.hl - spec.cushionW - spec.railW * 0.48,
+    spec.railTopH + CHALK_CUBE_HALF,
+    spec.hw * 0.62,
+  );
+  cube.rotation.y = 0.28;
+  cube.castShadow = true;
+  cube.receiveShadow = true;
+  return cube;
+}
+
+export function setTableChalkColor(table: THREE.Group, hexColor: number): void {
+  const cube = table.getObjectByName('railChalkCube');
+  if (!(cube instanceof THREE.Mesh)) return;
+  const chalkMat = cube.userData.chalkMaterial as THREE.MeshStandardMaterial | undefined;
+  const wrapperMat = cube.userData.wrapperMaterial as THREE.MeshStandardMaterial | undefined;
+  if (chalkMat) {
+    chalkMat.color.setHex(hexColor);
+  }
+  if (wrapperMat) {
+    wrapperMat.color.copy(computeChalkWrapperColor(hexColor));
+  }
+}
+
+export function buildTable(
+  mat: Materials,
+  spec: TableSpec = TABLE_SPECS.snooker12,
+  chalkColor = 0x2f6fb8,
+): THREE.Group {
   const geo = getTableGeometry(spec);
   const profile = cushionProfile(spec);
   const table = new THREE.Group();
@@ -646,6 +843,8 @@ export function buildTable(mat: Materials, spec: TableSpec = TABLE_SPECS.snooker
     map: contactShadowTexture(), transparent: true, depthWrite: false,
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
   }));
+
+  table.add(buildRailChalkCube(spec, chalkColor));
 
   return table;
 }

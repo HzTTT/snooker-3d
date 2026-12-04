@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 
+import { getRestStyle } from '../../shared/equipment.ts';
+import type { RestStyleId } from '../../shared/equipment.ts';
 import type { HandGestureId } from '../../shared/progression.ts';
 import type { BridgeAccessoryId, BridgePlacement, BridgePosture } from '../game/bridge.ts';
 import type { MaterialTier } from './engine.ts';
@@ -1637,6 +1639,7 @@ export class BridgeHandView {
   private restRig: HandRestRig = DEFAULT_LEFT_HAND_REST_RIG;
   private accessory: BridgeAccessoryId = 'none';
   private gesture: HandGestureId = 'classic-open';
+  private restStyle: RestStyleId = 'brass_cross';
   private disposed = false;
 
   private clock = 0;
@@ -1757,6 +1760,16 @@ export class BridgeHandView {
     return this.gesture;
   }
 
+  setRestStyle(styleId: RestStyleId): void {
+    if (this.restStyle === styleId) return;
+    this.restStyle = styleId;
+    this.applyRestStyleVisuals();
+  }
+
+  getRestStyle(): RestStyleId {
+    return this.restStyle;
+  }
+
   applyQuality(tier: MaterialTier): void {
     if (tier === this.tier) return;
     const prev = this.materials;
@@ -1770,6 +1783,7 @@ export class BridgeHandView {
       this.nailTextures,
       this.cuffTextures,
     );
+    this.applyRestStyleVisuals();
     this.applyAccessoryVisuals();
     disposeHandMaterials(prev);
   }
@@ -2101,6 +2115,29 @@ export class BridgeHandView {
     this.beadsGroup.visible = this.accessory === 'beads';
     this.jadeRingGroup.visible = this.accessory === 'beads';
     this.cigaretteGroup.visible = this.accessory === 'cigarette';
+  }
+
+  private applyRestStyleVisuals(): void {
+    const isDefault = this.restStyle === 'brass_cross';
+    const def = getRestStyle(this.restStyle);
+    const defaultBrassHex = this.tier === 'fast' ? 0xd5ae54 : this.tier === 'standard' ? 0xd6b058 : 0xd8b25a;
+    const headHex = isDefault ? defaultBrassHex : def.headColor;
+    const shaftHex = isDefault ? (this.restWoodTexture ? 0xffffff : 0xc89a64) : def.shaftColor;
+    const nextWoodMap = isDefault ? this.restWoodTexture : null;
+
+    const brassMat = this.materials.restBrass;
+    if (brassMat instanceof THREE.MeshPhongMaterial || brassMat instanceof THREE.MeshStandardMaterial) {
+      brassMat.color.setHex(headHex);
+    }
+
+    const woodMat = this.materials.restWood;
+    if (woodMat instanceof THREE.MeshPhongMaterial || woodMat instanceof THREE.MeshStandardMaterial) {
+      woodMat.color.setHex(shaftHex);
+      if (woodMat.map !== nextWoodMap) {
+        woodMat.map = nextWoodMap;
+        woodMat.needsUpdate = true;
+      }
+    }
   }
 
   private buildWristCuffAndAccessories(): void {

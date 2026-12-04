@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 
+import { getChalkBrand, getClothStyle, resolveTableSpec } from '../../shared/equipment.ts';
+import type { ChalkBrandId, ClothStyleId, RestStyleId, TableTierId } from '../../shared/equipment.ts';
 import type { CueStyleId, HandGestureId } from '../../shared/progression.ts';
 import { TABLE_SPECS, VARIANTS, getVariant } from '../../shared/variants.ts';
-import type { GameVariant, VariantSpec } from '../../shared/variants.ts';
+import type { ClothTheme, GameVariant, TableSpec, VariantSpec } from '../../shared/variants.ts';
 import { BallsView } from './ballsMesh.ts';
 import { BridgeHandView } from './bridgeHand.ts';
 import { CueView } from './cueMesh.ts';
@@ -11,9 +13,11 @@ import type { Engine, MaterialTier, Quality } from './engine.ts';
 import { createMaterials, disposeMaterials, setLightLevel, setVariantUniforms } from './materials.ts';
 import type { Materials } from './materials.ts';
 import { BED_RADIANCE, LAMP_H, buildRoom } from './roomMesh.ts';
-import type { Room } from './roomMesh.ts';
-import { buildTable, disposeTable } from './tableMesh.ts';
+import type { Room, TrophyRoomState } from './roomMesh.ts';
+import { buildTable, disposeTable, setTableChalkColor } from './tableMesh.ts';
 import { labelTexture } from './textures.ts';
+
+export type { TrophyRoomState } from './roomMesh.ts';
 
 export class Stage {
   readonly scene = new THREE.Scene();
@@ -27,6 +31,12 @@ export class Stage {
   readonly rivalTag: THREE.Sprite;
   private readonly engine: Engine;
   private variant: VariantSpec = VARIANTS.snooker;
+  private tableTier: TableTierId = 'club';
+  private clothStyle: ClothStyleId = 'variant_default';
+  private activeTableSpec: TableSpec = VARIANTS.snooker.table;
+  private activeClothTheme: ClothTheme = VARIANTS.snooker.table.clothTheme;
+  private chalkBrand: ChalkBrandId = 'club_blue';
+  private trophyRoomState: TrophyRoomState | null = null;
   private tableGroup: THREE.Group;
   private materials: Materials;
   private materialTier: MaterialTier;
@@ -41,16 +51,16 @@ export class Stage {
     this.materialTier = q.materialTier;
     this.textureScale = q.textureScale;
     setVariantUniforms(this.variant);
-    this.materials = createMaterials(q.materialTier, q.textureScale, this.variant.table.clothTheme);
+    this.materials = createMaterials(q.materialTier, q.textureScale, this.activeClothTheme);
     this.balls = new BallsView(q.materialTier, this.variant, q.textureScale);
     this.effects = new TableEffects(this.variant);
     setLightLevel(BED_RADIANCE);
-    this.room = buildRoom(this.materials);
-    this.tableGroup = buildTable(this.materials, this.variant.table);
+    this.room = buildRoom(this.materials, this.textureScale);
+    this.tableGroup = buildTable(this.materials, this.activeTableSpec, getChalkBrand(this.chalkBrand).color);
     this.cue = new CueView(this.materialTier, this.textureScale);
     this.rivalCue = new CueView(this.materialTier, this.textureScale);
-    this.cue.setBallRadius(this.variant.table.ballR);
-    this.rivalCue.setBallRadius(this.variant.table.ballR);
+    this.cue.setBallRadius(this.activeTableSpec.ballR);
+    this.rivalCue.setBallRadius(this.activeTableSpec.ballR);
     this.bridgeHand = new BridgeHandView(q.materialTier);
     this.rivalTag = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthWrite: false, opacity: 0.85 }));
     this.rivalTag.scale.set(0.34, 0.085, 1);
@@ -79,30 +89,51 @@ export class Stage {
   }
 
   setVariant(variantId: GameVariant): void {
-    const spec = getVariant(variantId);
-    setVariantUniforms(spec);
-    if (spec.id === this.variant.id) return;
+    this.setTableConfig(variantId, this.tableTier, this.clothStyle);
+  }
 
-    const themeChanged = spec.table.clothTheme !== this.variant.table.clothTheme;
-    this.variant = spec;
+  setTableConfig(variantId: GameVariant, tableTier: TableTierId, clothStyle: ClothStyleId): void {
+    const baseVariant = getVariant(variantId);
+    const nextTableSpec = resolveTableSpec(variantId, tableTier);
+    const nextClothTheme = getClothStyle(clothStyle).clothTheme ?? nextTableSpec.clothTheme;
+    const effectiveVariant: VariantSpec =
+      nextTableSpec === baseVariant.table ? baseVariant : { ...baseVariant, table: nextTableSpec };
+
+    const variantChanged = baseVariant.id !== this.variant.id;
+    const specChanged = nextTableSpec !== this.activeTableSpec || tableTier !== this.tableTier;
+    const themeChanged = nextClothTheme !== this.activeClothTheme;
+
+    this.tableTier = tableTier;
+    this.clothStyle = clothStyle;
+    setVariantUniforms(effectiveVariant);
+
+    if (!variantChanged && !specChanged && !themeChanged) return;
+
+    this.variant = effectiveVariant;
+    this.activeTableSpec = nextTableSpec;
+    this.activeClothTheme = nextClothTheme;
 
     if (themeChanged) {
-      const nextMaterials = createMaterials(this.materialTier, this.textureScale, spec.table.clothTheme);
+      const nextMaterials = createMaterials(this.materialTier, this.textureScale, nextClothTheme);
       this.swapSceneMaterials(nextMaterials);
     }
 
-    this.scene.remove(this.tableGroup);
-    disposeTable(this.tableGroup);
-    this.tableGroup = buildTable(this.materials, spec.table);
-    this.scene.add(this.tableGroup);
-
-    this.balls.setVariant(spec, this.textureScale);
-    this.cue.setBallRadius(spec.table.ballR);
-    this.rivalCue.setBallRadius(spec.table.ballR);
-    this.effects.setVariant(spec);
-
     const q = this.engine.quality;
-    this.configureLights(q);
+    if (variantChanged || specChanged) {
+      this.scene.remove(this.tableGroup);
+      disposeTable(this.tableGroup);
+      this.tableGroup = buildTable(this.materials, nextTableSpec, getChalkBrand(this.chalkBrand).color);
+      this.scene.add(this.tableGroup);
+
+      if (variantChanged) {
+        this.balls.setVariant(effectiveVariant, this.textureScale);
+        this.cue.setBallRadius(nextTableSpec.ballR);
+        this.rivalCue.setBallRadius(nextTableSpec.ballR);
+      }
+      this.effects.setVariant(effectiveVariant);
+      this.configureLights(q);
+    }
+
     this.collectEnvMaterials();
     if (q.envMapSize > 0) {
       this.captureEnvironment(q.envMapSize);
@@ -115,6 +146,35 @@ export class Stage {
       }
     }
     this.engine.markShadowsDirty();
+  }
+
+  setChalkBrand(chalkId: ChalkBrandId): void {
+    this.chalkBrand = chalkId;
+    const color = getChalkBrand(chalkId).color;
+    this.cue.setChalkColor(color);
+    setTableChalkColor(this.tableGroup, color);
+    this.effects.setChalkColor(color);
+  }
+
+  setRestStyle(restStyle: RestStyleId): void {
+    this.bridgeHand.setRestStyle(restStyle);
+  }
+
+  syncTrophyRoom(state: TrophyRoomState | null): void {
+    this.trophyRoomState = state;
+    const prevVersion = this.room.getTrophyVersion();
+    this.room.updateTrophyRoom(state, this.textureScale);
+    if (this.room.getTrophyVersion() !== prevVersion) {
+      this.collectEnvMaterials();
+      const envTex = this.environment?.texture ?? null;
+      for (const m of this.room.getEnvMaterials()) {
+        if (m.envMap !== envTex) {
+          m.envMap = envTex;
+          m.needsUpdate = true;
+        }
+      }
+      this.engine.markShadowsDirty();
+    }
   }
 
   setCanopyVisible(visible: boolean): void {
@@ -148,14 +208,18 @@ export class Stage {
     let materialsRebuilt = false;
 
     if (q.materialTier !== this.materialTier || q.textureScale !== this.textureScale) {
+      const textureScaleChanged = q.textureScale !== this.textureScale;
       this.materialTier = q.materialTier;
       this.textureScale = q.textureScale;
-      const nextMaterials = createMaterials(q.materialTier, q.textureScale, this.variant.table.clothTheme);
+      const nextMaterials = createMaterials(q.materialTier, q.textureScale, this.activeClothTheme);
       this.swapSceneMaterials(nextMaterials);
       this.balls.setTier(q.materialTier, q.textureScale);
       this.cue.applyQuality(q.materialTier, q.textureScale);
       this.rivalCue.applyQuality(q.materialTier, q.textureScale);
       this.bridgeHand.applyQuality(q.materialTier);
+      if (textureScaleChanged) {
+        this.room.updateTrophyRoom(this.trophyRoomState, this.textureScale);
+      }
       materialsRebuilt = true;
     }
 
@@ -193,6 +257,7 @@ export class Stage {
       this.materials.joyBadge,
       this.materials.brass,
       this.materials.cueWood,
+      ...this.room.getEnvMaterials(),
       ...this.balls.getEnvMaterials(),
       ...this.cue.getEnvMaterials(),
       ...this.rivalCue.getEnvMaterials(),

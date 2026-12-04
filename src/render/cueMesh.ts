@@ -25,8 +25,10 @@ function createCueMaterials(
   tier: MaterialTier,
   textureScale: 0.5 | 1,
   styleId: CueStyleId,
+  chalkColorOverride: number | null,
 ): CueMaterialSet {
   const visual = getCueStyle(styleId).visual;
+  const chalkColor = chalkColorOverride ?? visual.chalkColor;
   const texture = cueTexture(textureScale, styleId);
   const isCarbon = visual.pattern === 'carbon';
   const metallicFerrule = visual.ferruleMetalness > 0.4;
@@ -44,7 +46,7 @@ function createCueMaterials(
         shininess: Math.round(40 + (1 - visual.ferruleRoughness) * 90),
       }),
       tip: new THREE.MeshLambertMaterial({ color: 0x8a6a48 }),
-      chalk: new THREE.MeshLambertMaterial({ color: visual.chalkColor }),
+      chalk: new THREE.MeshLambertMaterial({ color: chalkColor }),
       texture,
     };
   }
@@ -64,7 +66,7 @@ function createCueMaterials(
         envMapIntensity: metallicFerrule ? 0.6 : 0.34,
       }),
       tip: new THREE.MeshStandardMaterial({ color: 0x8a6a48, roughness: 0.9 }),
-      chalk: new THREE.MeshStandardMaterial({ color: visual.chalkColor, roughness: 1 }),
+      chalk: new THREE.MeshStandardMaterial({ color: chalkColor, roughness: 1 }),
       texture,
     };
   }
@@ -85,7 +87,7 @@ function createCueMaterials(
       envMapIntensity: metallicFerrule ? 0.6 : 0.34,
     }),
     tip: new THREE.MeshStandardMaterial({ color: 0x8a6a48, roughness: 0.9 }),
-    chalk: new THREE.MeshStandardMaterial({ color: visual.chalkColor, roughness: 1 }),
+    chalk: new THREE.MeshStandardMaterial({ color: chalkColor, roughness: 1 }),
     texture,
   };
 }
@@ -119,6 +121,7 @@ export class CueView {
   private tier: MaterialTier;
   private textureScale: 0.5 | 1;
   private styleId: CueStyleId;
+  private chalkColorOverride: number | null = null;
   private ownedMaterials: CueMaterialSet;
   private ballR = BALL_R;
 
@@ -130,7 +133,7 @@ export class CueView {
     this.tier = tier;
     this.textureScale = textureScale;
     this.styleId = styleId;
-    this.ownedMaterials = createCueMaterials(tier, textureScale, styleId);
+    this.ownedMaterials = createCueMaterials(tier, textureScale, styleId, this.chalkColorOverride);
 
     const wood: THREE.Vector2[] = [];
     const start = TIP_LEN + FERRULE_LEN;
@@ -184,6 +187,17 @@ export class CueView {
     this.rebuildMaterials();
   }
 
+  setChalkColor(hexColor?: number | null): void {
+    const next = typeof hexColor === 'number' && Number.isFinite(hexColor) ? hexColor : null;
+    if (this.chalkColorOverride === next) return;
+    this.chalkColorOverride = next;
+    const resolved = next ?? getCueStyle(this.styleId).visual.chalkColor;
+    const mat = this.ownedMaterials.chalk;
+    if (mat instanceof THREE.MeshLambertMaterial || mat instanceof THREE.MeshStandardMaterial) {
+      mat.color.setHex(resolved);
+    }
+  }
+
   applyQuality(tier: MaterialTier, textureScale: 0.5 | 1): void {
     if (this.tier === tier && this.textureScale === textureScale) return;
     this.tier = tier;
@@ -233,7 +247,7 @@ export class CueView {
 
   private rebuildMaterials(): void {
     const prev = this.ownedMaterials;
-    const next = createCueMaterials(this.tier, this.textureScale, this.styleId);
+    const next = createCueMaterials(this.tier, this.textureScale, this.styleId, this.chalkColorOverride);
     this.ownedMaterials = next;
     this.shaftMesh.material = next.shaft;
     this.ferruleMesh.material = next.ferrule;
