@@ -521,6 +521,13 @@ export interface ChalkViewmodelPose {
   axisWorld: THREE.Vector3;
 }
 
+export interface CarrySwayInput {
+  readonly idleClock: number;
+  readonly walkPhase: number;
+  readonly walkSpeed: number;
+  readonly pitch: number;
+}
+
 export class CueView {
   readonly group = new THREE.Group();
   private readonly dir = new THREE.Vector3();
@@ -532,14 +539,22 @@ export class CueView {
   private readonly camForward = new THREE.Vector3();
   private readonly targetTip = new THREE.Vector3();
   private readonly targetDir = new THREE.Vector3();
+  private readonly carryTip = new THREE.Vector3();
+  private readonly carryDir = new THREE.Vector3();
   private readonly restTip = new THREE.Vector3();
   private readonly restDir = new THREE.Vector3();
   private readonly blendedTip = new THREE.Vector3();
   private readonly blendedDir = new THREE.Vector3();
   private readonly rollQuat = new THREE.Quaternion();
   private readonly bareTipTint = new THREE.Color(0x9c8670);
+  private readonly glazedTipTint = new THREE.Color(0x463122);
+  private readonly workingBareTint = new THREE.Color();
   private readonly fullChalkTint = new THREE.Color(0xffffff);
   private readonly overrideChalkTint = new THREE.Color(0xffffff);
+  private readonly freshTipMapTint = new THREE.Color(0xffffff);
+  private readonly wornTipMapTint = new THREE.Color(0x8c705a);
+  private readonly freshTipHeadlessTint = new THREE.Color(0x6c4c34);
+  private readonly wornTipHeadlessTint = new THREE.Color(0x3b2618);
   private readonly shaftMesh: THREE.Mesh;
   private readonly ferruleMesh: THREE.Mesh;
   private readonly tipMesh: THREE.Mesh;
@@ -553,6 +568,7 @@ export class CueView {
   private ownedMaterials: CueMaterialSet;
   private ballR = BALL_R;
   private chalkLevel = 1;
+  private tipHealth = 1;
 
   constructor(
     tier: MaterialTier = 'physical',
@@ -579,7 +595,7 @@ export class CueView {
       m.castShadow = true;
       this.group.add(m);
     }
-    this.applyChalkAppearance();
+    this.applyTipSurfaceAppearance();
     this.group.visible = false;
   }
 
@@ -597,7 +613,7 @@ export class CueView {
     const next = typeof hexColor === 'number' && Number.isFinite(hexColor) ? hexColor : null;
     if (this.chalkColorOverride === next) return;
     this.chalkColorOverride = next;
-    this.applyChalkAppearance();
+    this.applyTipSurfaceAppearance();
   }
 
   getChalkColor(): number {
@@ -607,7 +623,17 @@ export class CueView {
   setChalkLevel(level: number): void {
     const clamped = Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 0;
     this.chalkLevel = clamped;
-    this.applyChalkAppearance();
+    this.applyTipSurfaceAppearance();
+  }
+
+  setTipHealth(health01: number): void {
+    const clamped = Number.isFinite(health01) ? Math.min(1, Math.max(0, health01)) : 1;
+    this.tipHealth = clamped;
+    this.applyTipSurfaceAppearance();
+  }
+
+  getTipHealth(): number {
+    return this.tipHealth;
   }
 
   applyQuality(tier: MaterialTier, textureScale: 0.5 | 1): void {
@@ -683,12 +709,89 @@ export class CueView {
     this.group.visible = true;
   }
 
+  computeCarryViewmodelPose(
+    camera: THREE.PerspectiveCamera,
+    sway: CarrySwayInput,
+    outTip?: THREE.Vector3,
+    outDir?: THREE.Vector3,
+  ): ChalkViewmodelPose {
+    camera.updateMatrixWorld();
+    camera.getWorldPosition(this.camPos);
+    camera.getWorldQuaternion(this.camQuat);
+
+    this.camRight.set(1, 0, 0).applyQuaternion(this.camQuat).normalize();
+    this.camUp.set(0, 1, 0).applyQuaternion(this.camQuat).normalize();
+    this.camForward.set(0, 0, -1).applyQuaternion(this.camQuat).normalize();
+
+    const speed01 = clamp01(sway.walkSpeed / 2.35);
+    const bobX = Math.sin(sway.walkPhase) * 0.0065 * speed01;
+    const bobY = Math.cos(sway.walkPhase * 2) * 0.0045 * speed01 + Math.sin(sway.idleClock * 1.9) * 0.0018;
+    const inspectPull = clamp01((-sway.pitch - 0.50) / 0.55);
+
+    const forward = 0.36 - inspectPull * 0.055;
+    const right = 0.095 - inspectPull * 0.03 + bobX;
+    const up = -0.068 + inspectPull * 0.015 + bobY;
+
+    const tipDest = outTip ?? new THREE.Vector3();
+    tipDest
+      .copy(this.camPos)
+      .addScaledVector(this.camForward, forward)
+      .addScaledVector(this.camRight, right)
+      .addScaledVector(this.camUp, up);
+
+    const dirDest = outDir ?? new THREE.Vector3();
+    dirDest
+      .set(0, 0, 0)
+      .addScaledVector(this.camUp, 0.76)
+      .addScaledVector(this.camRight, -0.46)
+      .addScaledVector(this.camForward, -(0.45 + inspectPull * 0.12))
+      .normalize();
+
+    return {
+      tipWorld: tipDest,
+      axisWorld: dirDest,
+    };
+  }
+
+  addressCarryViewmodel(camera: THREE.PerspectiveCamera, sway: CarrySwayInput): ChalkViewmodelPose {
+    this.computeCarryViewmodelPose(camera, sway, this.carryTip, this.carryDir);
+    this.group.position.copy(this.carryTip);
+    this.group.quaternion.setFromUnitVectors(UP, this.carryDir);
+    this.group.visible = true;
+    return {
+      tipWorld: this.carryTip.clone(),
+      axisWorld: this.carryDir.clone(),
+    };
+  }
+
+  addressBlendedCarryToTable(
+    camera: THREE.PerspectiveCamera,
+    sway: CarrySwayInput,
+    tablePose: CuePose,
+    downBlend: number,
+  ): void {
+    const u = clamp01(downBlend);
+    const t = u * u * (3 - 2 * u);
+    this.computeCarryViewmodelPose(camera, sway, this.carryTip, this.carryDir);
+    this.computePose(tablePose, this.tipPos, this.dir);
+    this.blendedTip.lerpVectors(this.carryTip, this.tipPos, t);
+    this.blendedDir.lerpVectors(this.carryDir, this.dir, t);
+    if (this.blendedDir.lengthSq() < 1e-6) {
+      this.blendedDir.copy(this.dir);
+    }
+    this.blendedDir.normalize();
+    this.group.position.copy(this.blendedTip);
+    this.group.quaternion.setFromUnitVectors(UP, this.blendedDir);
+    this.group.visible = true;
+  }
+
   addressChalkViewmodel(
     camera: THREE.PerspectiveCamera,
     blend: number,
     cueRoll: number,
     restPose?: CuePose | null,
     minTipY = 0.09,
+    restWorldPose?: ChalkViewmodelPose | null,
   ): ChalkViewmodelPose {
     const b = Number.isFinite(blend) ? Math.min(1, Math.max(0, blend)) : 0;
     camera.updateMatrixWorld();
@@ -715,7 +818,14 @@ export class CueView {
       .addScaledVector(this.camUp, 0.66)
       .normalize();
 
-    if (restPose && b < 1) {
+    if (restWorldPose && b < 1) {
+      this.blendedTip.lerpVectors(restWorldPose.tipWorld, this.targetTip, b);
+      this.blendedDir.lerpVectors(restWorldPose.axisWorld, this.targetDir, b);
+      if (this.blendedDir.lengthSq() < 1e-6) {
+        this.blendedDir.copy(this.camUp);
+      }
+      this.blendedDir.normalize();
+    } else if (restPose && b < 1) {
       this.computePose(restPose, this.restTip, this.restDir);
       this.blendedTip.lerpVectors(this.restTip, this.targetTip, b);
       this.blendedDir.lerpVectors(this.restDir, this.targetDir, b);
@@ -767,18 +877,47 @@ export class CueView {
     outTip.set(px - outDir.x * p.pull, py - outDir.y * p.pull, pz - outDir.z * p.pull);
   }
 
-  private applyChalkAppearance(): void {
-    const mat = this.ownedMaterials.chalk;
-    const t = Math.pow(this.chalkLevel, 0.75);
+  private applyTipSurfaceAppearance(): void {
+    const wear = 1 - this.tipHealth;
+    const domeScaleY = 1 - wear * 0.56;
+    const tipRadial = 1 + wear * 0.14;
+    const tipScaleY = 1 - wear * 0.12;
+
+    this.tipMesh.scale.set(tipRadial, tipScaleY, tipRadial);
+    this.tipMesh.position.y = -TIP_LEN * (1 - tipScaleY);
+    const tipTopY = -TIP_LEN + (TIP_LEN - TIP_CROWN_S) * tipScaleY;
+    this.domeMesh.scale.set(tipRadial, domeScaleY, tipRadial);
+    this.domeMesh.position.y = tipTopY - (-TIP_CROWN_S) * domeScaleY;
+
+    const chalkVis = Math.pow(this.chalkLevel, 0.75) * (1 - wear * 0.28);
     const styleDefault = getCueStyle(this.styleId).visual.chalkColor;
     const fullTint = this.chalkColorOverride !== null && this.chalkColorOverride !== styleDefault
       ? this.overrideChalkTint.setHex(this.chalkColorOverride).lerp(this.fullChalkTint, 0.35)
       : this.fullChalkTint;
-    if (mat instanceof THREE.MeshStandardMaterial || mat instanceof THREE.MeshLambertMaterial) {
-      mat.color.copy(this.bareTipTint).lerp(fullTint, t);
+
+    this.workingBareTint.copy(this.bareTipTint).lerp(this.glazedTipTint, wear);
+
+    const isStudio = this.lightingContext === 'studio';
+    const chalkMat = this.ownedMaterials.chalk;
+    if (chalkMat instanceof THREE.MeshStandardMaterial || chalkMat instanceof THREE.MeshLambertMaterial) {
+      chalkMat.color.copy(this.workingBareTint).lerp(fullTint, chalkVis);
     }
-    if (mat instanceof THREE.MeshStandardMaterial) {
-      mat.roughness = 0.8 + 0.2 * t;
+    if (chalkMat instanceof THREE.MeshStandardMaterial) {
+      chalkMat.roughness = THREE.MathUtils.lerp(0.92 - wear * 0.56, 0.96 - wear * 0.14, chalkVis);
+      chalkMat.envMapIntensity = (isStudio ? 0.5 : 0.32) + wear * (1 - chalkVis) * 0.75;
+    }
+
+    const tipMat = this.ownedMaterials.tip;
+    if (tipMat instanceof THREE.MeshStandardMaterial || tipMat instanceof THREE.MeshLambertMaterial) {
+      if (tipMat.map) {
+        tipMat.color.copy(this.freshTipMapTint).lerp(this.wornTipMapTint, wear);
+      } else {
+        tipMat.color.copy(this.freshTipHeadlessTint).lerp(this.wornTipHeadlessTint, wear);
+      }
+    }
+    if (tipMat instanceof THREE.MeshStandardMaterial) {
+      tipMat.roughness = THREE.MathUtils.lerp(0.9, 0.46, wear);
+      tipMat.envMapIntensity = (isStudio ? 0.55 : 0.4) + 0.45 * wear;
     }
   }
 
@@ -790,7 +929,7 @@ export class CueView {
     this.ferruleMesh.material = next.ferrule;
     this.tipMesh.material = next.tip;
     this.domeMesh.material = next.chalk;
-    this.applyChalkAppearance();
+    this.applyTipSurfaceAppearance();
     disposeCueMaterials(prev);
   }
 }

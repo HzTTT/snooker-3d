@@ -4,8 +4,122 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { FullScreenQuad, Pass } from 'three/addons/postprocessing/Pass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+export const VIEWMODEL_LAYER = 1;
+const VIEWMODEL_FOV = 46;
+
+const VIEWMODEL_COMPOSITE_SHADER = {
+  uniforms: {
+    tWorld: { value: null as THREE.Texture | null },
+    tViewmodel: { value: null as THREE.Texture | null },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tWorld;
+    uniform sampler2D tViewmodel;
+    varying vec2 vUv;
+    void main() {
+      vec4 world = texture2D(tWorld, vUv);
+      vec4 vm = texture2D(tViewmodel, vUv);
+      gl_FragColor = vec4(world.rgb * (1.0 - vm.a) + vm.rgb, world.a);
+    }
+  `,
+};
+
+class ViewmodelPass extends Pass {
+  private readonly isActive: () => boolean;
+  private readonly getScene: () => THREE.Scene | null;
+  private readonly getViewmodelCamera: () => THREE.PerspectiveCamera;
+  private readonly vmTarget: THREE.WebGLRenderTarget;
+  private readonly compositeMat: THREE.ShaderMaterial;
+  private readonly fsQuad: FullScreenQuad;
+  private readonly oldClearColor = new THREE.Color();
+
+  constructor(
+    samples: number,
+    isActive: () => boolean,
+    getScene: () => THREE.Scene | null,
+    getViewmodelCamera: () => THREE.PerspectiveCamera,
+  ) {
+    super();
+    this.needsSwap = false;
+    this.isActive = isActive;
+    this.getScene = getScene;
+    this.getViewmodelCamera = getViewmodelCamera;
+    this.vmTarget = new THREE.WebGLRenderTarget(4, 4, {
+      type: THREE.HalfFloatType,
+      samples,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+    });
+    this.compositeMat = new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.clone(VIEWMODEL_COMPOSITE_SHADER.uniforms),
+      vertexShader: VIEWMODEL_COMPOSITE_SHADER.vertexShader,
+      fragmentShader: VIEWMODEL_COMPOSITE_SHADER.fragmentShader,
+      blending: THREE.NoBlending,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    this.fsQuad = new FullScreenQuad(this.compositeMat);
+  }
+
+  override setSize(width: number, height: number): void {
+    this.vmTarget.setSize(Math.max(1, Math.floor(width)), Math.max(1, Math.floor(height)));
+  }
+
+  override render(
+    renderer: THREE.WebGLRenderer,
+    writeBuffer: THREE.WebGLRenderTarget,
+    readBuffer: THREE.WebGLRenderTarget,
+  ): void {
+    const scene = this.getScene();
+    if (!this.isActive() || !scene) {
+      this.needsSwap = false;
+      return;
+    }
+    this.needsSwap = true;
+
+    const prevBg = scene.background;
+    const prevAutoClear = renderer.autoClear;
+    const prevClearAlpha = renderer.getClearAlpha();
+    renderer.getClearColor(this.oldClearColor);
+
+    try {
+      scene.background = null;
+      renderer.autoClear = false;
+      renderer.setRenderTarget(this.vmTarget);
+      renderer.setClearColor(0x000000, 0);
+      renderer.clear(true, true, false);
+      renderer.render(scene, this.getViewmodelCamera());
+    } finally {
+      scene.background = prevBg;
+      renderer.setClearColor(this.oldClearColor, prevClearAlpha);
+    }
+
+    this.compositeMat.uniforms.tWorld.value = readBuffer.texture;
+    this.compositeMat.uniforms.tViewmodel.value = this.vmTarget.texture;
+    renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
+    renderer.clear(true, false, false);
+    this.fsQuad.render(renderer);
+    renderer.autoClear = prevAutoClear;
+  }
+
+  override dispose(): void {
+    this.vmTarget.dispose();
+    this.compositeMat.dispose();
+    this.fsQuad.dispose();
+  }
+}
 
 export type QualityName = 'low' | 'medium' | 'high' | 'ultra';
 export type MaterialTier = 'fast' | 'standard' | 'physical';
@@ -96,8 +210,11 @@ export class Engine {
   quality: Quality = QUALITY.medium;
   private composer: EffectComposer | null = null;
   private readonly canvas: HTMLCanvasElement;
+  private readonly viewmodelCamera = new THREE.PerspectiveCamera(VIEWMODEL_FOV, 1, 0.01, 4.5);
   private scene: THREE.Scene | null = null;
   private camera: THREE.PerspectiveCamera | null = null;
+  private viewmodelActive = false;
+  private viewmodelFovBlend = 0;
   private lastDrawCalls = 0;
   private lastTriangles = 0;
   private contextLost = false;
@@ -105,6 +222,7 @@ export class Engine {
 
   constructor(canvas: HTMLCanvasElement, antialias = false, powerPreference?: WebGLPowerPreference) {
     this.canvas = canvas;
+    this.viewmodelCamera.layers.set(VIEWMODEL_LAYER);
     const coarsePointer = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
     const pref: WebGLPowerPreference = powerPreference ?? (coarsePointer ? 'default' : 'high-performance');
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias, powerPreference: pref, stencil: false });
@@ -139,6 +257,24 @@ export class Engine {
     return this.contextLost;
   }
 
+  setViewmodelState(active: boolean, fovBlend = 0): void {
+    this.viewmodelActive = active;
+    this.viewmodelFovBlend = Math.min(1, Math.max(0, Number.isFinite(fovBlend) ? fovBlend : 0));
+  }
+
+  private syncViewmodelCamera(): void {
+    if (!this.camera) return;
+    this.viewmodelCamera.position.copy(this.camera.position);
+    this.viewmodelCamera.quaternion.copy(this.camera.quaternion);
+    this.viewmodelCamera.aspect = this.camera.aspect;
+    const baseFov =
+      this.camera.aspect < 1
+        ? Math.min(62, Math.round(VIEWMODEL_FOV * Math.pow(Math.min(2.25, 1 / Math.max(0.38, this.camera.aspect)), 0.42)))
+        : VIEWMODEL_FOV;
+    this.viewmodelCamera.fov = THREE.MathUtils.lerp(baseFov, this.camera.fov, this.viewmodelFovBlend);
+    this.viewmodelCamera.updateProjectionMatrix();
+  }
+
   /** Flags shadow maps to re-render on the next frame (autoUpdate is disabled for static frames). */
   markShadowsDirty(): void {
     this.renderer.shadowMap.needsUpdate = true;
@@ -148,6 +284,7 @@ export class Engine {
   setup(scene: THREE.Scene, camera: THREE.PerspectiveCamera): void {
     this.scene = scene;
     this.camera = camera;
+    camera.layers.set(0);
     this.composer?.dispose();
     this.composer = null;
     const q = this.quality;
@@ -156,6 +293,17 @@ export class Engine {
       const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: q.samples });
       const composer = new EffectComposer(this.renderer, target);
       composer.addPass(new RenderPass(scene, camera));
+      composer.addPass(
+        new ViewmodelPass(
+          q.samples,
+          () => this.viewmodelActive,
+          () => this.scene,
+          () => {
+            this.syncViewmodelCamera();
+            return this.viewmodelCamera;
+          },
+        ),
+      );
       composer.addPass(new UnrealBloomPass(new THREE.Vector2(512, 512), 0.11, 0.28, 1.35));
       composer.addPass(new OutputPass());
       this.composer = composer;
@@ -195,6 +343,14 @@ export class Engine {
         this.composer.render();
       } else {
         this.renderer.render(this.scene, this.camera);
+        if (this.viewmodelActive) {
+          this.syncViewmodelCamera();
+          const prevAutoClear = this.renderer.autoClear;
+          this.renderer.autoClear = false;
+          this.renderer.clearDepth();
+          this.renderer.render(this.scene, this.viewmodelCamera);
+          this.renderer.autoClear = prevAutoClear;
+        }
       }
       this.lastDrawCalls = this.renderer.info.render.calls;
       this.lastTriangles = this.renderer.info.render.triangles;

@@ -22,6 +22,12 @@ interface Diag {
   seat: number | null;
   spectatorCount?: number;
   cameraMode?: string;
+  inputContext?: string;
+  viewmodelActive?: boolean;
+  downBlend?: number;
+  tipHealth?: number;
+  walkPos?: [number, number, number];
+  chalkActive?: boolean;
   phase: string;
   scores: number[] | null;
   framesWon?: number[] | null;
@@ -293,6 +299,45 @@ async function run(): Promise<void> {
     await p1.waitForFunction(() => window.__snooker?.diag().phase === 'aim', { timeout: 10000 });
     await waitFrames(p1, 10);
 
+    const dWalkInit = await getDiag(p1);
+    assert.equal(dWalkInit.cameraMode, 'walk', 'aim turn must start in standing walk posture');
+    assert.equal(dWalkInit.inputContext, 'walk', 'walk posture must activate walk input context');
+    assert.equal(dWalkInit.viewmodelActive, true, 'standing walk must render first-person held cue viewmodel');
+
+    const startWalkPos = dWalkInit.walkPos ?? [0, 0, 0];
+    await p1.keyboard.down('KeyW');
+    await p1.keyboard.down('KeyD');
+    await waitFrames(p1, 10);
+    await p1.keyboard.up('KeyW');
+    await p1.keyboard.up('KeyD');
+    await waitFrames(p1, 4);
+    const dAfterMove = await getDiag(p1);
+    const movedDist = Math.hypot(
+      (dAfterMove.walkPos?.[0] ?? 0) - startWalkPos[0],
+      (dAfterMove.walkPos?.[2] ?? 0) - startWalkPos[2],
+    );
+    assert.ok(movedDist > 0.05, `expected WASD walk movement > 0.05m, got ${movedDist}`);
+
+    await p1.keyboard.press('KeyT');
+    await p1.waitForFunction(() => window.__snooker?.diag().chalkActive === true, { timeout: 5000 });
+    await waitFrames(p1, 6);
+    const dWalkChalk = await getDiag(p1);
+    assert.equal(dWalkChalk.viewmodelActive, true, 'chalking in walk must use first-person viewmodel');
+    await p1.keyboard.press('Escape');
+    await p1.waitForFunction(() => window.__snooker?.diag().chalkActive === false, { timeout: 5000 });
+    await waitFrames(p1, 6);
+    await p1.screenshot({ path: join(OUT_DIR, 'verify-walk-carry.png') });
+
+    await p1.keyboard.press('Space');
+    await p1.waitForFunction(() => {
+      const d = window.__snooker?.diag();
+      return d && d.cameraMode === 'down' && (d.downBlend ?? 0) >= 0.99;
+    }, { timeout: 25000 });
+    await waitFrames(p1, 4);
+    const dAimDown = await getDiag(p1);
+    assert.equal(dAimDown.inputContext, 'aimDown', 'entering down posture must switch to aimDown input context');
+    assert.equal(dAimDown.viewmodelActive, false, 'settled down posture must render world-space cue');
+
     assert.equal(await p1.$('[data-role="hud"] [data-act="cycle-bridge"]'), null, 'no cycle-bridge button in live HUD');
     assert.equal(await p1.$('[data-role="hud"] [data-act="cycle-cue"]'), null, 'no cycle-cue button in live HUD');
 
@@ -399,6 +444,7 @@ async function run(): Promise<void> {
     await waitFrames(p1, 6);
     const dAfterPractice = await getDiag(p1);
     assert.equal(dAfterPractice.shotNo, 1);
+    assert.equal(dAfterPractice.cameraMode, 'walk', 'post-shot practice must return to standing walk');
     assert.equal(dAfterPractice.hashMismatches, 0, 'deterministic physics hash must match');
     assert.equal(dAfterPractice.visibleAvatars, 0, 'practice mode must not render opponent avatars');
     await p1.screenshot({ path: join(OUT_DIR, 'verify-after-shot.png') });
@@ -419,6 +465,17 @@ async function run(): Promise<void> {
     await p1.click('button[data-act="auto-place"]');
     await p1.waitForFunction(() => window.__snooker?.diag().phase === 'aim', { timeout: 10000 });
     await waitFrames(p1, 6);
+
+    const dAiAimWalk = await getDiag(p1);
+    assert.equal(dAiAimWalk.cameraMode, 'walk', 'VS AI turn must start in standing walk');
+    assert.equal(dAiAimWalk.visibleAvatars, 1, 'VS AI must render 1 opponent avatar while standing');
+
+    await p1.keyboard.press('Space');
+    await p1.waitForFunction(() => {
+      const d = window.__snooker?.diag();
+      return d && d.cameraMode === 'down' && (d.downBlend ?? 0) >= 0.99;
+    }, { timeout: 25000 });
+    await waitFrames(p1, 4);
 
     const dAiAim = await getDiag(p1);
     assert.equal(dAiAim.visibleAvatars, 1, 'VS AI must render 1 opponent avatar while aiming');
@@ -492,9 +549,17 @@ async function run(): Promise<void> {
     await p1.waitForFunction(() => window.__snooker?.diag().phase === 'wait', { polling: 50, timeout: 45000 });
     await waitFrames(p1, 4);
     const dAiWait = await getDiag(p1);
-    assert.equal(dAiWait.cameraMode, 'broadcast', 'wait phase must enter broadcast camera stance');
-    assert.equal(dAiWait.visibleAvatars, 1, 'opponent avatar must remain visible in broadcast wait camera');
+    assert.equal(dAiWait.cameraMode, 'walk', 'wait phase must preserve player standing walk without forced broadcast');
+    assert.equal(dAiWait.viewmodelActive, true, 'wait phase walk must keep held cue viewmodel active');
+
+    await p1.click('button[data-stance="broadcast"]');
+    await p1.waitForFunction(() => window.__snooker?.diag().cameraMode === 'broadcast', { timeout: 5000 });
+    await waitFrames(p1, 4);
+    const dAiBroadcast = await getDiag(p1);
+    assert.equal(dAiBroadcast.visibleAvatars, 1, 'opponent avatar must remain visible in explicit broadcast wait camera');
     await p1.screenshot({ path: join(OUT_DIR, 'verify-avatar-broadcast-ai.png') });
+    await p1.click('button[data-stance="walk"]');
+    await p1.waitForFunction(() => window.__snooker?.diag().cameraMode === 'walk', { timeout: 5000 });
 
     await p1.waitForFunction(() => {
       const d = window.__snooker?.diag();
@@ -503,9 +568,10 @@ async function run(): Promise<void> {
     await waitFrames(p1, 6);
     const dAfterAi = await getDiag(p1);
     assert.ok((dAfterAi.shotNo ?? 0) >= 2, 'AI completed at least one shot');
+    assert.equal(dAfterAi.cameraMode, 'walk', 'returning turn from AI must stay in walk without camera hijack');
     assert.equal(dAfterAi.hashMismatches, 0);
     await p1.screenshot({ path: join(OUT_DIR, 'verify-ai.png') });
-    console.log('4. VS AI turn, avatar, emotes, mute, and broadcast camera verified:', JSON.stringify(dAfterAi));
+    console.log('4. VS AI turn, avatar, emotes, mute, walk-wait continuity, and opt-in broadcast camera verified:', JSON.stringify(dAfterAi));
 
     await leaveToMenu(p1);
     await p1.click('button[data-tab="online"]');
@@ -955,6 +1021,18 @@ async function run(): Promise<void> {
     await mobile.click('button[data-act="auto-place"]');
     await mobile.waitForFunction(() => window.__snooker?.diag().phase === 'aim', { timeout: 10000 });
     await waitFrames(mobile, 8);
+    assert.equal((await getDiag(mobile)).cameraMode, 'walk', 'mobile aim starts in standing walk');
+    const enterAimSize = await mobile.$eval('button[data-role="enter-aim"]', (el) => {
+      const r = el.getBoundingClientRect();
+      return { width: r.width, height: r.height };
+    });
+    assert.ok(enterAimSize.width >= 43.5 && enterAimSize.height >= 43.5, `mobile enter-aim button must be >= 44px, got ${JSON.stringify(enterAimSize)}`);
+    await mobile.click('button[data-role="enter-aim"]');
+    await mobile.waitForFunction(() => {
+      const d = window.__snooker?.diag();
+      return d && d.cameraMode === 'down' && (d.downBlend ?? 0) >= 0.99;
+    }, { timeout: 25000 });
+    await waitFrames(mobile, 4);
     await mobile.screenshot({ path: join(OUT_DIR, 'verify-mobile.png') });
 
     const mobileAudit = await mobile.evaluate(() => {
@@ -1030,6 +1108,12 @@ async function run(): Promise<void> {
     await mobile.click('button[data-act="auto-place"]');
     await mobile.waitForFunction(() => window.__snooker?.diag().phase === 'aim', { timeout: 10000 });
     await waitFrames(mobile, 6);
+    await mobile.click('button[data-role="enter-aim"]');
+    await mobile.waitForFunction(() => {
+      const d = window.__snooker?.diag();
+      return d && d.cameraMode === 'down' && (d.downBlend ?? 0) >= 0.99;
+    }, { timeout: 25000 });
+    await waitFrames(mobile, 4);
 
     const mobileEmoteAudit = await mobile.evaluate(() => {
       const selectors: readonly (readonly [string, string])[] = [

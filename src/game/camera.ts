@@ -11,8 +11,160 @@ import type { AimState, TableStance, WaitStance } from './types.ts';
 
 const ROOM_MARGIN = 0.42;
 const STAND_Y = 0.84;
+const WALK_SPEED = 2.35;
 
 export type CameraMode = 'menu' | 'walk' | 'down' | 'overhead' | 'place' | 'follow' | 'broadcast';
+
+export interface StandingPose {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly yaw: number;
+  readonly pitch: number;
+}
+
+export interface WalkAimDerivationParams {
+  readonly walkPos: readonly [number, number, number];
+  readonly walkYaw: number;
+  readonly walkPitch: number;
+  readonly cueX: number;
+  readonly cueZ: number;
+  readonly spec: TableSpec;
+  readonly ballsXz?: readonly number[];
+  readonly ballsOn?: readonly boolean[];
+  readonly legalTargets?: readonly number[];
+}
+
+export interface WalkSwayState {
+  readonly walkSpeed: number;
+  readonly walkPhase: number;
+  readonly pitch: number;
+}
+
+interface CameraTransitionState {
+  active: boolean;
+  elapsed: number;
+  duration: number;
+  fromPos: THREE.Vector3;
+  fromLook: THREE.Vector3;
+  fromUp: THREE.Vector3;
+  fromFov: number;
+  fromMode: CameraMode;
+  toMode: CameraMode;
+}
+
+interface PreAimWalkSnapshot {
+  readonly x: number;
+  readonly z: number;
+  readonly yaw: number;
+  readonly pitch: number;
+  readonly entryAimYaw: number;
+}
+
+function wrapAngleRad(rad: number): number {
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function segmentIntersectsRectXZ(
+  x0: number,
+  z0: number,
+  x1: number,
+  z1: number,
+  hx: number,
+  hz: number,
+): boolean {
+  const dx = x1 - x0;
+  const dz = z1 - z0;
+  let tMin = 0;
+  let tMax = 1;
+
+  if (Math.abs(dx) < 1e-8) {
+    if (x0 < -hx || x0 > hx) return false;
+  } else {
+    let tx1 = (-hx - x0) / dx;
+    let tx2 = (hx - x0) / dx;
+    if (tx1 > tx2) {
+      const tmp = tx1;
+      tx1 = tx2;
+      tx2 = tmp;
+    }
+    tMin = Math.max(tMin, tx1);
+    tMax = Math.min(tMax, tx2);
+    if (tMin > tMax) return false;
+  }
+
+  if (Math.abs(dz) < 1e-8) {
+    if (z0 < -hz || z0 > hz) return false;
+  } else {
+    let tz1 = (-hz - z0) / dz;
+    let tz2 = (hz - z0) / dz;
+    if (tz1 > tz2) {
+      const tmp = tz1;
+      tz1 = tz2;
+      tz2 = tmp;
+    }
+    tMin = Math.max(tMin, tz1);
+    tMax = Math.min(tMax, tz2);
+    if (tMin > tMax) return false;
+  }
+
+  return tMax >= tMin;
+}
+
+function clampStandingXZ(x: number, z: number, spec: TableSpec): [number, number] {
+  const tableKeepX = spec.hl + spec.tableOut + 0.24;
+  const tableKeepZ = spec.hw + spec.tableOut + 0.24;
+  let cx = THREE.MathUtils.clamp(x, -ROOM_HX + ROOM_MARGIN, ROOM_HX - ROOM_MARGIN);
+  let cz = THREE.MathUtils.clamp(z, -ROOM_HZ + ROOM_MARGIN, ROOM_HZ - ROOM_MARGIN);
+
+  if (Math.abs(cx) < tableKeepX && Math.abs(cz) < tableKeepZ) {
+    const dx = tableKeepX - Math.abs(cx);
+    const dz = tableKeepZ - Math.abs(cz);
+    if (dx < dz) {
+      cx = Math.sign(cx || -1) * tableKeepX;
+    } else {
+      cz = Math.sign(cz || 1) * tableKeepZ;
+    }
+  }
+
+  const trophyClear = TROPHY_TABLE_R + 0.24;
+  const tdx = cx - TROPHY_TABLE_X;
+  const tdz = cz - TROPHY_TABLE_Z;
+  const tDist = Math.hypot(tdx, tdz);
+  if (tDist < trophyClear) {
+    if (tDist > 1e-6) {
+      cx = THREE.MathUtils.clamp(
+        TROPHY_TABLE_X + (tdx / tDist) * trophyClear,
+        -ROOM_HX + ROOM_MARGIN,
+        ROOM_HX - ROOM_MARGIN,
+      );
+      cz = THREE.MathUtils.clamp(
+        TROPHY_TABLE_Z + (tdz / tDist) * trophyClear,
+        -ROOM_HZ + ROOM_MARGIN,
+        ROOM_HZ - ROOM_MARGIN,
+      );
+    } else {
+      cz = TROPHY_TABLE_Z + trophyClear;
+    }
+  }
+
+  return [cx, cz];
+}
+
+function defaultTransitionDuration(fromMode: CameraMode, toMode: CameraMode): number {
+  if (fromMode === 'walk' && toMode === 'down') return 0.42;
+  if (fromMode === 'down' && toMode === 'walk') return 0.36;
+  if (
+    (fromMode === 'walk' && toMode === 'overhead')
+    || (fromMode === 'overhead' && toMode === 'walk')
+  ) {
+    return 0.38;
+  }
+  return 0.30;
+}
 
 /** Normalizes any table stance selection into a valid non-hitting watch stance. */
 export function normalizeWatchStance(stance: TableStance): WaitStance {
@@ -22,8 +174,18 @@ export function normalizeWatchStance(stance: TableStance): WaitStance {
 }
 
 /** Resolves the watch stance when returning to a non-hitting phase after a shot or room sync. */
-export function resolveWatchReturnStance(current: WaitStance, resetCamera: boolean): WaitStance {
-  return resetCamera ? 'broadcast' : current;
+export function resolveWatchReturnStance(
+  current: WaitStance,
+  resetCamera: boolean,
+  role: 'player' | 'spectator' = 'player',
+): WaitStance {
+  if (!resetCamera) return current;
+  return role === 'spectator' ? 'broadcast' : 'walk';
+}
+
+/** Resolves the initial stance when a player's aim turn begins without forcing down. */
+export function resolveAimEntryStance(currentPosture: TableStance): 'walk' | 'overhead' {
+  return currentPosture === 'overhead' ? 'overhead' : 'walk';
 }
 
 /** Resolves the initial camera mode when another player begins a stroke. */
@@ -36,9 +198,12 @@ export function shouldStartStrokeFollow(params: {
   readonly currentMode: CameraMode;
   readonly isWatchingOther: boolean;
   readonly watchStance: WaitStance;
+  readonly isReplay?: boolean;
 }): boolean {
-  if (params.currentMode === 'overhead') return false;
-  if (!params.isWatchingOther) return true;
+  if (params.currentMode === 'overhead' || params.currentMode === 'walk') return false;
+  if (!params.isWatchingOther) {
+    return params.isReplay === true && params.currentMode === 'down';
+  }
   return params.watchStance === 'broadcast' && params.currentMode === 'broadcast';
 }
 
@@ -52,6 +217,87 @@ export function resolveWatchStrokeStanceMode(params: {
     return params.nextStance;
   }
   return params.strokeFollowStarted && params.hasStrokePreState ? 'follow' : 'broadcast';
+}
+
+/** Computes a valid standing pose behind the cue ball along `yaw`. */
+export function computeStandingBehindPose(
+  cx: number,
+  cz: number,
+  yaw: number,
+  spec: TableSpec,
+): StandingPose {
+  const dx = Math.cos(yaw);
+  const dz = Math.sin(yaw);
+  const [x, z] = clampStandingXZ(cx - dx * 1.45, cz - dz * 1.45, spec);
+  return {
+    x,
+    y: STAND_Y,
+    z,
+    yaw: Math.atan2(cz - z, cx - x),
+    pitch: -0.34,
+  };
+}
+
+/** Derives the initial cue aim yaw from the player's current standing position and gaze ray. */
+export function deriveAimYawFromWalk(params: WalkAimDerivationParams): number {
+  const { walkPos, walkYaw, walkPitch, cueX, cueZ, spec, ballsXz, ballsOn, legalTargets } = params;
+  const toCueX = cueX - walkPos[0];
+  const toCueZ = cueZ - walkPos[2];
+  const toCueLen = Math.hypot(toCueX, toCueZ);
+  const toCueYaw = toCueLen > 1e-6 ? Math.atan2(toCueZ, toCueX) : walkYaw;
+
+  const lookX = Math.cos(walkYaw);
+  const lookZ = Math.sin(walkYaw);
+  const alignDot = toCueLen > 1e-4
+    ? (toCueX / toCueLen) * lookX + (toCueZ / toCueLen) * lookZ
+    : 1;
+
+  const cp = Math.cos(walkPitch);
+  const rayDirX = lookX * cp;
+  const rayDirY = Math.sin(walkPitch);
+  const rayDirZ = lookZ * cp;
+  if (rayDirY < -0.02) {
+    const t = (spec.ballR - walkPos[1]) / rayDirY;
+    if (t > 0) {
+      let hx = THREE.MathUtils.clamp(walkPos[0] + rayDirX * t, -spec.hl, spec.hl);
+      let hz = THREE.MathUtils.clamp(walkPos[2] + rayDirZ * t, -spec.hw, spec.hw);
+      let snappedToBall = false;
+      if (ballsXz && ballsOn && legalTargets) {
+        let bestDist = 0.18;
+        let bestX = hx;
+        let bestZ = hz;
+        for (const b of legalTargets) {
+          if (!ballsOn[b]) continue;
+          const bx = ballsXz[b * 2];
+          const bz = ballsXz[b * 2 + 1];
+          const d = Math.hypot(bx - hx, bz - hz);
+          if (d < bestDist) {
+            bestDist = d;
+            bestX = bx;
+            bestZ = bz;
+            snappedToBall = true;
+          }
+        }
+        hx = bestX;
+        hz = bestZ;
+      }
+      const cueToHitX = hx - cueX;
+      const cueToHitZ = hz - cueZ;
+      const cueToHitDist = Math.hypot(cueToHitX, cueToHitZ);
+      if (snappedToBall && cueToHitDist > 1e-3) {
+        return Math.atan2(cueToHitZ, cueToHitX);
+      }
+      const hitBehindCue = cueToHitX * (walkPos[0] - cueX) + cueToHitZ * (walkPos[2] - cueZ) > 0;
+      if (alignDot >= 0.85 || cueToHitDist <= 0.18 || (hitBehindCue && alignDot > 0.3)) {
+        return toCueYaw;
+      }
+      if (cueToHitDist > 0.18) {
+        return Math.atan2(cueToHitZ, cueToHitX);
+      }
+    }
+  }
+
+  return toCueYaw;
 }
 
 export interface BroadcastCameraParams {
@@ -224,6 +470,23 @@ export class CameraRig {
   private broadcastHasAim = false;
   private menuAngle = 2.65;
   private shotElapsed = 0;
+  private walkInitialized = false;
+  private walkSpeed = 0;
+  private walkPhase = 0;
+  private walkMoved = false;
+  private downBlend = 0;
+  private preAimWalk: PreAimWalkSnapshot | null = null;
+  private readonly transition: CameraTransitionState = {
+    active: false,
+    elapsed: 0,
+    duration: 0.3,
+    fromPos: new THREE.Vector3(),
+    fromLook: new THREE.Vector3(),
+    fromUp: new THREE.Vector3(0, 1, 0),
+    fromFov: 52,
+    fromMode: 'menu',
+    toMode: 'menu',
+  };
 
   private readonly stage: Stage;
 
@@ -254,6 +517,8 @@ export class CameraRig {
   }
 
   snap(pos: THREE.Vector3, look: THREE.Vector3): void {
+    this.transition.active = false;
+    this.downBlend = this.mode === 'down' ? 1 : 0;
     this.pos.copy(pos);
     this.look.copy(look);
     this.stage.camera.position.copy(pos);
@@ -262,12 +527,95 @@ export class CameraRig {
 
   /** Aligns the standing player position behind a cue ball looking along `yaw`. */
   standBehind(cx: number, cz: number, yaw: number): void {
-    const dx = Math.cos(yaw);
-    const dz = Math.sin(yaw);
-    this.walkPos.set(cx - dx * 1.45, STAND_Y, cz - dz * 1.45);
-    this.clampWalkPosition();
-    this.walkYaw = Math.atan2(cz - this.walkPos.z, cx - this.walkPos.x);
-    this.walkPitch = -0.34;
+    const pose = computeStandingBehindPose(cx, cz, yaw, this.spec);
+    this.walkPos.set(pose.x, pose.y, pose.z);
+    this.walkYaw = pose.yaw;
+    this.walkPitch = pose.pitch;
+  }
+
+  resetWalkInitialized(): void {
+    this.walkInitialized = false;
+    this.preAimWalk = null;
+    this.transition.active = false;
+    this.downBlend = 0;
+    this.walkSpeed = 0;
+  }
+
+  seedWalkIfNeeded(cx: number, cz: number, yaw: number, force = false): void {
+    if (!force && this.walkInitialized) return;
+    this.standBehind(cx, cz, yaw);
+    this.walkInitialized = true;
+  }
+
+  transitionTo(nextMode: CameraMode, durationSec?: number): void {
+    if (nextMode === this.mode) return;
+    this.transition.fromPos.copy(this.pos);
+    this.transition.fromLook.copy(this.look);
+    this.transition.fromUp.copy(this.up).normalize();
+    this.transition.fromFov = this.currentFov;
+    this.transition.fromMode = this.mode;
+    this.transition.toMode = nextMode;
+    this.transition.elapsed = 0;
+    this.transition.duration = durationSec ?? defaultTransitionDuration(this.mode, nextMode);
+    this.transition.active = true;
+    this.mode = nextMode;
+  }
+
+  enterDownFromWalk(entryAimYaw: number): void {
+    this.preAimWalk = {
+      x: this.walkPos.x,
+      z: this.walkPos.z,
+      yaw: this.walkYaw,
+      pitch: this.walkPitch,
+      entryAimYaw,
+    };
+    this.resetDownView();
+    this.transitionTo('down', 0.42);
+  }
+
+  exitDownToWalk(cx: number, cz: number, currentAimYaw: number): void {
+    if (
+      this.preAimWalk
+      && Math.abs(wrapAngleRad(currentAimYaw - this.preAimWalk.entryAimYaw)) < 0.25
+    ) {
+      this.walkPos.set(this.preAimWalk.x, STAND_Y, this.preAimWalk.z);
+      this.clampWalkPosition();
+      this.walkYaw = this.preAimWalk.yaw;
+      this.walkPitch = this.preAimWalk.pitch;
+    } else {
+      this.standBehind(cx, cz, currentAimYaw);
+    }
+    this.walkInitialized = true;
+    this.preAimWalk = null;
+    this.transitionTo('walk', 0.36);
+  }
+
+  beginShotStandUp(cx: number, cz: number, dx: number, dz: number): void {
+    const yaw = Math.hypot(dx, dz) > 1e-6 ? Math.atan2(dz, dx) : this.walkYaw;
+    const pose = computeStandingBehindPose(cx, cz, yaw, this.spec);
+    this.walkPos.set(pose.x, pose.y, pose.z);
+    this.walkYaw = pose.yaw;
+    this.walkPitch = -0.26;
+    this.walkInitialized = true;
+    this.preAimWalk = null;
+    this.setSightFocus(false);
+    this.transitionTo('walk', 0.55);
+  }
+
+  getDownBlend(): number {
+    return this.downBlend;
+  }
+
+  getWalkSway(): WalkSwayState {
+    return {
+      walkSpeed: this.walkSpeed,
+      walkPhase: this.walkPhase,
+      pitch: this.walkPitch,
+    };
+  }
+
+  isTransitioning(): boolean {
+    return this.transition.active;
   }
 
   beginShotFollow(cx: number, cz: number, dx: number, dz: number, sideOffset = 0): void {
@@ -318,15 +666,18 @@ export class CameraRig {
 
   moveWalk(forward: number, right: number, dt: number): void {
     if (forward === 0 && right === 0) return;
-    const speed = 2.35;
     const fx = Math.cos(this.walkYaw);
     const fz = Math.sin(this.walkYaw);
     const rx = -fz;
     const rz = fx;
     const len = Math.hypot(forward, right) || 1;
-    this.walkPos.x += ((fx * forward + rx * right) / len) * speed * dt;
-    this.walkPos.z += ((fz * forward + rz * right) / len) * speed * dt;
+    const step = WALK_SPEED * dt;
+    this.walkPos.x += ((fx * forward + rx * right) / len) * step;
+    this.walkPos.z += ((fz * forward + rz * right) / len) * step;
     this.clampWalkPosition();
+    this.walkMoved = true;
+    this.walkSpeed = WALK_SPEED;
+    this.walkPhase += Math.max(0, step) * 2.4;
   }
 
   panWalk(forwardMeters: number, rightMeters: number): void {
@@ -338,6 +689,10 @@ export class CameraRig {
     this.walkPos.x += fx * forwardMeters + rx * rightMeters;
     this.walkPos.z += fz * forwardMeters + rz * rightMeters;
     this.clampWalkPosition();
+    const dist = Math.hypot(forwardMeters, rightMeters);
+    this.walkMoved = true;
+    this.walkSpeed = Math.min(WALK_SPEED, dist * 18);
+    this.walkPhase += dist * 2.4;
   }
 
   adjustDownZoom(delta: number): void {
@@ -564,13 +919,70 @@ export class CameraRig {
       }
     }
 
-    const alpha = 1 - Math.exp(-lerpRate * safeDt);
-    this.pos.lerp(this.desiredPos, alpha);
-    this.look.lerp(this.desiredLook, alpha);
-    this.up.lerp(this.desiredUp, alpha).normalize();
+    if (!this.walkMoved) {
+      this.walkSpeed *= Math.exp(-12 * safeDt);
+      if (this.walkSpeed < 0.01) this.walkSpeed = 0;
+    }
+    this.walkMoved = false;
 
-    const targetFov = framing.fov;
-    this.currentFov += (targetFov - this.currentFov) * (1 - Math.exp(-10 * safeDt));
+    if (this.transition.active) {
+      this.transition.elapsed += safeDt;
+      const rawT = this.transition.duration > 1e-6
+        ? Math.min(1, this.transition.elapsed / this.transition.duration)
+        : 1;
+      const isEaseOut =
+        this.transition.fromMode === 'down' && this.transition.toMode === 'walk';
+      const ease = isEaseOut
+        ? 1 - Math.pow(1 - rawT, 3)
+        : rawT < 0.5
+          ? 4 * rawT * rawT * rawT
+          : 1 - Math.pow(-2 * rawT + 2, 3) / 2;
+
+      this.pos.lerpVectors(this.transition.fromPos, this.desiredPos, ease);
+      this.look.lerpVectors(this.transition.fromLook, this.desiredLook, ease);
+      this.up.lerpVectors(this.transition.fromUp, this.desiredUp, ease).normalize();
+      this.currentFov = THREE.MathUtils.lerp(this.transition.fromFov, framing.fov, ease);
+
+      const isWalkDownArc =
+        (this.transition.fromMode === 'walk' && this.transition.toMode === 'down')
+        || (this.transition.fromMode === 'down' && this.transition.toMode === 'walk');
+      if (
+        isWalkDownArc
+        && segmentIntersectsRectXZ(
+          this.transition.fromPos.x,
+          this.transition.fromPos.z,
+          this.desiredPos.x,
+          this.desiredPos.z,
+          spec.hl + spec.tableOut,
+          spec.hw + spec.tableOut,
+        )
+      ) {
+        this.pos.y = Math.max(this.pos.y, 0.36 + 0.32 * Math.sin(Math.PI * rawT));
+      }
+
+      if (this.transition.fromMode === 'walk' && this.transition.toMode === 'down') {
+        this.downBlend = ease;
+      } else if (this.transition.fromMode === 'down' && this.transition.toMode === 'walk') {
+        this.downBlend = 1 - ease;
+      } else {
+        this.downBlend = this.mode === 'down' ? 1 : 0;
+      }
+
+      if (rawT >= 1) {
+        this.transition.active = false;
+        this.downBlend = this.mode === 'down' ? 1 : 0;
+      }
+    } else {
+      const alpha = 1 - Math.exp(-lerpRate * safeDt);
+      this.pos.lerp(this.desiredPos, alpha);
+      this.look.lerp(this.desiredLook, alpha);
+      this.up.lerp(this.desiredUp, alpha).normalize();
+
+      const targetFov = framing.fov;
+      this.currentFov += (targetFov - this.currentFov) * (1 - Math.exp(-10 * safeDt));
+      this.downBlend = this.mode === 'down' ? 1 : 0;
+    }
+
     if (Math.abs(this.stage.camera.fov - this.currentFov) > 0.01) {
       this.stage.camera.fov = this.currentFov;
       this.stage.camera.updateProjectionMatrix();
@@ -584,41 +996,9 @@ export class CameraRig {
   }
 
   private clampWalkPosition(): void {
-    const tableKeepX = this.spec.hl + this.spec.tableOut + 0.24;
-    const tableKeepZ = this.spec.hw + this.spec.tableOut + 0.24;
-    this.walkPos.x = THREE.MathUtils.clamp(this.walkPos.x, -ROOM_HX + ROOM_MARGIN, ROOM_HX - ROOM_MARGIN);
-    this.walkPos.z = THREE.MathUtils.clamp(this.walkPos.z, -ROOM_HZ + ROOM_MARGIN, ROOM_HZ - ROOM_MARGIN);
+    const [cx, cz] = clampStandingXZ(this.walkPos.x, this.walkPos.z, this.spec);
+    this.walkPos.x = cx;
+    this.walkPos.z = cz;
     this.walkPos.y = STAND_Y;
-
-    if (Math.abs(this.walkPos.x) < tableKeepX && Math.abs(this.walkPos.z) < tableKeepZ) {
-      const dx = tableKeepX - Math.abs(this.walkPos.x);
-      const dz = tableKeepZ - Math.abs(this.walkPos.z);
-      if (dx < dz) {
-        this.walkPos.x = Math.sign(this.walkPos.x || -1) * tableKeepX;
-      } else {
-        this.walkPos.z = Math.sign(this.walkPos.z || 1) * tableKeepZ;
-      }
-    }
-
-    const trophyClear = TROPHY_TABLE_R + 0.24;
-    const tdx = this.walkPos.x - TROPHY_TABLE_X;
-    const tdz = this.walkPos.z - TROPHY_TABLE_Z;
-    const tDist = Math.hypot(tdx, tdz);
-    if (tDist < trophyClear) {
-      if (tDist > 1e-6) {
-        this.walkPos.x = THREE.MathUtils.clamp(
-          TROPHY_TABLE_X + (tdx / tDist) * trophyClear,
-          -ROOM_HX + ROOM_MARGIN,
-          ROOM_HX - ROOM_MARGIN,
-        );
-        this.walkPos.z = THREE.MathUtils.clamp(
-          TROPHY_TABLE_Z + (tdz / tDist) * trophyClear,
-          -ROOM_HZ + ROOM_MARGIN,
-          ROOM_HZ - ROOM_MARGIN,
-        );
-      } else {
-        this.walkPos.z = TROPHY_TABLE_Z + trophyClear;
-      }
-    }
   }
 }

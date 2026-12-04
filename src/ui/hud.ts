@@ -777,8 +777,8 @@ export class Hud {
 
         <div class="hud-toolbar interactive" data-role="toolbar">
           <div class="ui-seg-group stance-group">
-            <button class="ui-seg" data-stance="walk" data-tip="环视球厅 (1)" data-tip-pos="bottom">${ICONS.walk}<span>环视</span></button>
-            <button class="ui-seg" data-role="stance-mid" data-stance="down" data-tip="伏身瞄准 (2)" data-tip-pos="bottom">${ICONS.down}<span>瞄准</span></button>
+            <button class="ui-seg" data-stance="walk" data-tip="站立环视 (1)" data-tip-pos="bottom">${ICONS.walk}<span>环视</span></button>
+            <button class="ui-seg" data-role="stance-mid" data-stance="down" data-tip="伏身瞄准 (2 切换)" data-tip-pos="bottom">${ICONS.down}<span>瞄准</span></button>
             <button class="ui-seg" data-stance="overhead" data-tip="俯视全局 (Tab)" data-tip-pos="bottom">${ICONS.overhead}<span>俯视</span></button>
           </div>
           <div class="toolbar-utils hidden" data-role="toolbar-utils">
@@ -920,7 +920,7 @@ export class Hud {
             <button class="ui-ghost hidden" data-act="sight-focus" data-tip="贴杆聚焦 (F)" data-tip-pos="top">${ICONS.focus}<span>聚焦</span></button>
             <button class="ui-ghost hidden" data-act="feather" data-tip="试杆预演 (C)" data-tip-pos="top">${ICONS.feather}<span>试杆</span></button>
             <button class="ui-icon-btn hidden" data-act="nudge-right" aria-label="向右微调" data-tip="向右微调" data-tip-pos="top">${ICONS.chevRight}</button>
-            <button class="ui-btn ui-btn--primary ui-btn--sm hidden" data-stance="down" data-role="enter-aim" data-tip="伏身瞄准 (2 / Space)" data-tip-pos="top">${ICONS.down}<span>伏身瞄准</span></button>
+            <button class="ui-btn ui-btn--primary ui-btn--sm hidden" data-stance="down" data-role="enter-aim" data-tip="伏身瞄准 (2 / Space / E)" data-tip-pos="top">${ICONS.down}<span>伏身瞄准</span></button>
             <span class="dock-status hidden" data-role="dock-status"></span>
           </div>
         </div>
@@ -2354,7 +2354,7 @@ export class Hud {
     if (this.stanceMidMode !== nextMidMode) {
       this.stanceMidMode = nextMidMode;
       n.stanceMid.dataset.stance = nextMidMode;
-      n.stanceMid.dataset.tip = nextMidMode === 'broadcast' ? '导播视角 (2)' : '伏身瞄准 (2)';
+      n.stanceMid.dataset.tip = nextMidMode === 'broadcast' ? '导播视角 (2)' : '伏身瞄准 (2 切换)';
       n.stanceMid.innerHTML =
         nextMidMode === 'broadcast' ? `${ICONS.broadcast}<span>导播</span>` : `${ICONS.down}<span>瞄准</span>`;
     }
@@ -2422,9 +2422,10 @@ export class Hud {
     n.btnRerack.classList.toggle('hidden', !showPracticeUtils);
     n.btnRetryChallenge.classList.toggle('hidden', !isChallengeMode);
 
-    const showRest = st.phase.kind === 'aim';
-    n.btnRest.classList.toggle('hidden', !showRest);
-    if (showRest) {
+    const showAimControls =
+      st.phase.kind === 'aim' && (st.phase.stance === 'down' || st.phase.stance === 'overhead');
+    n.btnRest.classList.toggle('hidden', !showAimControls);
+    if (showAimControls) {
       const postureMeta = getBridgePostureMeta(st.bridgePosture);
       const lockSuffix =
         st.restPreference === 'auto' ? '' : st.restPreference === 'rest' ? ' · 架杆' : ' · 徒手';
@@ -2433,7 +2434,7 @@ export class Hud {
     }
     n.btnHelp.classList.toggle('is-active', this.helpOpen);
 
-    const showPower = st.phase.kind === 'aim' && (st.phase.stance === 'down' || st.phase.stance === 'overhead');
+    const showPower = showAimControls;
     n.power.classList.toggle('hidden', !showPower);
     n.power.classList.toggle('is-active', st.drawing);
     const maxCueSpeed = st.maxCueSpeed || spec.table.maxCueSpeed;
@@ -2445,7 +2446,7 @@ export class Hud {
     n.powerKnob.style.top = `${pct.toFixed(1)}%`;
     n.powerVal.textContent = st.drawing ? `${st.power.toFixed(1)}m/s` : '0.0';
 
-    n.spin.classList.toggle('hidden', st.phase.kind !== 'aim');
+    n.spin.classList.toggle('hidden', !showAimControls);
     n.spin.classList.toggle('is-expanded', this.spinExpanded);
     const sx = `${(50 + (st.aimOa / 1) * 42).toFixed(1)}%`;
     const sy = `${(50 - (st.aimOb / 1) * 42).toFixed(1)}%`;
@@ -2633,7 +2634,9 @@ export class Hud {
           `
         : touchUi
           ? `
-            <span class="kbd">单指拖拽</span><span>伏身瞄准与调视线；俯视点击或拖动球台瞄准</span>
+            <span class="kbd">环视走位</span><span>默认站立持杆自由漫游，直接观察皮头磨损与巧粉覆盖</span>
+            <span class="kbd">伏身瞄准</span><span>点击伏身瞄准或轻点母球，从当前视线平滑伏身入位</span>
+            <span class="kbd">单指拖拽</span><span>环视转动视角；伏身调线；俯视点击或拖动球台瞄准</span>
             <span class="kbd">双指捏合</span><span>缩放镜头与侧看袋口；环视模式双指走动</span>
             <span class="kbd">左侧拉杆</span><span>下拉蓄力松开出杆，推回顶部或点取消</span>
             <span class="kbd">右下白球</span><span>展开调整击球点加塞与球杆仰角</span>
@@ -2642,14 +2645,16 @@ export class Hud {
             <span class="kbd">拖动摆球</span><span>自由球时拖动预览，点确认落位</span>
           `
           : `
-            <span class="kbd">左键拖拽 / A D</span><span>水平瞄准与视线高度 (按住 Shift 精调)</span>
+            <span class="kbd">W A S D / 拖拽</span><span>默认站立持杆环视漫游，直接查看皮头磨损与巧粉，按 T 随时擦粉</span>
+            <span class="kbd">2 / Space / E</span><span>从当前站位与视线伏身切入瞄准；再按 1 或 2 起身回到站立</span>
+            <span class="kbd">左键拖拽 / A D</span><span>伏身瞄准与视线高度 (按住 Shift 精调)</span>
             <span class="kbd">右键拖拽</span><span>围绕母球侧身观察袋口，松开回正</span>
-            <span class="kbd">拉杆 / Space</span><span>下拉蓄力松开出杆，右键或 Esc 取消</span>
+            <span class="kbd">拉杆 / Space</span><span>伏身状态下蓄力松开出杆，右键或 Esc 取消</span>
             <span class="kbd">F / C</span><span>贴杆聚焦瞄准 / 试杆预演节奏</span>
             <span class="kbd">G</span><span>切换手架 / 架杆器（自动 · 架杆 · 徒手）</span>
             <span class="kbd">I J K L / X</span><span>调整高低杆与左右塞 / 归中</span>
-            <span class="kbd">Q / E</span><span>抬高 / 降低球杆仰角</span>
-            <span class="kbd">1 / 2 / Tab</span><span>环视 / 伏身瞄准（等待时导播）/ 俯视全局</span>
+            <span class="kbd">Q / E</span><span>伏身时抬高 / 降低球杆仰角</span>
+            <span class="kbd">1 / 2 / Tab</span><span>站立环视 / 伏身瞄准（等待时手动切导播）/ 俯视全局</span>
             <span class="kbd">5 - 9</span><span>发送表情（催促 / 嘲讽 / 鼓掌 / 摊手 / 摆手致歉）</span>
             <span class="kbd">[ / ]</span><span>回合外干扰：目标球旁吐薄烟 / 袋口抖蓝粉</span>
             <span class="kbd">R / Z</span><span>回放上一杆 / 练习模式撤销</span>

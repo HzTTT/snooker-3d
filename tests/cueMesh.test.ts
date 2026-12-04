@@ -376,3 +376,83 @@ test('disposeMaterials and CueView never dispose shared cached cue textures', ()
     assert.equal(sharedDisposeCalls, sharedTextures.length, 'disposeCueSurfaceMapCache should dispose cached textures');
   });
 });
+
+test('CueView tipHealth and chalkLevel drive diegetic dome/tip geometry and glazed leather materials across all tiers', () => {
+  for (const tier of ['fast', 'standard', 'physical'] as const) {
+    const cue = new CueView(tier, 1, 'classic', 'room', 1);
+    const tipMesh = cue.group.children[2] as THREE.Mesh;
+    const domeMesh = cue.group.children[3] as THREE.Mesh;
+    const [, , tipMat, domeMat] = cue.getMaterials();
+
+    cue.setChalkLevel(0);
+    cue.setTipHealth(1);
+    assert.equal(cue.getTipHealth(), 1);
+    assert.equal(domeMesh.scale.y, 1);
+    assert.equal(tipMesh.scale.x, 1);
+    const freshRoughness = domeMat instanceof THREE.MeshStandardMaterial ? domeMat.roughness : null;
+    const freshTipRoughness = tipMat instanceof THREE.MeshStandardMaterial ? tipMat.roughness : null;
+    const freshDomeLuma =
+      domeMat instanceof THREE.MeshStandardMaterial || domeMat instanceof THREE.MeshLambertMaterial
+        ? domeMat.color.r + domeMat.color.g + domeMat.color.b
+        : 0;
+
+    cue.setTipHealth(0);
+    assert.equal(cue.getTipHealth(), 0);
+    assert.ok(domeMesh.scale.y < 0.5, `${tier}: worn dome must flatten, got ${domeMesh.scale.y}`);
+    assert.ok(tipMesh.scale.x > 1.1, `${tier}: worn tip must mushroom radially, got ${tipMesh.scale.x}`);
+
+    const tipTopY = -TIP_LEN + (TIP_LEN - TIP_CROWN_S) * tipMesh.scale.y;
+    const domeBaseY = domeMesh.position.y + (-TIP_CROWN_S) * domeMesh.scale.y;
+    assert.ok(Math.abs(domeBaseY - tipTopY) < 1e-6, `${tier}: dome base must stay flush on tip top`);
+
+    if (domeMat instanceof THREE.MeshStandardMaterial && freshRoughness !== null) {
+      assert.ok(domeMat.roughness < freshRoughness - 0.3, `${tier}: worn dry dome must glaze`);
+    }
+    if (tipMat instanceof THREE.MeshStandardMaterial && freshTipRoughness !== null) {
+      assert.ok(tipMat.roughness < freshTipRoughness - 0.3, `${tier}: worn tip leather must burnish`);
+    }
+    if (domeMat instanceof THREE.MeshStandardMaterial || domeMat instanceof THREE.MeshLambertMaterial) {
+      const wornDomeLuma = domeMat.color.r + domeMat.color.g + domeMat.color.b;
+      assert.ok(wornDomeLuma < freshDomeLuma, `${tier}: worn bare tip must darken`);
+    }
+
+    cue.dispose();
+  }
+});
+
+test('CueView addressCarryViewmodel and addressBlendedCarryToTable frame tip in front of camera and blend smoothly', () => {
+  const cue = new CueView('standard', 1, 'classic', 'room', 1);
+  const camera = new THREE.PerspectiveCamera(52, 16 / 9, 0.02, 40);
+  camera.position.set(-2.2, 0.84, 0);
+  camera.lookAt(0, 0.026, 0);
+  camera.updateMatrixWorld();
+
+  const sway = { idleClock: 0.4, walkPhase: 1.1, walkSpeed: 1.2, pitch: -0.34 };
+  const carry = cue.addressCarryViewmodel(camera, sway);
+  assert.equal(cue.group.visible, true);
+
+  const camForward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion).normalize();
+  const toTip = new THREE.Vector3().subVectors(carry.tipWorld, camera.position);
+  assert.ok(toTip.dot(camForward) > 0.2 && toTip.dot(camForward) < 0.6, 'carry tip must sit in near foreground');
+  assert.ok(carry.axisWorld.dot(camForward) < -0.2, 'carry tip crown must angle toward the camera');
+
+  const ndc = carry.tipWorld.clone().project(camera);
+  assert.ok(Math.abs(ndc.x) < 0.9 && Math.abs(ndc.y) < 0.9, `carry tip must stay inside viewport NDC: (${ndc.x}, ${ndc.y})`);
+
+  const tablePose = { x: -0.5, z: 0, dx: 1, dz: 0, el: 0.04, oa: 0, ob: 0, pull: 0.02 };
+  cue.address(tablePose);
+  const tableTip = cue.group.position.clone();
+
+  cue.addressBlendedCarryToTable(camera, sway, tablePose, 0);
+  assert.ok(cue.group.position.distanceTo(carry.tipWorld) < 1e-5);
+
+  cue.addressBlendedCarryToTable(camera, sway, tablePose, 0.5);
+  const midDistToCarry = cue.group.position.distanceTo(carry.tipWorld);
+  const midDistToTable = cue.group.position.distanceTo(tableTip);
+  assert.ok(midDistToCarry > 0.1 && midDistToTable > 0.1, 'midpoint blend must lie strictly between carry and table pose');
+
+  cue.addressBlendedCarryToTable(camera, sway, tablePose, 1);
+  assert.ok(cue.group.position.distanceTo(tableTip) < 1e-5);
+
+  cue.dispose();
+});

@@ -14,6 +14,7 @@ import { CuePreviewBaker } from './cuePreview.ts';
 import type { CuePreviewMap } from './cuePreview.ts';
 import { DisruptionEffects } from './disruptionEffects.ts';
 import { TableEffects } from './effects.ts';
+import { VIEWMODEL_LAYER } from './engine.ts';
 import type { Engine, MaterialTier, Quality, QualityName } from './engine.ts';
 import { createMaterials, disposeMaterials, setLightLevel, setVariantUniforms } from './materials.ts';
 import type { Materials } from './materials.ts';
@@ -61,6 +62,9 @@ export class Stage {
   private environment: THREE.WebGLRenderTarget | null = null;
   private envSize = 0;
   private cuePreviewBaker: CuePreviewBaker | null = null;
+  private viewmodelCueLayer = false;
+  private viewmodelHandLayer = false;
+  private viewmodelActive = false;
 
   constructor(engine: Engine) {
     this.engine = engine;
@@ -253,6 +257,40 @@ export class Stage {
 
   setHandGesture(gestureId: HandGestureId): void {
     this.bridgeHand.setGesture(gestureId);
+  }
+
+  setFirstPersonViewmodelMode(opts: { cue: boolean; hand: boolean; fovBlend?: number }): void {
+    const cueLayer = opts.cue ? VIEWMODEL_LAYER : 0;
+    const handLayer = opts.hand ? VIEWMODEL_LAYER : 0;
+    if (opts.cue !== this.viewmodelCueLayer) {
+      this.viewmodelCueLayer = opts.cue;
+      this.cue.group.traverse((obj) => {
+        obj.layers.set(cueLayer);
+      });
+      this.cue.setCastShadow(!opts.cue);
+    }
+    if (opts.hand !== this.viewmodelHandLayer || opts.hand) {
+      this.viewmodelHandLayer = opts.hand;
+      this.bridgeHand.group.traverse((obj) => {
+        if (obj.layers.mask !== (1 << handLayer)) {
+          obj.layers.set(handLayer);
+        }
+      });
+    }
+    this.viewmodelActive = opts.cue || opts.hand;
+    this.engine.setViewmodelState(this.viewmodelActive, opts.fovBlend ?? 0);
+  }
+
+  isViewmodelActive(): boolean {
+    return this.viewmodelActive;
+  }
+
+  private enableViewmodelLighting(): void {
+    this.scene.traverse((obj) => {
+      if (obj instanceof THREE.Light) {
+        obj.layers.enable(VIEWMODEL_LAYER);
+      }
+    });
   }
 
   setRivalName(name: string): void {
@@ -478,6 +516,7 @@ export class Stage {
       hemi.color.setHex(0x9a8f82);
       hemi.groundColor.setHex(0x523b2a);
     }
+    this.enableViewmodelLighting();
   }
 
   private captureEnvironment(size: number): void {
