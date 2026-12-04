@@ -120,7 +120,14 @@ import {
   parseBridgeAccessory,
 } from './bridge.ts';
 import type { BridgeAccessoryId, BridgePlacement, BridgePosture, RestPreference } from './bridge.ts';
-import { CameraRig } from './camera.ts';
+import {
+  CameraRig,
+  normalizeWatchStance,
+  resolveWatchReturnStance,
+  resolveWatchStrokeStanceMode,
+  resolveWatchStrokeStartMode,
+  shouldStartStrokeFollow,
+} from './camera.ts';
 import { ChalkMotion } from './chalkMotion.ts';
 import type { ChalkFrame } from './chalkMotion.ts';
 import {
@@ -309,6 +316,7 @@ export class SnookerApp {
   private players: PlayerInfo[] = [];
   private spectators: SpectatorInfo[] = [];
   private spectatorStance: SpectatorStance = 'broadcast';
+  private waitStance: WaitStance = 'broadcast';
   private pendingOnlineKind: OnlineConnectAction['kind'] | null = null;
   private game: GameState | null = null;
   private phase: PlayPhase = { kind: 'wait', stance: 'broadcast', aiThinking: false };
@@ -1144,6 +1152,10 @@ export class SnookerApp {
     return this.phase.kind === 'stroke' && this.phase.replay ? this.phase.seat : this.seat;
   }
 
+  private isWatchingOtherStroke(seat: number, replay: boolean): boolean {
+    return !replay && (this.role === 'spectator' || seat !== this.seat);
+  }
+
   private syncAvatarPool(): void {
     if (this.screen !== 'table' || this.isSoloMode()) {
       this.stage.avatars.hideAll();
@@ -1219,6 +1231,7 @@ export class SnookerApp {
   }
 
   private resetTransientState(): void {
+    this.waitStance = 'broadcast';
     this.phase = { kind: 'wait', stance: 'broadcast', aiThinking: false };
     this.feather.stop();
     this.chalkMotion.stopImmediate();
@@ -2075,7 +2088,7 @@ export class SnookerApp {
       if (this.players[state.turn]?.name) {
         this.stage.setRivalName(this.players[state.turn].name);
       }
-      const nextStance: SpectatorStance = resetCamera ? 'broadcast' : this.spectatorStance;
+      const nextStance: SpectatorStance = resolveWatchReturnStance(this.spectatorStance, resetCamera);
       this.spectatorStance = nextStance;
       this.phase = { kind: 'spectate', stance: nextStance };
       const cueX = state.on[CUE] ? state.xz[0] : tableSpec.lineX;
@@ -2097,20 +2110,24 @@ export class SnookerApp {
       }
       const cueX = state.on[CUE] ? state.xz[0] : tableSpec.lineX;
       const cueZ = state.on[CUE] ? state.xz[1] : 0;
+      const nextStance: WaitStance = resolveWatchReturnStance(this.waitStance, resetCamera);
+      this.waitStance = nextStance;
       this.phase = {
         kind: 'wait',
-        stance: 'broadcast',
+        stance: nextStance,
         aiThinking: this.mode === 'ai' || this.mode === 'tour',
       };
       if (resetCamera) {
         this.cameraRig.standBehind(cueX, cueZ, 0);
       }
       this.cameraRig.setBroadcastTarget(cueX, cueZ, 1, 0, false);
-      this.cameraRig.mode = 'broadcast';
+      this.cameraRig.mode = nextStance;
       this.syncAvatarPool();
       this.syncHud();
       return;
     }
+
+    this.waitStance = 'broadcast';
 
     if (
       state.canPutBack &&
@@ -2236,7 +2253,7 @@ export class SnookerApp {
       this.cancelChalk();
     }
     if (this.phase.kind === 'spectate') {
-      const next: SpectatorStance = stance === 'down' ? 'broadcast' : stance;
+      const next = normalizeWatchStance(stance);
       this.spectatorStance = next;
       this.phase = { kind: 'spectate', stance: next };
       this.cameraRig.mode = next;
@@ -2257,11 +2274,11 @@ export class SnookerApp {
       this.cameraRig.mode = aimStance;
       this.syncHud();
     } else if (this.phase.kind === 'wait') {
-      const next: WaitStance =
-        stance === 'overhead' ? 'overhead' : stance === 'walk' ? 'walk' : 'broadcast';
+      const next = normalizeWatchStance(stance);
       if (next !== 'walk') {
         this.cancelChalk();
       }
+      this.waitStance = next;
       this.phase = { ...this.phase, stance: next };
       this.cameraRig.mode = next;
       this.syncHud();
@@ -2269,19 +2286,25 @@ export class SnookerApp {
       this.cameraRig.mode = stance === 'overhead' ? 'overhead' : 'place';
       this.syncHud();
     } else if (this.phase.kind === 'stroke') {
-      if (this.role === 'spectator') {
-        const next: SpectatorStance = stance === 'down' ? 'broadcast' : stance;
-        this.spectatorStance = next;
-        if (next === 'overhead' || next === 'walk') {
-          this.cameraRig.mode = next;
-        } else if (this.strokePreState) {
+      if (this.isWatchingOtherStroke(this.phase.seat, this.phase.replay)) {
+        const next = normalizeWatchStance(stance);
+        if (this.role === 'spectator') {
+          this.spectatorStance = next;
+        } else {
+          this.waitStance = next;
+        }
+        const nextMode = resolveWatchStrokeStanceMode({
+          nextStance: next,
+          strokeFollowStarted: this.strokeFollowStarted,
+          hasStrokePreState: this.strokePreState !== null,
+        });
+        if (nextMode === 'follow' && this.strokePreState) {
           const { cmd } = this.phase;
           const cx = this.strokePreState.inHand && cmd.cue ? cmd.cue[0] : this.strokePreState.xz[0];
           const cz = this.strokePreState.inHand && cmd.cue ? cmd.cue[1] : this.strokePreState.xz[1];
           this.cameraRig.beginShotFollow(cx, cz, cmd.shot.dx, cmd.shot.dz, 0.72);
-          this.strokeFollowStarted = true;
         } else {
-          this.cameraRig.mode = 'broadcast';
+          this.cameraRig.mode = nextMode;
         }
         this.syncHud();
         return;
@@ -2292,12 +2315,9 @@ export class SnookerApp {
         const { cmd } = this.phase;
         const cx = this.strokePreState.inHand && cmd.cue ? cmd.cue[0] : this.strokePreState.xz[0];
         const cz = this.strokePreState.inHand && cmd.cue ? cmd.cue[1] : this.strokePreState.xz[1];
-        const followSide = this.phase.seat !== this.seat && !this.phase.replay ? 0.72 : 0;
-        this.cameraRig.beginShotFollow(cx, cz, cmd.shot.dx, cmd.shot.dz, followSide);
-      } else if (this.phase.seat === this.seat || this.phase.replay) {
-        this.cameraRig.mode = 'down';
+        this.cameraRig.beginShotFollow(cx, cz, cmd.shot.dx, cmd.shot.dz, 0);
       } else {
-        this.cameraRig.mode = stance === 'walk' ? 'walk' : 'broadcast';
+        this.cameraRig.mode = 'down';
       }
       this.syncHud();
     }
@@ -3109,29 +3129,18 @@ export class SnookerApp {
       this.syncAvatarPool();
     }
 
-    if (this.role === 'spectator' && !replay) {
+    if (this.isWatchingOtherStroke(seat, replay)) {
+      const watchStance = this.role === 'spectator' ? this.spectatorStance : this.waitStance;
       this.cameraRig.setSightFocus(false);
       this.cameraRig.setBroadcastTarget(cx, cz, cmd.shot.dx, cmd.shot.dz, true);
-      if (this.spectatorStance === 'broadcast') {
-        this.cameraRig.mode = 'broadcast';
-      } else {
-        this.cameraRig.mode = this.spectatorStance;
-      }
+      this.cameraRig.mode = resolveWatchStrokeStartMode(watchStance);
     } else if (this.cameraRig.mode !== 'overhead') {
-      if (isFirstPersonStroke) {
-        this.aim.yaw = Math.atan2(cmd.shot.dz, cmd.shot.dx);
-        this.aim.el = el;
-        this.aim.oa = cmd.shot.oa;
-        this.aim.ob = cmd.shot.ob;
-        this.cameraRig.endPeek();
-        this.cameraRig.mode = 'down';
-      } else {
-        this.cameraRig.setSightFocus(false);
-        this.cameraRig.setBroadcastTarget(cx, cz, cmd.shot.dx, cmd.shot.dz, true);
-        if (this.cameraRig.mode !== 'walk') {
-          this.cameraRig.mode = 'broadcast';
-        }
-      }
+      this.aim.yaw = Math.atan2(cmd.shot.dz, cmd.shot.dx);
+      this.aim.el = el;
+      this.aim.oa = cmd.shot.oa;
+      this.aim.ob = cmd.shot.ob;
+      this.cameraRig.endPeek();
+      this.cameraRig.mode = 'down';
     }
 
     this.applyStrokeFrame(cmd, cx, cz, el, this.strokeMotion.step(0));
@@ -4288,11 +4297,16 @@ export class SnookerApp {
     if (!this.strokeFollowStarted && frame.cameraCanFollow) {
       this.strokeFollowStarted = true;
       this.cameraRig.setSightFocus(false);
+      const isWatchingOther = this.isWatchingOtherStroke(seat, replay);
+      const watchStance = this.role === 'spectator' ? this.spectatorStance : this.waitStance;
       if (
-        this.cameraRig.mode !== 'overhead' &&
-        !(this.role === 'spectator' && !replay && this.spectatorStance !== 'broadcast')
+        shouldStartStrokeFollow({
+          currentMode: this.cameraRig.mode,
+          isWatchingOther,
+          watchStance,
+        })
       ) {
-        const followSide = seat !== this.seat && !replay ? 0.72 : 0;
+        const followSide = isWatchingOther ? 0.72 : 0;
         this.cameraRig.beginShotFollow(cx, cz, cmd.shot.dx, cmd.shot.dz, followSide);
         this.syncHud();
       }
@@ -4985,20 +4999,25 @@ export class SnookerApp {
         this.lastLocalWalkX = walkX;
         this.lastLocalWalkZ = walkZ;
 
-        if (this.phase.kind === 'wait') {
+        if (
+          this.phase.kind === 'wait' ||
+          (this.phase.kind === 'stroke' && this.phase.seat !== this.seat && !this.phase.replay)
+        ) {
           const [ex, ey, ez] = this.cameraRig.getEyePosition();
           const [cx, cz] = this.activeCueXZ();
           const chVal = chalkActive && chalkFrame ? Number(chalkFrame.rubPhase.toFixed(3)) : undefined;
+          const isWalkingView =
+            this.phase.kind === 'wait' ? this.phase.stance === 'walk' : this.cameraRig.mode === 'walk';
           const waitActivity: AvatarActivity = chalkActive
             ? 'chalking'
-            : this.phase.stance === 'walk'
+            : isWalkingView
               ? walkMoved
                 ? 'walking'
                 : 'standing'
               : 'seated';
-          const px = this.phase.stance === 'walk' ? ex : walkX;
-          const pz = this.phase.stance === 'walk' ? ez : walkZ;
-          const pey = this.phase.stance === 'walk' ? ey : this.cameraRig.walkPos.y;
+          const px = isWalkingView ? ex : walkX;
+          const pz = isWalkingView ? ez : walkZ;
+          const pey = isWalkingView ? ey : this.cameraRig.walkPos.y;
           this.session.sendPresence({
             m: waitActivity,
             x: px,

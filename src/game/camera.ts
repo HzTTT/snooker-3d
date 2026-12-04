@@ -7,12 +7,52 @@ import { TABLE_SPECS } from '../../shared/variants.ts';
 import type { InHandZone, TableSpec } from '../../shared/variants.ts';
 import type { Stage } from '../render/stage.ts';
 import { TROPHY_TABLE_R, TROPHY_TABLE_X, TROPHY_TABLE_Z } from './smartZones.ts';
-import type { AimState } from './types.ts';
+import type { AimState, TableStance, WaitStance } from './types.ts';
 
 const ROOM_MARGIN = 0.42;
 const STAND_Y = 0.84;
 
 export type CameraMode = 'menu' | 'walk' | 'down' | 'overhead' | 'place' | 'follow' | 'broadcast';
+
+/** Normalizes any table stance selection into a valid non-hitting watch stance. */
+export function normalizeWatchStance(stance: TableStance): WaitStance {
+  if (stance === 'overhead') return 'overhead';
+  if (stance === 'walk') return 'walk';
+  return 'broadcast';
+}
+
+/** Resolves the watch stance when returning to a non-hitting phase after a shot or room sync. */
+export function resolveWatchReturnStance(current: WaitStance, resetCamera: boolean): WaitStance {
+  return resetCamera ? 'broadcast' : current;
+}
+
+/** Resolves the initial camera mode when another player begins a stroke. */
+export function resolveWatchStrokeStartMode(watchStance: WaitStance): CameraMode {
+  return watchStance;
+}
+
+/** Returns whether cue-ball impact should transition the camera into shot-follow mode. */
+export function shouldStartStrokeFollow(params: {
+  readonly currentMode: CameraMode;
+  readonly isWatchingOther: boolean;
+  readonly watchStance: WaitStance;
+}): boolean {
+  if (params.currentMode === 'overhead') return false;
+  if (!params.isWatchingOther) return true;
+  return params.watchStance === 'broadcast' && params.currentMode === 'broadcast';
+}
+
+/** Resolves the target camera mode when toggling watch stance mid-stroke. */
+export function resolveWatchStrokeStanceMode(params: {
+  readonly nextStance: WaitStance;
+  readonly strokeFollowStarted: boolean;
+  readonly hasStrokePreState: boolean;
+}): CameraMode {
+  if (params.nextStance === 'overhead' || params.nextStance === 'walk') {
+    return params.nextStance;
+  }
+  return params.strokeFollowStarted && params.hasStrokePreState ? 'follow' : 'broadcast';
+}
 
 export interface BroadcastCameraParams {
   readonly cueX: number;
