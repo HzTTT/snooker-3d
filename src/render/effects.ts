@@ -20,26 +20,45 @@ interface ChalkParticle {
   r: number;
   g: number;
   b: number;
+  peakAlpha: number;
+  baseSize: number;
   gravityScale: number;
 }
 
-function softDotTexture(): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 64;
-  c.height = 64;
-  const ctx = c.getContext('2d');
-  if (ctx) {
-    const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
-    g.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
-    g.addColorStop(0.45, 'rgba(255, 255, 255, 0.48)');
-    g.addColorStop(1, 'rgba(255, 255, 255, 0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 64, 64);
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+const CHALK_VERT = /* glsl */ `
+attribute float aAlpha;
+attribute float aSize;
+varying float vAlpha;
+varying vec3 vColor;
+uniform float uPixelRatio;
+uniform vec3 uCameraPos;
+
+void main() {
+  vColor = color;
+  vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+  float dist = max(0.05, -mvPos.z);
+  float camDist = length(position - uCameraPos);
+  float nearFade = smoothstep(0.28, 0.72, camDist);
+  vAlpha = aAlpha * nearFade;
+  gl_PointSize = clamp((aSize * uPixelRatio * 460.0) / dist, 2.5, 160.0);
+  gl_Position = projectionMatrix * mvPos;
 }
+`;
+
+const CHALK_FRAG = /* glsl */ `
+varying float vAlpha;
+varying vec3 vColor;
+
+void main() {
+  vec2 p = gl_PointCoord * 2.0 - 1.0;
+  float r2 = dot(p, p);
+  if (r2 >= 1.0) discard;
+  float soft = exp(-r2 * 2.1) * (1.0 - r2);
+  float alpha = vAlpha * soft;
+  if (alpha < 0.002) discard;
+  gl_FragColor = vec4(vColor, alpha);
+}
+`;
 
 function dZoneGeometry(dRadius: number): THREE.BufferGeometry {
   if (dRadius <= 0.001) return new THREE.BufferGeometry();
@@ -108,9 +127,14 @@ export class TableEffects {
 
   private readonly chalkPos = new Float32Array(MAX_CHALK * 3);
   private readonly chalkColors = new Float32Array(MAX_CHALK * 3);
+  private readonly chalkAlphas = new Float32Array(MAX_CHALK);
+  private readonly chalkSizes = new Float32Array(MAX_CHALK);
   private readonly chalkAttr: THREE.BufferAttribute;
   private readonly chalkColorAttr: THREE.BufferAttribute;
-  private readonly chalkMat: THREE.PointsMaterial;
+  private readonly chalkAlphaAttr: THREE.BufferAttribute;
+  private readonly chalkSizeAttr: THREE.BufferAttribute;
+  private readonly chalkMat: THREE.ShaderMaterial;
+  private readonly chalkPoints: THREE.Points;
   private readonly chalkPool: ChalkParticle[] = [];
   private readonly tmpChalkColor = new THREE.Color();
   private readonly aimGuidePos = new Float32Array(6);
@@ -271,7 +295,19 @@ export class TableEffects {
     }
 
     for (let i = 0; i < MAX_CHALK; i++) {
-      this.chalkPool.push({ life: 0, maxLife: 1, vx: 0, vy: 0, vz: 0, r: 0, g: 0, b: 0, gravityScale: 1 });
+      this.chalkPool.push({
+        life: 0,
+        maxLife: 1,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        r: 0,
+        g: 0,
+        b: 0,
+        peakAlpha: 0,
+        baseSize: 0.026,
+        gravityScale: 1,
+      });
       this.chalkPos[i * 3 + 1] = -10;
     }
     const chalkGeo = new THREE.BufferGeometry();
@@ -281,19 +317,29 @@ export class TableEffects {
     this.chalkColorAttr = new THREE.BufferAttribute(this.chalkColors, 3);
     this.chalkColorAttr.setUsage(THREE.DynamicDrawUsage);
     chalkGeo.setAttribute('color', this.chalkColorAttr);
-    this.chalkMat = new THREE.PointsMaterial({
-      size: 0.026,
-      map: softDotTexture(),
+    this.chalkAlphaAttr = new THREE.BufferAttribute(this.chalkAlphas, 1);
+    this.chalkAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+    chalkGeo.setAttribute('aAlpha', this.chalkAlphaAttr);
+    this.chalkSizeAttr = new THREE.BufferAttribute(this.chalkSizes, 1);
+    this.chalkSizeAttr.setUsage(THREE.DynamicDrawUsage);
+    chalkGeo.setAttribute('aSize', this.chalkSizeAttr);
+    this.chalkMat = new THREE.ShaderMaterial({
+      vertexShader: CHALK_VERT,
+      fragmentShader: CHALK_FRAG,
       transparent: true,
-      opacity: 0.52,
       vertexColors: true,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      blending: THREE.NormalBlending,
+      uniforms: {
+        uPixelRatio: { value: typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1 },
+        uCameraPos: { value: new THREE.Vector3() },
+      },
     });
-    const chalkPoints = new THREE.Points(chalkGeo, this.chalkMat);
-    chalkPoints.frustumCulled = false;
-    chalkPoints.renderOrder = 4;
-    this.group.add(chalkPoints);
+    this.chalkPoints = new THREE.Points(chalkGeo, this.chalkMat);
+    this.chalkPoints.frustumCulled = false;
+    this.chalkPoints.visible = false;
+    this.chalkPoints.renderOrder = 4;
+    this.group.add(this.chalkPoints);
   }
 
   private buildTargetRings(count: number): void {
@@ -470,18 +516,25 @@ export class TableEffects {
       p.vx = dx * spd * 0.45 + Math.cos(angle) * rad;
       p.vy = 0.06 + Math.random() * (miscue ? 0.32 : 0.16);
       p.vz = dz * spd * 0.45 + Math.sin(angle) * rad;
-      p.r = Math.min(1, this.tmpChalkColor.r * shade);
-      p.g = Math.min(1, this.tmpChalkColor.g * shade);
-      p.b = Math.min(1, this.tmpChalkColor.b * shade);
+      p.r = Math.min(0.84, this.tmpChalkColor.r * shade);
+      p.g = Math.min(0.84, this.tmpChalkColor.g * shade);
+      p.b = Math.min(0.84, this.tmpChalkColor.b * shade);
       p.maxLife = 0.35 + Math.random() * 0.45;
       p.life = p.maxLife;
+      p.peakAlpha = 0.38;
+      p.baseSize = 0.028;
       p.gravityScale = 1;
       this.chalkColors[idx * 3] = p.r;
       this.chalkColors[idx * 3 + 1] = p.g;
       this.chalkColors[idx * 3 + 2] = p.b;
+      this.chalkAlphas[idx] = p.peakAlpha;
+      this.chalkSizes[idx] = p.baseSize;
     }
+    this.chalkPoints.visible = true;
     this.chalkAttr.needsUpdate = true;
     this.chalkColorAttr.needsUpdate = true;
+    this.chalkAlphaAttr.needsUpdate = true;
+    this.chalkSizeAttr.needsUpdate = true;
   }
 
   emitChalkRub(
@@ -504,25 +557,32 @@ export class TableEffects {
       const angle = Math.random() * Math.PI * 2;
       const rad = 0.012 + Math.random() * 0.04;
       const inherit = 0.35 + Math.random() * 0.3;
-      const shade = 0.85 + Math.random() * 0.2;
+      const shade = 0.72 + Math.random() * 0.16;
       this.chalkPos[idx * 3] = x + (Math.random() - 0.5) * 0.014;
       this.chalkPos[idx * 3 + 1] = y + (Math.random() - 0.5) * 0.012;
       this.chalkPos[idx * 3 + 2] = z + (Math.random() - 0.5) * 0.014;
       p.vx = vx * inherit + Math.cos(angle) * rad;
       p.vy = vy * inherit - 0.015 + Math.random() * 0.045;
       p.vz = vz * inherit + Math.sin(angle) * rad;
-      p.r = Math.min(1, this.tmpChalkColor.r * shade);
-      p.g = Math.min(1, this.tmpChalkColor.g * shade);
-      p.b = Math.min(1, this.tmpChalkColor.b * shade);
+      p.r = Math.min(0.84, this.tmpChalkColor.r * shade);
+      p.g = Math.min(0.84, this.tmpChalkColor.g * shade);
+      p.b = Math.min(0.84, this.tmpChalkColor.b * shade);
       p.maxLife = 0.45 + Math.random() * 0.4;
       p.life = p.maxLife;
+      p.peakAlpha = 0.34;
+      p.baseSize = 0.025;
       p.gravityScale = 1;
       this.chalkColors[idx * 3] = p.r;
       this.chalkColors[idx * 3 + 1] = p.g;
       this.chalkColors[idx * 3 + 2] = p.b;
+      this.chalkAlphas[idx] = p.peakAlpha;
+      this.chalkSizes[idx] = p.baseSize;
     }
+    this.chalkPoints.visible = true;
     this.chalkAttr.needsUpdate = true;
     this.chalkColorAttr.needsUpdate = true;
+    this.chalkAlphaAttr.needsUpdate = true;
+    this.chalkSizeAttr.needsUpdate = true;
   }
 
   emitPocketChalkCloud(
@@ -532,37 +592,66 @@ export class TableEffects {
     colorHex: number = this.defaultChalkColor,
     count = 72,
     durationScale = 1,
+    opticalDepthCap = 0.34,
   ): void {
     const n = Math.max(0, Math.min(MAX_CHALK, Math.floor(count)));
     if (n === 0) return;
     const durScale = Math.max(0.45, Math.min(1.2, durationScale));
+    const cap = Math.min(0.42, Math.max(0.08, Number.isFinite(opticalDepthCap) ? opticalDepthCap : 0.34));
+    const maxTotalOpacity = Math.min(0.34, 1 - Math.exp(-cap));
+    const perParticlePeak = Math.min(0.115, maxTotalOpacity / 2.8);
     this.setPowderTint(colorHex);
     for (let i = 0; i < n; i++) {
       const idx = this.chalkCursor;
       this.chalkCursor = (this.chalkCursor + 1) % MAX_CHALK;
       const p = this.chalkPool[idx];
       const angle = Math.random() * Math.PI * 2;
-      const offsetR = Math.random() * 0.12;
-      const spd = 0.025 + Math.random() * 0.07;
-      const shade = 0.62 + Math.random() * 0.25;
+      const offsetR = Math.random() * 0.11;
+      const spd = 0.022 + Math.random() * 0.06;
+      const shade = 0.56 + Math.random() * 0.2;
       this.chalkPos[idx * 3] = x + Math.cos(angle) * offsetR;
-      this.chalkPos[idx * 3 + 1] = y + 0.016 + Math.random() * 0.115;
+      this.chalkPos[idx * 3 + 1] = y + 0.016 + Math.random() * 0.11;
       this.chalkPos[idx * 3 + 2] = z + Math.sin(angle) * offsetR;
       p.vx = Math.cos(angle) * spd;
-      p.vy = 0.015 + Math.random() * 0.036;
+      p.vy = 0.014 + Math.random() * 0.032;
       p.vz = Math.sin(angle) * spd;
-      p.r = Math.min(1, this.tmpChalkColor.r * shade);
-      p.g = Math.min(1, this.tmpChalkColor.g * shade);
-      p.b = Math.min(1, this.tmpChalkColor.b * shade);
+      p.r = Math.min(0.8, this.tmpChalkColor.r * shade);
+      p.g = Math.min(0.8, this.tmpChalkColor.g * shade);
+      p.b = Math.min(0.84, this.tmpChalkColor.b * shade);
       p.maxLife = (2.15 + Math.random() * 0.75) * durScale;
       p.life = p.maxLife;
+      p.peakAlpha = perParticlePeak * (0.82 + Math.random() * 0.3);
+      p.baseSize = 0.058 + Math.random() * 0.042;
       p.gravityScale = 0.14;
       this.chalkColors[idx * 3] = p.r;
       this.chalkColors[idx * 3 + 1] = p.g;
       this.chalkColors[idx * 3 + 2] = p.b;
+      this.chalkAlphas[idx] = p.peakAlpha;
+      this.chalkSizes[idx] = p.baseSize;
     }
+    this.chalkPoints.visible = true;
     this.chalkAttr.needsUpdate = true;
     this.chalkColorAttr.needsUpdate = true;
+    this.chalkAlphaAttr.needsUpdate = true;
+    this.chalkSizeAttr.needsUpdate = true;
+  }
+
+  setPixelRatio(pixelRatio: number): void {
+    const pr = Number.isFinite(pixelRatio) && pixelRatio > 0 ? Math.min(2.5, pixelRatio) : 1;
+    this.chalkMat.uniforms.uPixelRatio.value = pr;
+  }
+
+  clearChalkPool(): void {
+    for (let i = 0; i < MAX_CHALK; i++) {
+      this.chalkPool[i].life = 0;
+      this.chalkPos[i * 3 + 1] = -10;
+      this.chalkAlphas[i] = 0;
+      this.chalkSizes[i] = 0;
+    }
+    this.chalkPoints.visible = false;
+    this.chalkAttr.needsUpdate = true;
+    this.chalkAlphaAttr.needsUpdate = true;
+    this.chalkSizeAttr.needsUpdate = true;
   }
 
   flashPocket(pocketId: number): void {
@@ -571,8 +660,12 @@ export class TableEffects {
     }
   }
 
-  update(dt: number): void {
-    this.clock += dt;
+  update(dt: number, cameraPos?: THREE.Vector3): void {
+    const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(0.1, dt) : 0;
+    this.clock += safeDt;
+    if (cameraPos) {
+      (this.chalkMat.uniforms.uCameraPos.value as THREE.Vector3).copy(cameraPos);
+    }
     const pulse = 1 + 0.08 * Math.sin(this.clock * 4.5);
     if (this.placeRing.visible) this.placeRing.scale.setScalar(pulse);
     if (this.targetZoneGroup.visible) {
@@ -592,7 +685,7 @@ export class TableEffects {
         ring.visible = false;
         continue;
       }
-      const next = Math.max(0, t - dt);
+      const next = Math.max(0, t - safeDt);
       this.pocketTimers[i] = next;
       const frac = next / 0.65;
       ring.visible = next > 0;
@@ -601,33 +694,39 @@ export class TableEffects {
     }
 
     let anyChalk = false;
-    const drag = Math.exp(-3.4 * dt);
+    let aliveCount = 0;
+    const drag = Math.exp(-3.4 * safeDt);
     for (let i = 0; i < MAX_CHALK; i++) {
       const p = this.chalkPool[i];
       if (p.life <= 0) continue;
-      p.life -= dt;
+      p.life -= safeDt;
       if (p.life <= 0) {
         this.chalkPos[i * 3 + 1] = -10;
-        this.chalkColors[i * 3] = 0;
-        this.chalkColors[i * 3 + 1] = 0;
-        this.chalkColors[i * 3 + 2] = 0;
+        this.chalkAlphas[i] = 0;
+        this.chalkSizes[i] = 0;
       } else {
-        this.chalkPos[i * 3] += p.vx * dt;
-        this.chalkPos[i * 3 + 1] = Math.max(0.005, this.chalkPos[i * 3 + 1] + p.vy * dt);
-        this.chalkPos[i * 3 + 2] += p.vz * dt;
+        this.chalkPos[i * 3] += p.vx * safeDt;
+        this.chalkPos[i * 3 + 1] = Math.max(0.005, this.chalkPos[i * 3 + 1] + p.vy * safeDt);
+        this.chalkPos[i * 3 + 2] += p.vz * safeDt;
         p.vx *= drag;
-        p.vy = p.vy * drag - 0.15 * p.gravityScale * dt;
+        p.vy = p.vy * drag - 0.15 * p.gravityScale * safeDt;
         p.vz *= drag;
         const fade = Math.max(0, p.life / p.maxLife);
-        this.chalkColors[i * 3] = p.r * fade;
-        this.chalkColors[i * 3 + 1] = p.g * fade;
-        this.chalkColors[i * 3 + 2] = p.b * fade;
+        this.chalkColors[i * 3] = p.r;
+        this.chalkColors[i * 3 + 1] = p.g;
+        this.chalkColors[i * 3 + 2] = p.b;
+        this.chalkAlphas[i] = p.peakAlpha * fade;
+        this.chalkSizes[i] = p.baseSize * (1 + (1 - fade) * 0.85);
+        aliveCount++;
       }
       anyChalk = true;
     }
+    this.chalkPoints.visible = aliveCount > 0;
     if (anyChalk) {
       this.chalkAttr.needsUpdate = true;
       this.chalkColorAttr.needsUpdate = true;
+      this.chalkAlphaAttr.needsUpdate = true;
+      this.chalkSizeAttr.needsUpdate = true;
     }
   }
 }

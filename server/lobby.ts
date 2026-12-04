@@ -108,6 +108,7 @@ export interface OnlineMatchEvent {
 export interface LobbyHooks {
   resolvePlayerRating?(name: string, variant: GameVariant): number;
   resolvePlayerCueBag?(name: string, requested: CueBagSpec): CueBagSpec;
+  resolvePlayerCigarette?(name: string, requested?: CigaretteBrandId): CigaretteBrandId;
   resolvePlayerMaintenance?(name: string): CueMaintenanceState;
   onOnlineShot?(event: OnlineShotEvent): void;
   onOnlineFrame?(event: OnlineFrameEvent): void;
@@ -364,11 +365,24 @@ export class Lobby {
       if (!me) return;
       if (msg.cueStyle !== undefined) me.cueStyle = msg.cueStyle;
       if (msg.cigaretteId !== undefined) {
-        me.cigaretteId = msg.cigaretteId;
+        const resolvedCig = this.resolveSeatCigarette(me.name, msg.cigaretteId);
+        me.cigaretteId = resolvedCig;
         const cur = room.disruptionSeats[seat];
-        if (!cur || cur.puffsRemaining === cur.puffsTotal) {
-          room.disruptionSeats[seat] = createSeatDisruptionState(msg.cigaretteId);
+        if (!cur || (!cur.stubbedOut && cur.puffsRemaining === cur.puffsTotal)) {
+          const nextState = createSeatDisruptionState(resolvedCig, room.setupMode);
+          room.disruptionSeats[seat] = {
+            ...nextState,
+            lastActionAt: cur?.lastActionAt ?? 0,
+            busyUntil: cur?.busyUntil ?? 0,
+          };
         }
+        this.broadcast(room, {
+          t: 'players',
+          players: this.players(room),
+          disruptionSeats: room.disruptionSeats.map((s) => ({ ...s })),
+          serverNow: this.now(),
+        });
+        return;
       }
       this.broadcast(room, { t: 'players', players: this.players(room) });
       return;
@@ -494,6 +508,7 @@ export class Lobby {
           t: 'chalk',
           seat,
           chalk: next,
+          chalkStock: match.state.chalkStock?.[seat] ?? CHALK_STOCK_INITIAL,
         });
         return;
       }
@@ -501,6 +516,10 @@ export class Lobby {
         const kind = msg.kind;
         if (kind !== 'smoke' && kind !== 'chalk_dust') {
           this.fail(conn, 'bad');
+          return;
+        }
+        if (this.now() < room.busyUntil) {
+          conn.send({ t: 'reject', state: match.state });
           return;
         }
         const targetBall =
@@ -525,6 +544,7 @@ export class Lobby {
         const tableSpec = resolveTableSpec(room.variant, room.tableTier);
         const chalkColorHex = getChalkBrand(room.seatBags[seat]?.chalkId).color;
         const chalkStock = match.state.chalkStock?.[seat] ?? CHALK_STOCK_INITIAL;
+        const nowMs = this.now();
         const validated = validateAndConsumeDisruption({
           seat,
           kind: kind as DisruptionKind,
@@ -539,7 +559,9 @@ export class Lobby {
           on: match.state.on,
           spec: tableSpec,
           sight,
-          nowMs: this.now(),
+          nowMs,
+          allowShooterSelf: false,
+          setupMode: room.setupMode,
           preferredBall: targetBall,
           preferredPocket: pocketId,
         });
@@ -558,6 +580,7 @@ export class Lobby {
           event: validated.event,
           seatState: validated.nextSeatState,
           chalkStock: match.state.chalkStock?.slice(),
+          serverNow: nowMs,
         });
         return;
       }
@@ -599,6 +622,7 @@ export class Lobby {
             room.disruptionSeats = createSeatDisruptionStates(
               room.playerCount,
               room.seats.map((s) => s?.cigaretteId ?? DEFAULT_CIGARETTE_ID),
+              room.setupMode,
             );
             room.shooterDr = createInitialDrState(state.turn);
             this.broadcast(room, { t: 'frame', state });
@@ -747,6 +771,15 @@ export class Lobby {
     return cleanCueBag(this.hooks.resolvePlayerCueBag(playerName, cleaned));
   }
 
+  private resolveSeatCigarette(playerName: string, raw: unknown): CigaretteBrandId {
+    const requested = isCigaretteBrandId(raw) ? raw : undefined;
+    if (!this.hooks.resolvePlayerCigarette) {
+      return requested ?? DEFAULT_CIGARETTE_ID;
+    }
+    const authorized = this.hooks.resolvePlayerCigarette(playerName, requested);
+    return isCigaretteBrandId(authorized) ? authorized : DEFAULT_CIGARETTE_ID;
+  }
+
   private resolveSeatMaintenance(playerName: string): CueMaintenanceState {
     if (!this.hooks.resolvePlayerMaintenance) return { ...FULL_CUE_MAINTENANCE };
     return { ...normalizeMaintenanceState(this.hooks.resolvePlayerMaintenance(playerName)) };
@@ -785,6 +818,7 @@ export class Lobby {
       players: this.players(room),
       spectators: this.spectators(room),
       state: room.match?.state ?? null,
+      serverNow: this.now(),
     };
     if (room.presences.some((p) => p !== null)) {
       msg.presences = room.presences.slice();
@@ -814,6 +848,7 @@ export class Lobby {
       players: this.players(room),
       spectators: this.spectators(room),
       state: room.match?.state ?? null,
+      serverNow: this.now(),
     };
     if (room.presences.some((p) => p !== null)) {
       msg.presences = room.presences.slice();
@@ -905,6 +940,10 @@ export class Lobby {
     } while (this.rooms.has(code));
     const seats = new Array<Seat | null>(playerCount).fill(null);
     const hostName = cleanName(msg.name, 0);
+    const hostCig =
+      msg.cigaretteId !== undefined || this.hooks.resolvePlayerCigarette
+        ? this.resolveSeatCigarette(hostName, msg.cigaretteId)
+        : undefined;
     seats[0] = {
       name: hostName,
       token: randomBytes(16).toString('hex'),
@@ -912,7 +951,7 @@ export class Lobby {
       ready: false,
       lastEmoteAt: -Infinity,
       ...(isCueStyleId(msg.cueStyle) ? { cueStyle: msg.cueStyle } : {}),
-      ...(isCigaretteBrandId(msg.cigaretteId) ? { cigaretteId: msg.cigaretteId } : {}),
+      ...(hostCig !== undefined ? { cigaretteId: hostCig } : {}),
     };
     const seatBags: CueBagSpec[] = Array.from({ length: playerCount }, () => ({ ...DEFAULT_CUE_BAG }));
     seatBags[0] = this.resolveSeatCueBag(hostName, msg.cueBag);
@@ -937,6 +976,7 @@ export class Lobby {
       disruptionSeats: createSeatDisruptionStates(
         playerCount,
         seats.map((s) => s?.cigaretteId ?? DEFAULT_CIGARETTE_ID),
+        setupMode,
       ),
       shooterDr: createInitialDrState(0),
       spectators: new Map<Conn, Spectator>(),
@@ -977,6 +1017,10 @@ export class Lobby {
       return;
     }
     const joinName = cleanName(msg.name, slot);
+    const joinCig =
+      msg.cigaretteId !== undefined || this.hooks.resolvePlayerCigarette
+        ? this.resolveSeatCigarette(joinName, msg.cigaretteId)
+        : undefined;
     room.seats[slot] = {
       name: joinName,
       token: randomBytes(16).toString('hex'),
@@ -984,10 +1028,11 @@ export class Lobby {
       ready: false,
       lastEmoteAt: -Infinity,
       ...(isCueStyleId(msg.cueStyle) ? { cueStyle: msg.cueStyle } : {}),
-      ...(isCigaretteBrandId(msg.cigaretteId) ? { cigaretteId: msg.cigaretteId } : {}),
+      ...(joinCig !== undefined ? { cigaretteId: joinCig } : {}),
     };
     room.disruptionSeats[slot] = createSeatDisruptionState(
       room.seats[slot]?.cigaretteId ?? DEFAULT_CIGARETTE_ID,
+      room.setupMode,
     );
     room.seatBags[slot] = this.resolveSeatCueBag(joinName, msg.cueBag);
     room.seatMaintenance[slot] = this.resolveSeatMaintenance(joinName);
@@ -1014,6 +1059,7 @@ export class Lobby {
       room.disruptionSeats = createSeatDisruptionStates(
         room.playerCount,
         room.seats.map((s) => s?.cigaretteId ?? DEFAULT_CIGARETTE_ID),
+        room.setupMode,
       );
       room.shooterDr = createInitialDrState(room.match.state.turn);
       for (let i = 0; i < room.seats.length; i++) this.sendRoom(room, i);

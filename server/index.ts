@@ -157,6 +157,9 @@ function createProgressionHooks(store: ProfileStore): LobbyHooks {
     resolvePlayerCueBag(name, requested) {
       return store.resolveAuthorizedCueBag(name, requested);
     },
+    resolvePlayerCigarette(name, requested) {
+      return store.resolveAuthorizedCigarette(name, requested);
+    },
     resolvePlayerMaintenance(name) {
       return store.getPlayerMaintenance(name);
     },

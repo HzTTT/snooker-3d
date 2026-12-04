@@ -276,6 +276,10 @@ export class Stage {
       materialsRebuilt = true;
     }
 
+    this.disruption.applyQuality(q.materialTier);
+    const pr = this.engine.renderer?.getPixelRatio?.() ?? q.pixelRatio;
+    this.disruption.setPixelRatio(pr);
+    this.effects.setPixelRatio(pr);
     this.avatars.applyQuality(q.materialTier, q.textureScale, inferQualityName(q));
     this.balls.setContactShadowsVisible(q.materialTier !== 'physical');
     this.collectEnvMaterials();
@@ -331,6 +335,7 @@ export class Stage {
       ...this.rivalCue.getEnvMaterials(),
       ...this.bridgeHand.getEnvMaterials(),
       ...this.avatars.getEnvMaterials(),
+      ...this.disruption.getEnvMaterials(),
     ]) {
       if (m instanceof THREE.MeshStandardMaterial) list.push(m);
     }
@@ -506,5 +511,13 @@ export class Stage {
       m.envMap = target.texture;
       m.needsUpdate = true;
     }
+  }
+
+  dispose(): void {
+    this.disruption.dispose();
+    this.environment?.dispose();
+    this.cuePreviewBaker?.dispose();
+    this.rivalTag.material.map?.dispose();
+    this.rivalTag.material.dispose();
   }
 }

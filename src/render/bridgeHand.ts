@@ -82,6 +82,7 @@ interface HandMaterials {
   beadCord: THREE.Material;
   jade: THREE.Material;
   cigFilter: THREE.Material;
+  cigBand: THREE.Material;
   cigPaper: THREE.Material;
   cigChar: THREE.Material;
   cigAsh: THREE.Material;
@@ -856,6 +857,7 @@ function createHandMaterials(
       beadCord: new THREE.MeshLambertMaterial({ color: 0x1a120e }),
       jade: new THREE.MeshPhongMaterial({ color: 0x1c9b5e, specular: 0xb6f8d4, shininess: 125 }),
       cigFilter: new THREE.MeshLambertMaterial({ color: 0xc98a4b }),
+      cigBand: new THREE.MeshLambertMaterial({ color: 0xc9a24b }),
       cigPaper: new THREE.MeshLambertMaterial({ color: 0xf0ebe2 }),
       cigChar: new THREE.MeshLambertMaterial({ color: 0x242120 }),
       cigAsh: new THREE.MeshLambertMaterial({ color: 0x5c5a57 }),
@@ -977,6 +979,7 @@ function createHandMaterials(
         envMapIntensity: 0.65,
       }),
       cigFilter: new THREE.MeshStandardMaterial({ color: 0xc98a4b, roughness: 0.88, metalness: 0 }),
+      cigBand: new THREE.MeshStandardMaterial({ color: 0xc9a24b, roughness: 0.32, metalness: 0.76 }),
       cigPaper: new THREE.MeshStandardMaterial({ color: 0xf0ebe2, roughness: 0.94, metalness: 0 }),
       cigChar: new THREE.MeshStandardMaterial({ color: 0x242120, roughness: 0.96, metalness: 0 }),
       cigAsh: new THREE.MeshStandardMaterial({ color: 0x5c5a57, roughness: 0.96, metalness: 0 }),
@@ -1163,6 +1166,7 @@ function createHandMaterials(
       envMapIntensity: 0.65,
     }),
     cigFilter: new THREE.MeshStandardMaterial({ color: 0xc98a4b, roughness: 0.88, metalness: 0 }),
+    cigBand: new THREE.MeshStandardMaterial({ color: 0xc9a24b, roughness: 0.32, metalness: 0.76 }),
     cigPaper: new THREE.MeshStandardMaterial({ color: 0xf0ebe2, roughness: 0.94, metalness: 0 }),
     cigChar: new THREE.MeshStandardMaterial({ color: 0x242120, roughness: 0.96, metalness: 0 }),
     cigAsh: new THREE.MeshStandardMaterial({ color: 0x5c5a57, roughness: 0.96, metalness: 0 }),
@@ -1977,6 +1981,7 @@ export class BridgeHandView {
   private cigEmberCore: THREE.Mesh | null = null;
   private cigRemainingRatio = 1;
   private cigStubbedOut = false;
+  private cigBrandId: CigaretteBrandId = 'hongtashan';
 
   private readonly crossRestGroup = new THREE.Group();
   private readonly crossHeadGroup = new THREE.Group();
@@ -2144,10 +2149,15 @@ export class BridgeHandView {
     remainingRatio: number,
     stubbedOut: boolean,
   ): void {
+    this.cigBrandId = brandId;
     const brand = getCigaretteBrand(brandId);
     const filterMat = this.materials.cigFilter;
     if (filterMat instanceof THREE.MeshStandardMaterial || filterMat instanceof THREE.MeshLambertMaterial) {
       filterMat.color.setHex(brand.filterColor);
+    }
+    const bandMat = this.materials.cigBand;
+    if (bandMat instanceof THREE.MeshStandardMaterial || bandMat instanceof THREE.MeshLambertMaterial) {
+      bandMat.color.setHex(brand.bandColor);
     }
     const paperMat = this.materials.cigPaper;
     if (paperMat instanceof THREE.MeshStandardMaterial || paperMat instanceof THREE.MeshLambertMaterial) {
@@ -2219,6 +2229,7 @@ export class BridgeHandView {
     );
     this.applyRestStyleVisuals();
     this.applyAccessoryVisuals();
+    this.setCigaretteState(this.cigBrandId, this.cigRemainingRatio, this.cigStubbedOut);
     disposeHandMaterials(prev);
   }
 
@@ -2252,7 +2263,7 @@ export class BridgeHandView {
     this.chalkingMode = false;
     this.chalkCubeGroup.visible = false;
     this.lastChalkShadowKey = '';
-    this.cigaretteGroup.visible = this.accessory === 'cigarette';
+    this.cigaretteGroup.visible = this.accessory === 'cigarette' && !this.cigStubbedOut;
     if (spec) {
       this.tableSpec = spec;
     }
@@ -2991,7 +3002,7 @@ export class BridgeHandView {
     this.cigFilterMesh = filterMesh;
 
     const seamGeo = this.trackGeo(new THREE.CylinderGeometry(r * 1.015, r * 1.015, 0.0018, 16));
-    const seamMesh = this.makeMesh(seamGeo, 'gold');
+    const seamMesh = this.makeMesh(seamGeo, 'cigBand');
     seamMesh.position.y = 0.0048;
 
     const paperGeo = this.trackGeo(new THREE.CylinderGeometry(r * 0.99, r, 0.044, 16));

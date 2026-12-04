@@ -1,10 +1,15 @@
 import * as THREE from 'three';
 
-import { getCigaretteBrand } from '../../shared/cigarettes.ts';
+import {
+  MAX_SMOKE_OPTICAL_DEPTH,
+  getCigaretteBrand,
+  resolveEffectiveCigaretteSpec,
+} from '../../shared/cigarettes.ts';
 import type { CigaretteBrandId } from '../../shared/cigarettes.ts';
 import { ROOM_HZ } from '../../shared/constants.ts';
-import { MAX_SMOKE_OPTICAL_DEPTH } from '../../shared/cigarettes.ts';
 import type { DisruptionEvent } from '../../shared/disruption.ts';
+import type { SetupMode } from '../../shared/equipment.ts';
+import type { MaterialTier } from './engine.ts';
 
 const MAX_SMOKE_PARTICLES = 240;
 const FLOOR_Y = -0.85;
@@ -25,19 +30,32 @@ export interface CigarettePropHandles {
   readonly emberOuter: THREE.Mesh;
   readonly emberCore: THREE.Mesh;
   readonly emberTip: THREE.Object3D;
-  readonly filterMat: THREE.MeshStandardMaterial;
-  readonly bandMat: THREE.MeshStandardMaterial;
-  readonly paperMat: THREE.MeshStandardMaterial;
-  readonly charMat: THREE.MeshStandardMaterial;
-  readonly ashMat: THREE.MeshStandardMaterial;
+  filterMat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
+  bandMat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
+  paperMat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
+  charMat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
+  ashMat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
   readonly emberOuterMat: THREE.MeshBasicMaterial;
   readonly emberCoreMat: THREE.MeshBasicMaterial;
   readonly geometries: THREE.BufferGeometry[];
   brandId: CigaretteBrandId;
 }
 
+function makeCigMat(
+  tier: MaterialTier,
+  color: number,
+  roughness: number,
+  metalness: number,
+): THREE.MeshStandardMaterial | THREE.MeshLambertMaterial {
+  if (tier === 'fast') {
+    return new THREE.MeshLambertMaterial({ color });
+  }
+  return new THREE.MeshStandardMaterial({ color, roughness, metalness });
+}
+
 export function buildBrandCigaretteGroup(
   brandId: CigaretteBrandId = 'hongtashan',
+  tier: MaterialTier = 'physical',
 ): CigarettePropHandles {
   const brand = getCigaretteBrand(brandId);
   const root = new THREE.Group();
@@ -49,31 +67,11 @@ export function buildBrandCigaretteGroup(
     return g;
   };
 
-  const filterMat = new THREE.MeshStandardMaterial({
-    color: brand.filterColor,
-    roughness: 0.86,
-    metalness: 0.0,
-  });
-  const bandMat = new THREE.MeshStandardMaterial({
-    color: brand.bandColor,
-    roughness: 0.32,
-    metalness: 0.76,
-  });
-  const paperMat = new THREE.MeshStandardMaterial({
-    color: brand.paperColor,
-    roughness: 0.94,
-    metalness: 0.0,
-  });
-  const charMat = new THREE.MeshStandardMaterial({
-    color: 0x26201c,
-    roughness: 0.96,
-    metalness: 0.0,
-  });
-  const ashMat = new THREE.MeshStandardMaterial({
-    color: 0x9c9891,
-    roughness: 0.98,
-    metalness: 0.0,
-  });
+  const filterMat = makeCigMat(tier, brand.filterColor, 0.86, 0.0);
+  const bandMat = makeCigMat(tier, brand.bandColor, 0.32, 0.76);
+  const paperMat = makeCigMat(tier, brand.paperColor, 0.94, 0.0);
+  const charMat = makeCigMat(tier, 0x26201c, 0.96, 0.0);
+  const ashMat = makeCigMat(tier, 0x9c9891, 0.98, 0.0);
   const emberOuterMat = new THREE.MeshBasicMaterial({
     color: new THREE.Color(1.4, 0.32, 0.06),
   });
@@ -210,6 +208,7 @@ attribute float aAlpha;
 varying float vAlpha;
 varying vec3 vColor;
 uniform float uPixelRatio;
+uniform float uDensityScale;
 uniform vec3 uCameraPos;
 
 void main() {
@@ -219,7 +218,7 @@ void main() {
   float camDist = length(position - uCameraPos);
   float nearFade = smoothstep(0.32, 0.78, camDist);
   float tableFade = smoothstep(-0.04, 0.03, position.y);
-  vAlpha = aAlpha * nearFade * tableFade;
+  vAlpha = min(0.13, aAlpha * uDensityScale * nearFade * tableFade);
   gl_PointSize = clamp((aSize * uPixelRatio * 560.0) / dist, 4.0, 260.0);
   gl_Position = projectionMatrix * mvPos;
 }
@@ -265,14 +264,16 @@ export class DisruptionEffects {
   private readonly alphaAttr: THREE.BufferAttribute;
   private readonly smokeMat: THREE.ShaderMaterial;
   private readonly smokeGeo: THREE.BufferGeometry;
+  private readonly points: THREE.Points;
   private readonly pool: SmokeParticle[] = [];
   private cursor = 0;
 
   private readonly ashtrayGroup = new THREE.Group();
-  private readonly ashtrayMat: THREE.MeshStandardMaterial;
-  private readonly ashtrayRimMat: THREE.MeshStandardMaterial;
+  private ashtrayMat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
+  private ashtrayRimMat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
   private readonly ashtrayGeos: THREE.BufferGeometry[] = [];
   private readonly stubbedButts: CigarettePropHandles[] = [];
+  private materialTier: MaterialTier = 'physical';
   private clock = 0;
 
   constructor() {
@@ -323,15 +324,17 @@ export class DisruptionEffects {
       blending: THREE.NormalBlending,
       uniforms: {
         uPixelRatio: { value: typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1 },
+        uDensityScale: { value: 1.0 },
         uCameraPos: { value: new THREE.Vector3() },
       },
     });
 
-    const points = new THREE.Points(this.smokeGeo, this.smokeMat);
-    points.name = 'smoke-plume-points';
-    points.frustumCulled = false;
-    points.renderOrder = 6;
-    this.group.add(points);
+    this.points = new THREE.Points(this.smokeGeo, this.smokeMat);
+    this.points.name = 'smoke-plume-points';
+    this.points.frustumCulled = false;
+    this.points.visible = false;
+    this.points.renderOrder = 6;
+    this.group.add(this.points);
 
     this.ashtrayMat = new THREE.MeshStandardMaterial({
       color: 0x24282b,
@@ -345,6 +348,36 @@ export class DisruptionEffects {
     });
     this.buildAshtrays();
     this.group.add(this.ashtrayGroup);
+  }
+
+  setPixelRatio(pixelRatio: number): void {
+    const pr = Number.isFinite(pixelRatio) && pixelRatio > 0 ? Math.min(2.5, pixelRatio) : 1;
+    this.smokeMat.uniforms.uPixelRatio.value = pr;
+  }
+
+  applyQuality(tier: MaterialTier): void {
+    if (this.materialTier === tier) return;
+    this.materialTier = tier;
+    const prevBase = this.ashtrayMat;
+    const prevRim = this.ashtrayRimMat;
+    this.ashtrayMat = makeCigMat(tier, 0x24282b, 0.28, 0.45);
+    this.ashtrayRimMat = makeCigMat(tier, 0xc8a24f, 0.34, 0.85);
+    for (const tray of this.ashtrayGroup.children) {
+      if (tray.children[0] instanceof THREE.Mesh) tray.children[0].material = this.ashtrayMat;
+      if (tray.children[1] instanceof THREE.Mesh) tray.children[1].material = this.ashtrayRimMat;
+    }
+    prevBase.dispose();
+    prevRim.dispose();
+  }
+
+  getEnvMaterials(): THREE.MeshStandardMaterial[] {
+    const out: THREE.MeshStandardMaterial[] = [];
+    if (this.ashtrayMat instanceof THREE.MeshStandardMaterial) out.push(this.ashtrayMat);
+    if (this.ashtrayRimMat instanceof THREE.MeshStandardMaterial) out.push(this.ashtrayRimMat);
+    for (const butt of this.stubbedButts) {
+      if (butt.bandMat instanceof THREE.MeshStandardMaterial) out.push(butt.bandMat);
+    }
+    return out;
   }
 
   private buildAshtrays(): void {
@@ -367,9 +400,10 @@ export class DisruptionEffects {
     }
   }
 
-  spawnSmokePlume(event: DisruptionEvent): void {
+  spawnSmokePlume(event: DisruptionEvent, setupMode: SetupMode = 'open'): void {
     if (event.kind !== 'smoke') return;
     const brand = getCigaretteBrand(event.cigaretteId);
+    const effSpec = resolveEffectiveCigaretteSpec(brand.id, setupMode);
     const rand = seededRandom(event.seed);
 
     const opticalCap = Math.min(MAX_SMOKE_OPTICAL_DEPTH, Math.max(0.08, event.opticalDepthCap));
@@ -377,7 +411,7 @@ export class DisruptionEffects {
     const maxTotalOpacity = Math.min(0.35, 1 - transmittanceFloor);
 
     const count = 38;
-    const perParticlePeak = Math.min(0.115, (maxTotalOpacity / 3.0) * (brand.smoke.particleScale > 1 ? 0.96 : 1));
+    const perParticlePeak = Math.min(0.115, (maxTotalOpacity / 3.0) * (effSpec.particleScale > 1 ? 0.96 : 1));
     const dx = event.targetX - event.standX;
     const dz = event.targetZ - event.standZ;
     const dist = Math.max(0.45, Math.hypot(dx, dz));
@@ -395,28 +429,29 @@ export class DisruptionEffects {
       const p = this.pool[idx];
 
       const frac = i / Math.max(1, count - 1);
-      const spawnDist = Math.min(dist, 0.22 + frac * Math.min(0.85, dist * 0.72));
-      const jitterPerp = (rand() - 0.5) * 0.16;
-      const startX = event.targetX - dirX * (dist - spawnDist) * 0.35 + perpX * jitterPerp;
-      const startZ = event.targetZ - dirZ * (dist - spawnDist) * 0.35 + perpZ * jitterPerp;
-      const startY = 0.08 + rand() * 0.16;
+      const backAlong = (frac - 0.35) * 0.24;
+      const jitterPerp = (rand() - 0.5) * 0.14;
+      const startX = event.targetX - dirX * backAlong + perpX * jitterPerp;
+      const startZ = event.targetZ - dirZ * backAlong + perpZ * jitterPerp;
+      const startY = 0.065 + rand() * 0.14;
 
       p.active = true;
-      p.delay = frac * 0.14;
+      p.delay = frac * 0.12;
       p.age = 0;
       p.maxLife = Math.max(1.5, event.durationSec * (0.78 + rand() * 0.36));
       p.x = startX;
       p.y = startY;
       p.z = startZ;
-      p.vx = dirX * (brand.smoke.drift * (0.45 + rand() * 0.75)) + perpX * (rand() - 0.5) * 0.06;
-      p.vy = brand.smoke.rise * (0.6 + rand() * 0.8);
-      p.vz = dirZ * (brand.smoke.drift * (0.45 + rand() * 0.75)) + perpZ * (rand() - 0.5) * 0.06;
+      p.vx = dirX * (effSpec.drift * (0.4 + rand() * 0.65)) + perpX * (rand() - 0.5) * 0.05;
+      p.vy = effSpec.rise * (0.6 + rand() * 0.75);
+      p.vz = dirZ * (effSpec.drift * (0.4 + rand() * 0.65)) + perpZ * (rand() - 0.5) * 0.05;
       p.swirlPhase = rand() * Math.PI * 2;
-      p.swirlAmp = brand.smoke.swirl * 0.065;
-      p.baseSize = (0.28 + rand() * 0.16) * brand.smoke.particleScale;
+      p.swirlAmp = effSpec.swirl * 0.06;
+      p.baseSize = (0.27 + rand() * 0.15) * effSpec.particleScale;
       p.peakAlpha = perParticlePeak * (0.85 + rand() * 0.3);
       p.color.copy(c1).lerp(c2, rand());
     }
+    this.points.visible = true;
   }
 
   addStubbedButt(seat: number, brandId: CigaretteBrandId): void {
@@ -424,7 +459,7 @@ export class DisruptionEffects {
     const tray = this.ashtrayGroup.children[trayIdx];
     if (!tray) return;
 
-    const butt = buildBrandCigaretteGroup(brandId);
+    const butt = buildBrandCigaretteGroup(brandId, this.materialTier);
     applyCigaretteLength(butt, 0.08, false, 0);
     const offset = ((this.stubbedButts.length % 4) - 1.5) * 0.011;
     butt.root.position.set(offset, 0.013, (seat % 2 === 0 ? -0.008 : 0.008));
@@ -448,6 +483,8 @@ export class DisruptionEffects {
       this.smokeAlphas[i] = 0;
       this.smokeSizes[i] = 0;
     }
+    this.points.visible = false;
+    this.smokeMat.uniforms.uDensityScale.value = 1.0;
     this.posAttr.needsUpdate = true;
     this.alphaAttr.needsUpdate = true;
     this.sizeAttr.needsUpdate = true;
@@ -461,6 +498,7 @@ export class DisruptionEffects {
     }
 
     let dirty = false;
+    let activeVisible = 0;
     const drag = Math.exp(-0.85 * step);
 
     for (let i = 0; i < MAX_SMOKE_PARTICLES; i++) {
@@ -472,6 +510,7 @@ export class DisruptionEffects {
         p.delay -= step;
         this.smokeAlphas[i] = 0;
         this.smokePos[i * 3 + 1] = -20;
+        activeVisible++;
         continue;
       }
 
@@ -506,7 +545,12 @@ export class DisruptionEffects {
       this.smokeColors[i * 3 + 2] = p.color.b;
       this.smokeSizes[i] = p.baseSize * (0.72 + t * 1.25);
       this.smokeAlphas[i] = alpha;
+      activeVisible++;
     }
+
+    this.points.visible = activeVisible > 0;
+    this.smokeMat.uniforms.uDensityScale.value =
+      activeVisible > 38 ? Math.max(0.42, Math.sqrt(38 / activeVisible)) : 1.0;
 
     if (dirty) {
       this.posAttr.needsUpdate = true;

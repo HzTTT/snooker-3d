@@ -2,9 +2,11 @@ import {
   DEFAULT_CIGARETTE_ID,
   MAX_SMOKE_OPTICAL_DEPTH,
   getCigaretteBrand,
+  resolveEffectiveCigaretteSpec,
 } from './cigarettes.ts';
 import type { CigaretteBrandId } from './cigarettes.ts';
 import { CUE, ROOM_HX, ROOM_HZ } from './constants.ts';
+import type { SetupMode } from './equipment.ts';
 import { getTableGeometry } from './table.ts';
 import type { TableSpec } from './variants.ts';
 
@@ -65,6 +67,7 @@ export interface DisruptionEvent {
 export type DisruptionRejectReason =
   | 'game_over'
   | 'bad_seat'
+  | 'shooter_turn'
   | 'busy'
   | 'phase_locked'
   | 'cigarette_finished'
@@ -131,12 +134,14 @@ export function canDustChalk(stock: number | undefined): boolean {
 
 export function createSeatDisruptionState(
   cigaretteId: CigaretteBrandId = DEFAULT_CIGARETTE_ID,
+  setupMode: SetupMode = 'open',
 ): SeatDisruptionState {
   const brand = getCigaretteBrand(cigaretteId);
+  const spec = resolveEffectiveCigaretteSpec(brand.id, setupMode);
   return {
     cigaretteId: brand.id,
-    puffsTotal: brand.puffsPerFrame,
-    puffsRemaining: brand.puffsPerFrame,
+    puffsTotal: spec.puffsPerFrame,
+    puffsRemaining: spec.puffsPerFrame,
     stubbedOut: false,
     lastActionAt: 0,
     busyUntil: 0,
@@ -146,11 +151,26 @@ export function createSeatDisruptionState(
 export function createSeatDisruptionStates(
   playerCount: number,
   cigaretteIds?: readonly (CigaretteBrandId | undefined)[],
+  setupMode: SetupMode = 'open',
 ): SeatDisruptionState[] {
   const count = Math.max(1, Math.floor(playerCount));
   return Array.from({ length: count }, (_, i) =>
-    createSeatDisruptionState(cigaretteIds?.[i] ?? DEFAULT_CIGARETTE_ID),
+    createSeatDisruptionState(cigaretteIds?.[i] ?? DEFAULT_CIGARETTE_ID, setupMode),
   );
+}
+
+function sanitizeSightline(sight: DisruptionSightline): DisruptionSightline {
+  const cueX = Number.isFinite(sight.cueX) ? sight.cueX : 0;
+  const cueZ = Number.isFinite(sight.cueZ) ? sight.cueZ : 0;
+  const dirX = Number.isFinite(sight.dirX) ? sight.dirX : 1;
+  const dirZ = Number.isFinite(sight.dirZ) ? sight.dirZ : 0;
+  return {
+    cueX,
+    cueZ,
+    dirX,
+    dirZ,
+    active: Boolean(sight.active) && Math.hypot(dirX, dirZ) > 1e-6,
+  };
 }
 
 export function createInitialDrState(shooterSeat = 0): ShooterDrState {
@@ -267,7 +287,8 @@ export interface SmokeSpatialTarget {
 }
 
 export function pickSmokeTargetAndStand(params: SmokeSpatialParams): SmokeSpatialTarget | null {
-  const { xz, on, spec, sight, preferredBall } = params;
+  const { xz, on, spec, preferredBall } = params;
+  const sight = sanitizeSightline(params.sight);
   const numBalls = on.length;
 
   let targetBall = -1;
@@ -276,7 +297,9 @@ export function pickSmokeTargetAndStand(params: SmokeSpatialParams): SmokeSpatia
     Number.isInteger(preferredBall) &&
     preferredBall > CUE &&
     preferredBall < numBalls &&
-    on[preferredBall]
+    on[preferredBall] &&
+    Number.isFinite(xz[preferredBall * 2]) &&
+    Number.isFinite(xz[preferredBall * 2 + 1])
   ) {
     targetBall = preferredBall;
   }
@@ -306,7 +329,9 @@ export function pickSmokeTargetAndStand(params: SmokeSpatialParams): SmokeSpatia
           targetBall = b;
         }
       } else {
-        const dCue = on[CUE] ? Math.hypot(bx - xz[0], bz - xz[1]) : Math.hypot(bx, bz);
+        const cueX = on[CUE] && Number.isFinite(xz[0]) ? xz[0] : 0;
+        const cueZ = on[CUE] && Number.isFinite(xz[1]) ? xz[1] : 0;
+        const dCue = on[CUE] ? Math.hypot(bx - cueX, bz - cueZ) : Math.hypot(bx, bz);
         if (dCue < bestScore) {
           bestScore = dCue;
           targetBall = b;
@@ -315,8 +340,15 @@ export function pickSmokeTargetAndStand(params: SmokeSpatialParams): SmokeSpatia
     }
   }
 
-  const targetX = targetBall > CUE ? xz[targetBall * 2] : 0;
-  const targetZ = targetBall > CUE ? xz[targetBall * 2 + 1] : 0;
+  if (targetBall <= CUE) {
+    return null;
+  }
+
+  const targetX = xz[targetBall * 2];
+  const targetZ = xz[targetBall * 2 + 1];
+  if (!Number.isFinite(targetX) || !Number.isFinite(targetZ)) {
+    return null;
+  }
 
   let bestStandX = 0;
   let bestStandZ = spec.hw + spec.tableOut + STAND_TABLE_MARGIN;
@@ -388,7 +420,8 @@ export interface ChalkDustSpatialTarget {
 }
 
 export function pickChalkDustPocketAndStand(params: ChalkDustSpatialParams): ChalkDustSpatialTarget {
-  const { spec, sight, preferredPocket } = params;
+  const { spec, preferredPocket } = params;
+  const sight = sanitizeSightline(params.sight);
   const geo = getTableGeometry(spec);
   const pockets = geo.pockets;
 
@@ -461,6 +494,8 @@ export interface ValidateDisruptionParams {
   readonly sight: DisruptionSightline;
   readonly nowMs: number;
   readonly bypassDr?: boolean;
+  readonly allowShooterSelf?: boolean;
+  readonly setupMode?: SetupMode;
   readonly preferredBall?: number;
   readonly preferredPocket?: number;
 }
@@ -481,18 +516,26 @@ export function validateAndConsumeDisruption(
     xz,
     on,
     spec,
-    sight,
-    nowMs,
+    nowMs: rawNowMs,
     bypassDr = false,
+    allowShooterSelf = false,
+    setupMode = 'open',
     preferredBall,
     preferredPocket,
   } = params;
+
+  const nowMs = Number.isFinite(rawNowMs) ? rawNowMs : 0;
+  const safeChalkStock = Number.isFinite(chalkStock) ? chalkStock : CHALK_STOCK_INITIAL;
+  const sight = sanitizeSightline(params.sight);
 
   if (phaseOver) {
     return { ok: false, reason: 'game_over' };
   }
   if (!Number.isInteger(seat) || seat < 0 || seat >= seatStates.length) {
     return { ok: false, reason: 'bad_seat' };
+  }
+  if (!allowShooterSelf && seat === shooterSeat) {
+    return { ok: false, reason: 'shooter_turn' };
   }
 
   const curSeat = seatStates[seat];
@@ -510,6 +553,7 @@ export function validateAndConsumeDisruption(
   }
 
   const brand = getCigaretteBrand(curSeat.cigaretteId);
+  const effSpec = resolveEffectiveCigaretteSpec(brand.id, setupMode);
   let nextSeatState: SeatDisruptionState;
   let puffIndex = 0;
 
@@ -528,7 +572,7 @@ export function validateAndConsumeDisruption(
       busyUntil: nowMs + DISRUPTION_ACTION_LOCK_MS,
     };
   } else {
-    if (!canDustChalk(chalkStock)) {
+    if (!canDustChalk(safeChalkStock)) {
       return { ok: false, reason: 'no_chalk_stock' };
     }
     nextSeatState = {
@@ -554,9 +598,9 @@ export function validateAndConsumeDisruption(
     }
     const opticalDepthCap = Math.min(
       MAX_SMOKE_OPTICAL_DEPTH,
-      brand.smoke.opticalDepth * drScale,
+      effSpec.opticalDepth * drScale,
     );
-    const durationSec = brand.smoke.durationSec * (drScale < 1 ? 0.65 : 1);
+    const durationSec = effSpec.durationSec * (drScale < 1 ? 0.65 : 1);
     return {
       ok: true,
       nextSeatState,

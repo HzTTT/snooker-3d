@@ -1278,7 +1278,8 @@ input {
   color: var(--crimson-bright);
 }
 
-.emote-divider {
+.emote-divider,
+.disrupt-divider {
   width: 1px;
   height: 18px;
   background: var(--border-subtle);
@@ -1310,7 +1311,7 @@ input {
   gap: 6px;
   min-height: 32px;
   padding: var(--sp-1) var(--sp-2);
-  font-size: var(--fs-xs);
+  font-size: max(12px, var(--fs-xs));
   color: var(--ivory);
 }
 
@@ -1363,7 +1364,7 @@ input {
 .disrupt-count {
   font-variant-numeric: tabular-nums;
   font-weight: 600;
-  color: var(--gold);
+  color: var(--brass-bright);
 }
 
 .disrupt-chalk-btn.is-empty .disrupt-count {
@@ -1393,7 +1394,7 @@ input {
   justify-content: space-between;
   padding: 6px 10px;
   margin-bottom: 8px;
-  border-radius: var(--r-xs);
+  border-radius: var(--r-sm);
   background: rgba(8, 12, 10, 0.55);
   border: 1px solid rgba(255, 255, 255, 0.06);
 }
@@ -2906,14 +2907,40 @@ input {
   min-width: 44px;
 }
 
+#ui[data-input="touch"] .disrupt-key {
+  display: none;
+}
+
+#ui[data-input="touch"] .disrupt-bar .ui-seg {
+  min-height: 44px;
+  font-size: 12px;
+}
+
 #ui[data-input="touch"] .spin-pad {
   width: 136px;
   height: 136px;
 }
 
 #ui[data-layout="tablet"] .hud-stage {
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "top-left top-center top-right"
+    "banner banner banner"
+    "left-rail stage-center right-rail"
+    "disrupt-row disrupt-row bottom-right"
+    "bottom-center bottom-center bottom-right";
   padding: max(var(--sp-3), var(--sat)) max(var(--sp-3), var(--sar)) max(var(--sp-3), var(--sab)) max(var(--sp-3), var(--sal));
   gap: var(--sp-2);
+}
+
+#ui[data-layout="tablet"] .disrupt-bar,
+#ui[data-layout="tablet"] .disrupt-bar.with-emote {
+  position: static;
+  grid-area: disrupt-row;
+  justify-self: start;
+  align-self: end;
+  bottom: auto;
+  left: auto;
 }
 
 #ui[data-layout="tablet"] .hud-topright .rest-toggle-text,
@@ -2990,15 +3017,36 @@ input {
 
 #ui[data-layout="phone-portrait"] .hud-stage {
   grid-template-columns: auto minmax(0, 1fr) auto;
-  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto auto;
   grid-template-areas:
     "top-center top-center top-right"
     "banner banner banner"
     "left-rail stage-center right-rail"
     "bottom-center bottom-center bottom-right"
+    "disrupt-row disrupt-row bottom-right"
     "thumb-nav thumb-nav bottom-right";
   padding: max(var(--sp-2), var(--sat)) max(var(--sp-2), var(--sar)) max(var(--sp-3), var(--sab)) max(var(--sp-2), var(--sal));
   gap: var(--sp-2);
+}
+
+#ui[data-layout="phone-portrait"] .disrupt-bar,
+#ui[data-layout="phone-portrait"] .disrupt-bar.with-emote {
+  position: static;
+  grid-area: disrupt-row;
+  justify-self: center;
+  align-self: end;
+  bottom: auto;
+  left: auto;
+  max-width: 100%;
+  width: fit-content;
+  flex-wrap: nowrap;
+}
+
+#ui[data-layout="phone-portrait"] .disrupt-bar .ui-seg {
+  gap: 5px;
+  padding: var(--sp-1) 7px;
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 #ui[data-layout="phone-portrait"] .hud-toolbar {
@@ -3187,7 +3235,7 @@ input {
 }
 
 #ui[data-layout="phone-portrait"] .toast {
-  bottom: calc(max(var(--sp-3), var(--sab)) + 114px);
+  bottom: calc(max(var(--sp-3), var(--sab)) + 222px);
 }
 
 #ui[data-layout="phone-landscape"] .menu-screen {
@@ -3244,6 +3292,23 @@ input {
 
 #ui[data-layout="phone-landscape"] .hud-toolbar .toolbar-utils .ui-ghost {
   padding: var(--sp-1);
+}
+
+#ui[data-layout="phone-landscape"] .disrupt-bar,
+#ui[data-layout="phone-landscape"] .disrupt-bar.with-emote {
+  position: static;
+  grid-area: stage-center;
+  justify-self: start;
+  align-self: end;
+  bottom: auto;
+  left: auto;
+  max-width: 100%;
+  flex-wrap: nowrap;
+}
+
+#ui[data-layout="phone-landscape"] .disrupt-bar .ui-seg {
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 #ui[data-layout="phone-landscape"] .power-rail {

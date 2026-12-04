@@ -870,7 +870,7 @@ export class Hud {
         </div>
 
         <div class="disrupt-bar interactive hidden" data-role="disrupt-bar">
-          <button class="ui-seg disrupt-smoke-btn" data-act="trigger-smoke" data-tip="走到目标球旁吐口薄烟轻微遮挡视线 (J / 9)" data-tip-pos="top">
+          <button class="ui-seg disrupt-smoke-btn" data-act="trigger-smoke" data-tip="走到目标球旁吐口薄烟轻微遮挡视线 ([)" data-tip-pos="top">
             <span class="cig-stick" aria-hidden="true">
               <span class="cig-filter" data-role="smoke-filter"></span>
               <span class="cig-band" data-role="smoke-band"></span>
@@ -879,14 +879,14 @@ export class Hud {
             </span>
             <span class="disrupt-label" data-role="smoke-label">红塔山</span>
             <span class="disrupt-count" data-role="smoke-count">7/7</span>
-            <span class="disrupt-key">J</span>
+            <span class="disrupt-key">[</span>
           </button>
-          <span class="emote-divider" aria-hidden="true"></span>
-          <button class="ui-seg disrupt-chalk-btn" data-act="trigger-chalk-dust" data-tip="走到袋口狂磕巧克块抖出蓝粉雾（与擦粉共用余量，用完不可擦粉）(K / 0)" data-tip-pos="top">
+          <span class="disrupt-divider" aria-hidden="true"></span>
+          <button class="ui-seg disrupt-chalk-btn" data-act="trigger-chalk-dust" data-tip="走到袋口狂磕巧克块抖出蓝粉雾（与擦粉共用余量，用完不可擦粉）(])" data-tip-pos="top">
             <span class="chalk-dust-dot" aria-hidden="true"></span>
             <span>抖蓝粉</span>
             <span class="disrupt-count" data-role="chalk-dust-pct">100%</span>
-            <span class="disrupt-key">K</span>
+            <span class="disrupt-key">]</span>
           </button>
         </div>
 
@@ -2618,6 +2618,7 @@ export class Hud {
             <span class="kbd">左侧拉杆</span><span>下拉蓄力松开出杆，推回顶部或点取消</span>
             <span class="kbd">右下白球</span><span>展开调整击球点加塞与球杆仰角</span>
             <span class="kbd">精调 / 聚焦</span><span>慢速微调瞄准或贴杆收窄视野</span>
+            <span class="kbd">吐烟 / 抖蓝粉</span><span>回合外轻遮目标球或袋口（抖粉共擦粉余量）</span>
             <span class="kbd">拖动摆球</span><span>自由球时拖动预览，点确认落位</span>
           `
           : `
@@ -2630,6 +2631,7 @@ export class Hud {
             <span class="kbd">Q / E</span><span>抬高 / 降低球杆仰角</span>
             <span class="kbd">1 / 2 / Tab</span><span>环视 / 伏身瞄准（等待时导播）/ 俯视全局</span>
             <span class="kbd">5 - 8</span><span>发送表情（催促 / 嘲讽 / 鼓掌 / 摊手）</span>
+            <span class="kbd">[ / ]</span><span>回合外干扰：目标球旁吐薄烟 / 袋口抖蓝粉</span>
             <span class="kbd">R / Z</span><span>回放上一杆 / 练习模式撤销</span>
           `;
 

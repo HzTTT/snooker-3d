@@ -48,6 +48,7 @@ export interface MatchOptions {
   seatMaintenance?: readonly CueMaintenanceState[];
   startingScores?: readonly number[];
   raceTargets?: readonly number[];
+  infiniteChalkStock?: boolean;
 }
 
 export interface ShotCmd {
@@ -164,6 +165,7 @@ export class Match {
   readonly seatMaintenance: CueMaintenanceState[];
   readonly startingScores: readonly number[] | null;
   readonly raceTargets: readonly number[] | null;
+  readonly infiniteChalkStock: boolean;
   private readonly world: World;
   private readonly rand: () => number;
   private readonly trailedNeedingSnookers: boolean[];
@@ -193,6 +195,7 @@ export class Match {
           Math.max(1, Math.floor(options.raceTargets![i] ?? Math.floor(bestOf / 2) + 1)),
         )
       : null;
+    this.infiniteChalkStock = Boolean(options?.infiniteChalkStock);
     this.trailedNeedingSnookers = new Array<boolean>(playerCount).fill(false);
     this.world = World.forVariant(this.spec.id, this.tableTier);
     this.rand = makeRng(seed);
@@ -352,15 +355,17 @@ export class Match {
     const prevStockArr =
       this.state.chalkStock ?? new Array<number>(this.playerCount).fill(CHALK_STOCK_INITIAL);
     const curStock = prevStockArr[seat] ?? CHALK_STOCK_INITIAL;
-    if (curStock <= 0) {
+    if (!this.infiniteChalkStock && curStock <= 0) {
       return null;
     }
     const prevTip = this.state.chalk[seat] ?? CHALK_INITIAL;
     const nextChalk = this.state.chalk.slice();
     nextChalk[seat] = applyChalk(prevTip, amount);
-    const cost = chalkStockCostForTipRub(prevTip, amount);
     const nextStock = prevStockArr.slice();
-    nextStock[seat] = consumeChalkStock(curStock, cost);
+    if (!this.infiniteChalkStock) {
+      const cost = chalkStockCostForTipRub(prevTip, amount);
+      nextStock[seat] = consumeChalkStock(curStock, cost);
+    }
     this.state = { ...this.state, chalk: nextChalk, chalkStock: nextStock };
     return nextChalk[seat];
   }

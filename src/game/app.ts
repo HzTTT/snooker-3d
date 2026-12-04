@@ -766,6 +766,8 @@ export class SnookerApp {
       chalk: this.myChalkLevel(),
       chalkStock: this.myChalkStock(),
       disruption: this.disruption.getHudState({
+        mode: this.mode,
+        setupMode: this.activeSetupMode,
         screen: this.screen,
         role: this.role,
         seat: this.seat,
@@ -879,6 +881,9 @@ export class SnookerApp {
       this.screen !== 'table' ||
       this.hud.isHubOpen() ||
       this.role !== 'player' ||
+      this.mode === 'exam' ||
+      this.mode === 'ghost' ||
+      this.mode === 'daily' ||
       !this.game ||
       !this.session?.disrupt ||
       this.game.phase === 'over' ||
@@ -886,6 +891,9 @@ export class SnookerApp {
       this.phase.kind === 'frameOver' ||
       this.phase.kind === 'decide'
     ) {
+      return false;
+    }
+    if (this.mode !== 'practice' && this.seat !== null && this.game.turn === this.seat) {
       return false;
     }
     this.sound.unlock();
@@ -1358,6 +1366,8 @@ export class SnookerApp {
       this.emoteCooldownTimer = null;
     }
     this.resetAvatars(this.playerCount);
+    this.disruption.clearTransient(this.stage);
+    this.stage.effects.clearChalkPool();
     this.placedCue = null;
     this.hoveredBall = -1;
     this.fineAim = false;
@@ -1926,12 +1936,15 @@ export class SnookerApp {
         this.spectators = room.spectators;
         this.pendingOnlineKind = null;
         this.resetAvatars(room.playerCount);
+        this.disruption.clearTransient(this.stage);
+        this.stage.effects.clearChalkPool();
         this.disruption.syncStates(
           room.disruptionSeats,
           room.playerCount,
           room.players.map((p) => p.cigaretteId),
           this.stage,
           room.seat,
+          room.setupMode,
         );
         if (room.presences) {
           const nowSec = performance.now() / 1000;
@@ -1969,6 +1982,14 @@ export class SnookerApp {
         }
         const rivalName = this.pickRivalName(players, this.seat);
         if (rivalName) this.stage.setRivalName(rivalName);
+        this.disruption.syncStates(
+          this.session?.getDisruptionStates?.(),
+          this.playerCount,
+          players.map((p) => p.cigaretteId),
+          this.stage,
+          this.seat,
+          this.activeSetupMode,
+        );
         this.syncAvatarPool();
         this.updateWallScoreboard();
         this.syncHud();
@@ -1985,10 +2006,13 @@ export class SnookerApp {
         this.avatarMotion.clearAllBuffers();
         this.avatarMotion.clearAllEmotes();
         this.seatHasNativePresence.clear();
+        this.stage.effects.clearChalkPool();
         this.disruption.resetFrame(
           state.playerCount,
           this.players.map((p) => p.cigaretteId),
           this.stage,
+          this.seat,
+          this.activeSetupMode,
         );
         this.idleAimSeconds = 0;
         this.lastAimTrackKey = '';
@@ -2067,6 +2091,9 @@ export class SnookerApp {
         if (this.game && Array.isArray(chalkStock)) {
           this.game = { ...this.game, chalkStock: chalkStock.slice() };
         }
+        if (this.phase.kind === 'stroke' && !this.phase.replay && Array.isArray(chalkStock)) {
+          this.phase.result.state.chalkStock = chalkStock.slice();
+        }
         const actorName = this.players[event.seat]?.name;
         this.disruption.handleDisruptEvent(
           event,
@@ -2078,6 +2105,7 @@ export class SnookerApp {
           this.sound,
           (msg, ms) => this.hud.showToast(msg, ms),
           actorName,
+          this.settings.muteOpponentEmotes,
         );
         this.syncHud();
       },
@@ -2087,11 +2115,13 @@ export class SnookerApp {
             ? '本局香烟已抽完掐灭，下局再点一根'
             : reason === 'no_chalk_stock'
               ? '巧克块已磕光，本局无法再擦粉或抖粉！'
-              : reason === 'phase_locked'
-                ? '对手正在运杆出杆，暂停干扰'
-                : reason === 'dr_immune'
-                  ? '对手短时间内已吃过烟雾，稍后再试'
-                  : '当前无法执行干扰动作';
+              : reason === 'shooter_turn'
+                ? '当前是你击球回合，不可自我干扰'
+                : reason === 'phase_locked'
+                  ? '对手正在运杆出杆，暂停干扰'
+                  : reason === 'dr_immune'
+                    ? '对手短时间内已吃过烟雾，稍后再试'
+                    : '当前无法执行干扰动作';
         this.hud.showToast(msg, 2200);
       },
       onChalk: (seat: number, chalk: number, chalkStock?: number) => {
@@ -2108,6 +2138,15 @@ export class SnookerApp {
         }
         if (this.phase.kind === 'stroke' && !this.phase.replay && seat >= 0 && seat < this.phase.result.state.chalk.length) {
           this.phase.result.state.chalk[seat] = chalk;
+          if (typeof chalkStock === 'number' && Number.isFinite(chalkStock)) {
+            const nextResultStock = this.phase.result.state.chalkStock
+              ? this.phase.result.state.chalkStock.slice()
+              : new Array<number>(this.phase.result.state.chalk.length).fill(CHALK_STOCK_INITIAL);
+            if (seat < nextResultStock.length) {
+              nextResultStock[seat] = chalkStock;
+              this.phase.result.state.chalkStock = nextResultStock;
+            }
+          }
         }
         this.stage.avatars.setSeatChalkLevel(seat, chalk);
         if (this.seat !== null && seat === this.seat) {
@@ -3745,6 +3784,8 @@ export class SnookerApp {
       cuePreviews: this.hud.isArmoryOpen() ? this.stage.ensureCuePreviews() : this.stage.getCuePreviews(),
       emoteCooldownUntil: this.localEmoteCooldownUntil,
       disruption: this.disruption.getHudState({
+        mode: this.mode,
+        setupMode: this.activeSetupMode,
         screen: this.screen,
         role: this.role,
         seat: this.seat,
@@ -4009,11 +4050,11 @@ export class SnookerApp {
         this.triggerEmote('shrug');
         return;
       }
-      if ((code === 'KeyJ' || code === 'Digit9') && !ev.repeat) {
+      if (code === 'BracketLeft' && !ev.repeat) {
         this.triggerDisruption('smoke');
         return;
       }
-      if ((code === 'KeyK' || code === 'Digit0') && !ev.repeat) {
+      if (code === 'BracketRight' && !ev.repeat) {
         this.triggerDisruption('chalk_dust');
         return;
       }
@@ -4270,10 +4311,13 @@ export class SnookerApp {
       stage: this.stage,
       playerCount: this.playerCount,
       muteOpponentEmotes: this.settings.muteOpponentEmotes,
+      resolvedAvatars: this.lastResolvedAvatars,
+      sound: this.sound,
+      onToast: (msg, ms) => this.hud.showToast(msg, ms),
       onSyncHud: () => this.syncHud(),
     });
     this.stage.bridgeHand.update(dt);
-    this.stage.effects.update(dt);
+    this.stage.effects.update(dt, this.stage.camera.position);
     this.stage.disruption.update(dt, this.stage.camera.position);
     this.stage.balls.sync(this.world, rawDt);
 

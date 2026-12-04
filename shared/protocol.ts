@@ -95,6 +95,7 @@ export type RoomMsg = {
   state: GameState | null;
   presences?: (SeatPresence | null)[];
   disruptionSeats?: SeatDisruptionState[];
+  serverNow?: number;
 } & (
   | { role: 'player'; seat: number; token: string }
   | { role: 'spectator'; seat: null; token: null }
@@ -102,7 +103,7 @@ export type RoomMsg = {
 
 export type ServerMsg =
   | RoomMsg
-  | { t: 'players'; players: PlayerInfo[] }
+  | { t: 'players'; players: PlayerInfo[]; disruptionSeats?: SeatDisruptionState[]; serverNow?: number }
   | { t: 'spectators'; spectators: SpectatorInfo[] }
   | { t: 'frame'; state: GameState }
   | {
@@ -118,7 +119,13 @@ export type ServerMsg =
   | { t: 'pose'; seat: number; p: Pose }
   | { t: 'presence'; seat: number; p: SeatPresence }
   | { t: 'emote'; seat: number; emote: EmoteId; ts: number }
-  | { t: 'disrupt'; event: DisruptionEvent; seatState: SeatDisruptionState; chalkStock?: number[] }
+  | {
+      t: 'disrupt';
+      event: DisruptionEvent;
+      seatState: SeatDisruptionState;
+      chalkStock?: number[];
+      serverNow?: number;
+    }
   | { t: 'chalk'; seat: number; chalk: number; chalkStock?: number }
   | { t: 'card_played'; seat: number; cardId: string; state: GameState }
   | { t: 'error'; code: RoomError }

@@ -3086,6 +3086,24 @@ export function sanitizeCueBagForProfile(
   };
 }
 
+/**
+ * Resolves an online cigarette brand against a player's unlocked inventory.
+ * Unregistered/guest or unowned requests safely fall back to starter 'hongtashan'
+ * or the player's own authorized cigarette loadout.
+ */
+export function sanitizeCigaretteForProfile(
+  profile: UserProfile | null,
+  requested?: CigaretteBrandId,
+): CigaretteBrandId {
+  if (!profile) return DEFAULT_CIGARETTE_ID;
+  const unlocks = computeUnlockSnapshot(profile);
+  const safeLoadout = sanitizeLoadoutWithUnlocks(profile, unlocks);
+  if (isCigaretteBrandId(requested) && isCigaretteUnlocked(unlocks, requested)) {
+    return requested;
+  }
+  return safeLoadout.cigaretteId ?? DEFAULT_CIGARETTE_ID;
+}
+
 export function applyLoadoutPatch(
   profile: UserProfile,
   patch: Partial<UserLoadout>,

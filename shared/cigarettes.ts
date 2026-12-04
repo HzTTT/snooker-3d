@@ -1,4 +1,14 @@
+import type { SetupMode } from './equipment.ts';
+
 export const MAX_SMOKE_OPTICAL_DEPTH = 0.42;
+
+export const STANDARD_CIGARETTE_PUFFS = 7;
+export const STANDARD_CIGARETTE_OPTICAL_DEPTH = 0.24;
+export const STANDARD_CIGARETTE_DURATION_SEC = 2.6;
+export const STANDARD_CIGARETTE_PARTICLE_SCALE = 1.0;
+export const STANDARD_CIGARETTE_RISE = 0.08;
+export const STANDARD_CIGARETTE_DRIFT = 0.14;
+export const STANDARD_CIGARETTE_SWIRL = 0.45;
 
 export const CIGARETTE_BRAND_IDS = [
   'hongtashan',
@@ -259,4 +269,46 @@ export function getCigaretteBrand(id: string | undefined | null): CigaretteBrand
     return CIGARETTE_BY_ID.get(id)!;
   }
   return CIGARETTE_BRANDS[0];
+}
+
+export interface EffectiveCigaretteSpec {
+  readonly puffsPerFrame: number;
+  readonly opticalDepth: number;
+  readonly durationSec: number;
+  readonly particleScale: number;
+  readonly rise: number;
+  readonly drift: number;
+  readonly swirl: number;
+}
+
+/**
+ * Resolves gameplay parameters for a cigarette brand under the match SetupMode.
+ * In 'fixed' (统一器材) matches, all brands share uniform competitive specs while
+ * keeping their visual identity and smoke palette intact.
+ */
+export function resolveEffectiveCigaretteSpec(
+  brandId: string | undefined | null,
+  setupMode: SetupMode = 'open',
+): EffectiveCigaretteSpec {
+  const brand = getCigaretteBrand(brandId);
+  if (setupMode === 'fixed') {
+    return {
+      puffsPerFrame: STANDARD_CIGARETTE_PUFFS,
+      opticalDepth: STANDARD_CIGARETTE_OPTICAL_DEPTH,
+      durationSec: STANDARD_CIGARETTE_DURATION_SEC,
+      particleScale: STANDARD_CIGARETTE_PARTICLE_SCALE,
+      rise: STANDARD_CIGARETTE_RISE,
+      drift: STANDARD_CIGARETTE_DRIFT,
+      swirl: STANDARD_CIGARETTE_SWIRL,
+    };
+  }
+  return {
+    puffsPerFrame: brand.puffsPerFrame,
+    opticalDepth: brand.smoke.opticalDepth,
+    durationSec: brand.smoke.durationSec,
+    particleScale: brand.smoke.particleScale,
+    rise: brand.smoke.rise,
+    drift: brand.smoke.drift,
+    swirl: brand.smoke.swirl,
+  };
 }
