@@ -1372,7 +1372,7 @@ input {
 }
 
 .disrupt-key {
-  font-size: 10px;
+  font-size: 12px;
   padding: 1px 4px;
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.08);
@@ -3297,7 +3297,7 @@ input {
 #ui[data-layout="phone-landscape"] .disrupt-bar,
 #ui[data-layout="phone-landscape"] .disrupt-bar.with-emote {
   position: fixed;
-  left: max(var(--sp-3), var(--sal));
+  left: calc(max(var(--sp-3), var(--sal)) + 56px);
   bottom: calc(max(var(--sp-2), var(--sab)) + 62px);
   padding: 2px var(--sp-1);
   flex-wrap: nowrap;
@@ -3316,7 +3316,7 @@ input {
 }
 
 #ui[data-layout="phone-landscape"] .power-track {
-  height: clamp(104px, calc(100dvh - 188px), 172px);
+  height: clamp(92px, calc(100dvh - 210px), 160px);
 }
 
 #ui[data-layout="phone-landscape"] .spin-popover {
@@ -3512,12 +3512,20 @@ input {
   overflow: hidden;
 }
 
-#ui[data-layout="phone-portrait"] .card-hud,
+#ui[data-layout="phone-portrait"] .card-hud {
+  max-width: 100%;
+}
+
 #ui[data-layout="phone-landscape"] .card-hud {
   max-width: calc(100vw - 24px);
 }
 
-#ui[data-layout="phone-portrait"] .card-item,
+#ui[data-layout="phone-portrait"] .card-item {
+  flex: 0 1 118px;
+  min-width: 108px;
+  padding: 5px 8px;
+}
+
 #ui[data-layout="phone-landscape"] .card-item {
   flex: 0 0 128px;
   min-width: 118px;
@@ -4557,11 +4565,11 @@ input {
 }
 
 #ui[data-layout="phone-portrait"] .fluke-prompt {
-  top: calc(max(var(--sp-2), var(--sat)) + var(--hud-topbar-clear) + 18px);
+  top: calc(max(var(--sp-2), var(--sat)) + var(--hud-topbar-clear) + 6px);
   bottom: auto;
   left: 50%;
   transform: translateX(-50%);
-  width: min(300px, calc(100vw - 24px));
+  width: min(256px, calc(100vw - 128px));
   min-width: 0;
   padding: 6px 10px;
 }
