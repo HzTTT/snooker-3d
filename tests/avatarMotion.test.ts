@@ -112,38 +112,28 @@ test('SmartZoneAllocator assigns distinct safe slots in 3P, evicts sightline int
   assert.equal(allocator.getSlotById('chair-1', spec)?.id, 'chair-1');
   assert.equal(allocator.getSlotById('nonexistent', spec), null);
 
-  const safeSight = { cueX: -1.0, cueZ: 0, dirX: 1, dirZ: 0, active: true };
-  const initial = allocator.assignOffTurnSlots({
+  const idleSight = { cueX: -1.0, cueZ: 0, dirX: 1, dirZ: 0, active: false };
+  const idleAssigned = allocator.assignOffTurnSlots({
     playerCount: 3,
     activeSeat: 0,
     spec,
-    sight: safeSight,
+    sight: idleSight,
   });
-  assert.equal(initial.size, 2);
-  const s1Initial = initial.get(1)!;
-  const s2Initial = initial.get(2)!;
-  assert.notEqual(s1Initial.id, s2Initial.id);
-  assert.equal(s1Initial.kind, 'armchair');
-  assert.equal(s2Initial.kind, 'armchair');
-
-  const nudgedSight = { cueX: -1.0, cueZ: 0.05, dirX: 0.995, dirZ: 0.1, active: true };
-  const afterNudge = allocator.assignOffTurnSlots({
-    playerCount: 3,
-    activeSeat: 0,
-    spec,
-    sight: nudgedSight,
-  });
-  assert.equal(afterNudge.get(1)!.id, s1Initial.id, 'hysteresis keeps seat 1 in same safe chair');
-  assert.equal(afterNudge.get(2)!.id, s2Initial.id, 'hysteresis keeps seat 2 in same safe chair');
+  assert.equal(idleAssigned.size, 2);
+  const s1Chair = idleAssigned.get(1)!;
+  const s2Chair = idleAssigned.get(2)!;
+  assert.notEqual(s1Chair.id, s2Chair.id);
+  assert.equal(s1Chair.kind, 'armchair');
+  assert.equal(s2Chair.kind, 'armchair');
 
   const southSight = {
-    cueX: s1Initial.x,
+    cueX: s1Chair.x,
     cueZ: 0.2,
     dirX: 0,
     dirZ: 1,
     active: true,
   };
-  assert.equal(isPointInSightlineCone(s1Initial.x, s1Initial.z, southSight), true);
+  assert.equal(isPointInSightlineCone(s1Chair.x, s1Chair.z, southSight), true);
   const evicted = allocator.assignOffTurnSlots({
     playerCount: 3,
     activeSeat: 0,
@@ -152,10 +142,32 @@ test('SmartZoneAllocator assigns distinct safe slots in 3P, evicts sightline int
   });
   const s1Evicted = evicted.get(1)!;
   const s2Evicted = evicted.get(2)!;
-  assert.notEqual(s1Evicted.id, s1Initial.id, 'evicted from sightline-blocked chair');
+  assert.notEqual(s1Evicted.id, s1Chair.id, 'evicted from sightline-blocked chair');
   assert.notEqual(s1Evicted.id, s2Evicted.id);
   assert.equal(isPointInSightlineCone(s1Evicted.x, s1Evicted.z, southSight), false);
   assert.equal(isPointInSightlineCone(s2Evicted.x, s2Evicted.z, southSight), false);
+
+  allocator.reset();
+  const safeSight = { cueX: -1.0, cueZ: 0, dirX: 1, dirZ: 0, active: true };
+  const initial = allocator.assignOffTurnSlots({
+    playerCount: 3,
+    activeSeat: 0,
+    spec,
+    sight: safeSight,
+  });
+  const s1Initial = initial.get(1)!;
+  const s2Initial = initial.get(2)!;
+  assert.notEqual(s1Initial.id, s2Initial.id);
+
+  const nudgedSight = { cueX: -1.0, cueZ: 0.05, dirX: 0.995, dirZ: 0.06, active: true };
+  const afterNudge = allocator.assignOffTurnSlots({
+    playerCount: 3,
+    activeSeat: 0,
+    spec,
+    sight: nudgedSight,
+  });
+  assert.equal(afterNudge.get(1)!.id, s1Initial.id, 'hysteresis keeps seat 1 in same safe slot');
+  assert.equal(afterNudge.get(2)!.id, s2Initial.id, 'hysteresis keeps seat 2 in same safe slot');
 
   allocator.reset();
   for (const tableSpec of [TABLE_SPECS.snooker12, TABLE_SPECS.chinese8_9, TABLE_SPECS.pool9]) {
@@ -362,4 +374,228 @@ test('AvatarMotionController handles muteOpponentEmotes, turn-start emote interr
     false,
     'griefer in sightline cone is steered to a safe SmartSlot',
   );
+
+  ctrl.triggerEmote(2, 'taunt');
+  ctrl.pushPresence(
+    2,
+    makePresence({ m: 'chalking', x: -2.4, z: -1.9, yaw: 0.4, ch: 0.45, seq: 2 }),
+    7.4,
+  );
+  let chalkOut = lastSeat2;
+  for (let i = 0; i < 120; i++) {
+    const out = ctrl.step({
+      dt: 1 / 30,
+      nowSec: 7.5 + i / 30,
+      playerCount: 3,
+      activeSeat: 1,
+      localSeat: 0,
+      spec,
+      activeSight: sight,
+      ballFocus,
+      shooterEye,
+      muteOpponentEmotes: false,
+    });
+    chalkOut = out[2];
+    if (chalkOut.activity === 'chalking') break;
+  }
+  assert.equal(chalkOut.activity, 'chalking');
+  assert.equal(chalkOut.activeEmote, null, 'chalking interrupts active interruptible emote');
+});
+
+test('SmartZoneAllocator favors safe forward-peripheral slots when sight is active', () => {
+  const spec = TABLE_SPECS.snooker12;
+  const allocator = new SmartZoneAllocator();
+
+  const breakSight = { cueX: -1.16, cueZ: 0.14, dirX: 1, dirZ: 0, active: true };
+  const assignedBreak = allocator.assignOffTurnSlots({
+    playerCount: 2,
+    activeSeat: 1,
+    spec,
+    sight: breakSight,
+  });
+  const seat0Break = assignedBreak.get(0)!;
+  assert.equal(isPointInSightlineCone(seat0Break.x, seat0Break.z, breakSight), false);
+  assert.ok(
+    seat0Break.id === 'stand-top-l' || seat0Break.id === 'stand-top-r',
+    `off-turn seat 0 stages across table in aiming FOV on +x break (got ${seat0Break.id})`,
+  );
+
+  allocator.reset();
+  const southSight = { cueX: 0, cueZ: -0.25, dirX: 0, dirZ: 1, active: true };
+  const assignedSouth = allocator.assignOffTurnSlots({
+    playerCount: 2,
+    activeSeat: 1,
+    spec,
+    sight: southSight,
+  });
+  const seat0South = assignedSouth.get(0)!;
+  assert.equal(isPointInSightlineCone(seat0South.x, seat0South.z, southSight), false);
+  assert.equal(seat0South.kind, 'armchair', 'shooting south keeps off-turn seat in peripheral armchair');
+
+  allocator.reset();
+  const northSight = { cueX: 0, cueZ: 0.25, dirX: 0, dirZ: -1, active: true };
+  const assignedNorth = allocator.assignOffTurnSlots({
+    playerCount: 2,
+    activeSeat: 0,
+    spec,
+    sight: northSight,
+  });
+  const seat1North = assignedNorth.get(1)!;
+  assert.equal(isPointInSightlineCone(seat1North.x, seat1North.z, northSight), false);
+  assert.equal(seat1North.kind, 'standing', 'shooting north without peripheral armchairs stages opponent across table');
+  assert.ok(seat1North.z < northSight.cueZ - 0.5, 'across-table slot lies forward of shooter');
+
+  allocator.reset();
+  const forcedChair = allocator.assignOffTurnSlots({
+    playerCount: 2,
+    activeSeat: 0,
+    spec,
+    sight: northSight,
+    preferredKinds: { 1: 'armchair' },
+  });
+  assert.equal(forcedChair.get(1)!.kind, 'armchair', 'explicit preferredKinds armchair is respected');
+});
+
+test('QA regressions: narrow-strip pathing, dt=0/NaN no-teleport, reconnect seq reset, burst extrap cap, 180-deg aim arc, 3P separation, and active-seat live emotes', () => {
+  const spec = TABLE_SPECS.snooker12;
+  const ballFocus: readonly [number, number, number] = [0, 0.03, 0];
+  const shooterEye: readonly [number, number, number] = [-2.0, 0.4, 0];
+
+  const navCtrl = new AvatarMotionController();
+  navCtrl.reset(2);
+  const railX = -(spec.hl + spec.tableOut + 0.14);
+  navCtrl.pushPresence(0, makePresence({ m: 'standing', x: railX, z: 0, yaw: 0, seq: 1 }), 1.0);
+  let out = navCtrl.step({
+    dt: 0.05,
+    nowSec: 1.0,
+    playerCount: 2,
+    activeSeat: 0,
+    localSeat: 1,
+    spec,
+    activeSight: { cueX: 0, cueZ: 0, dirX: 1, dirZ: 0, active: false },
+    ballFocus,
+    shooterEye,
+    muteOpponentEmotes: false,
+  });
+  const oppositeX = spec.hl + spec.tableOut + 0.25;
+  navCtrl.pushPresence(0, makePresence({ m: 'standing', x: oppositeX, z: 0, yaw: Math.PI, seq: 2 }), 1.1);
+  navCtrl.pushPresence(0, makePresence({ m: 'standing', x: oppositeX, z: 0, yaw: Math.PI, seq: 3 }), 1.25);
+  for (let i = 1; i <= 70; i++) {
+    out = navCtrl.step({
+      dt: 0.05,
+      nowSec: 1.1 + i * 0.05,
+      playerCount: 2,
+      activeSeat: 0,
+      localSeat: 1,
+      spec,
+      activeSight: { cueX: 0, cueZ: 0, dirX: 1, dirZ: 0, active: false },
+      ballFocus,
+      shooterEye,
+      muteOpponentEmotes: false,
+    });
+    if (Math.hypot(out[0].x - oppositeX, out[0].z) < 0.1) break;
+  }
+  assert.ok(
+    Math.hypot(out[0].x - oppositeX, out[0].z) < 0.15,
+    `cross-table navigation from 0.14m rail strip must converge (ended at ${out[0].x.toFixed(2)}, ${out[0].z.toFixed(2)})`,
+  );
+
+  const prevX = out[0].x;
+  const prevZ = out[0].z;
+  navCtrl.pushPresence(0, makePresence({ m: 'standing', x: railX, z: 0.5, yaw: 0, seq: 3 }), 10.0);
+  const zeroDt = navCtrl.step({
+    dt: 0,
+    nowSec: 10.1,
+    playerCount: 2,
+    activeSeat: 0,
+    localSeat: 1,
+    spec,
+    activeSight: { cueX: 0, cueZ: 0, dirX: 1, dirZ: 0, active: false },
+    ballFocus,
+    shooterEye,
+    muteOpponentEmotes: false,
+  });
+  assert.equal(zeroDt[0].x, prevX, 'dt=0 must not teleport x');
+  assert.equal(zeroDt[0].z, prevZ, 'dt=0 must not teleport z');
+  const nanDt = navCtrl.step({
+    dt: Number.NaN,
+    nowSec: 10.15,
+    playerCount: 2,
+    activeSeat: 0,
+    localSeat: 1,
+    spec,
+    activeSight: { cueX: 0, cueZ: 0, dirX: 1, dirZ: 0, active: false },
+    ballFocus,
+    shooterEye,
+    muteOpponentEmotes: false,
+  });
+  assert.equal(nanDt[0].x, prevX, 'NaN dt must not teleport x');
+  assert.equal(nanDt[0].z, prevZ, 'NaN dt must not teleport z');
+
+  const buf = new SnapshotBuffer();
+  buf.push(makePresence({ x: -2.0, z: 0, dx: 1, dz: 0.01, seq: 1000 }), 1.0);
+  buf.push(makePresence({ x: -1.8, z: 0.2, dx: -1, dz: 0.01, seq: 1001 }), 1.0081);
+  const burstExtrap = buf.sample(1.3);
+  assert.ok(burstExtrap !== null);
+  assert.ok(Math.abs(burstExtrap.x - (-1.8)) < 1e-6, '8.1ms burst packet must not extrapolate 11x');
+
+  buf.clear();
+  buf.push(makePresence({ x: -2.0, z: 0, dx: 1, dz: 0.01, seq: 1 }), 1.0);
+  buf.push(makePresence({ x: -2.0, z: 0, dx: -1, dz: 0.01, seq: 2 }), 1.2);
+  const mid180 = buf.sample(1.2);
+  assert.ok(mid180 !== null);
+  assert.ok(Math.abs(mid180.dz) > 0.95, '180-deg aim flip interpolates along unit arc without collapsing through zero');
+
+  buf.push(makePresence({ x: -1.5, z: 0.5, seq: 1000 }), 2.0);
+  buf.push(makePresence({ x: -0.5, z: 0.9, seq: 1 }), 2.2);
+  assert.equal(buf.latest()?.seq, 1, 'reconnect seq=1 after seq=1000 automatically resets SnapshotBuffer');
+
+  const sepCtrl = new AvatarMotionController();
+  sepCtrl.reset(3);
+  sepCtrl.pushPresence(1, makePresence({ m: 'standing', x: -2.6, z: -1.8, yaw: 0.3, seq: 1 }), 1.0);
+  sepCtrl.pushPresence(2, makePresence({ m: 'standing', x: -2.6, z: -1.8, yaw: 0.3, seq: 1 }), 1.0);
+  let sepOut = sepCtrl.step({
+    dt: 0.05,
+    nowSec: 1.0,
+    playerCount: 3,
+    activeSeat: 0,
+    localSeat: 0,
+    spec,
+    activeSight: { cueX: -1.0, cueZ: 0, dirX: 1, dirZ: 0, active: false },
+    ballFocus,
+    shooterEye,
+    muteOpponentEmotes: false,
+  });
+  const sepDist = Math.hypot(sepOut[1].x - sepOut[2].x, sepOut[1].z - sepOut[2].z);
+  assert.ok(sepDist >= 0.60, `3P remote free-acting opponents must separate (got ${sepDist.toFixed(3)}m)`);
+
+  sepCtrl.triggerEmote(0, 'applaud');
+  sepOut = sepCtrl.step({
+    dt: 0.05,
+    nowSec: 1.05,
+    playerCount: 3,
+    activeSeat: 0,
+    localSeat: 1,
+    spec,
+    activeSight: { cueX: -1.0, cueZ: 0, dirX: 1, dirZ: 0, active: true },
+    ballFocus,
+    shooterEye,
+    muteOpponentEmotes: false,
+  });
+  assert.equal(sepOut[0].activeEmote?.emote, 'applaud', 'active shooter live emote is preserved for opponents');
+
+  sepCtrl.pushPresence(0, makePresence({ m: 'aiming', x: -2.5, z: 0, seq: 1 }), 1.0);
+  const staleActive = sepCtrl.step({
+    dt: 0.05,
+    nowSec: 10.0,
+    playerCount: 3,
+    activeSeat: 0,
+    localSeat: 1,
+    spec,
+    activeSight: { cueX: -1.0, cueZ: 0, dirX: 1, dirZ: 0, active: false },
+    ballFocus,
+    shooterEye,
+    muteOpponentEmotes: false,
+  });
+  assert.equal(staleActive[0].activity, 'standing', 'stale active presence (>4s) falls back cleanly instead of locking');
 });

@@ -236,16 +236,16 @@ const POSE_CASES: readonly PoseAuditCase[] = [
   },
 ];
 
-function measureTransitionMaxStepDeg(fromPose: SolvedAvatarPose, toPose: SolvedAvatarPose): number {
+function measureTransitionMaxStepDeg(fromPose: SolvedAvatarPose, toPose: SolvedAvatarPose, spec: TableSpec): number {
   const inertializer = new SkeletonInertializer();
   let prev = fromPose;
   for (let i = 0; i < 10; i++) {
-    prev = inertializer.step(fromPose, 1 / 60);
+    prev = inertializer.step(fromPose, 1 / 60, spec);
   }
   inertializer.notifyTransition();
   let maxStepDeg = 0;
   for (let frame = 0; frame < 45; frame++) {
-    const cur = inertializer.step(toPose, 1 / 60);
+    const cur = inertializer.step(toPose, 1 / 60, spec);
     for (const name of HUMANOID_BONES) {
       const localStep = prev.boneLocalQuat[name].angleTo(cur.boneLocalQuat[name]) * RAD2DEG;
       if (localStep > maxStepDeg) maxStepDeg = localStep;
@@ -310,7 +310,9 @@ function runAudit(): void {
     const clipHips = isInsideTableFootprint(pose.boneWorldPos.hips.x, pose.boneWorldPos.hips.z, c.spec);
     const clipL = isInsideTableFootprint(pose.boneWorldPos.leftFoot.x, pose.boneWorldPos.leftFoot.z, c.spec);
     const clipR = isInsideTableFootprint(pose.boneWorldPos.rightFoot.x, pose.boneWorldPos.rightFoot.z, c.spec);
-    const tableClip = clipHips || clipL || clipR;
+    const clipKL = isInsideTableFootprint(pose.boneWorldPos.leftLowerLeg.x, pose.boneWorldPos.leftLowerLeg.z, c.spec);
+    const clipKR = isInsideTableFootprint(pose.boneWorldPos.rightLowerLeg.x, pose.boneWorldPos.rightLowerLeg.z, c.spec);
+    const tableClip = clipHips || clipL || clipR || clipKL || clipKR;
     if (tableClip) tableClipViolations++;
 
     let bridgeErrMm = 0;
@@ -386,11 +388,12 @@ function runAudit(): void {
   const tauntPose = solvedById.get(13)!;
   const aimPose = solvedById.get(1)!;
   const chalkPose = solvedById.get(9)!;
-  const stepTauntToAim = measureTransitionMaxStepDeg(tauntPose, aimPose);
-  const stepAimToChalk = measureTransitionMaxStepDeg(aimPose, chalkPose);
+  const stepTauntToAim = measureTransitionMaxStepDeg(tauntPose, aimPose, TABLE_SPECS.snooker12);
+  const stepAimToChalk = measureTransitionMaxStepDeg(aimPose, chalkPose, TABLE_SPECS.chinese8_9);
   const maxInterruptStepDeg = Math.max(stepTauntToAim, stepAimToChalk);
 
-  const row14Ok = duplicateSlots === 0 && sightlineViolations === 0 && maxInterruptStepDeg <= 15;
+  const chalkTipErrMm = chalkPose.chalkCube.pos.distanceTo(chalkPose.cue.tipPos) * 1000;
+  const row14Ok = duplicateSlots === 0 && sightlineViolations === 0 && maxInterruptStepDeg <= 15 && chalkTipErrMm <= 36;
   console.log(
     [
       '14'.padEnd(3),
@@ -412,6 +415,7 @@ function runAudit(): void {
   console.log(`  nanViolations         = ${nanViolations} (req: 0)`);
   console.log(`  maxBareHandBridgeErr  = ${maxBareHandBridgeErrMm.toFixed(2)} mm (req: <= 15.00 mm)`);
   console.log(`  maxBareHandGripErr    = ${maxBareHandGripErrMm.toFixed(2)} mm (req: <= 15.00 mm)`);
+  console.log(`  chalkCubeTipErr       = ${chalkTipErrMm.toFixed(2)} mm (req: <= 36.00 mm)`);
   console.log(
     `  spinePitch distinction: rest=${maxRestSpinePitch.toFixed(3)} rad vs bare=${minBareHandSpinePitch.toFixed(3)} rad (diff=${restMargin.toFixed(3)} rad, req: > 0.220)`,
   );
@@ -426,6 +430,7 @@ function runAudit(): void {
   if (nanViolations > 0) failures.push(`nanViolations=${nanViolations}`);
   if (maxBareHandBridgeErrMm > 15) failures.push(`bareHandBridgeErrMm=${maxBareHandBridgeErrMm.toFixed(2)}`);
   if (maxBareHandGripErrMm > 15) failures.push(`bareHandGripErrMm=${maxBareHandGripErrMm.toFixed(2)}`);
+  if (chalkTipErrMm > 36) failures.push(`chalkTipErrMm=${chalkTipErrMm.toFixed(2)}`);
   if (!(maxRestSpinePitch < minBareHandSpinePitch - 0.22)) {
     failures.push(`restSpinePitch=${maxRestSpinePitch.toFixed(3)} not < bare=${minBareHandSpinePitch.toFixed(3)} - 0.22`);
   }

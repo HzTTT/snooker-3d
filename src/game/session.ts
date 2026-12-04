@@ -10,6 +10,7 @@ import type { Call, GameState } from '../../shared/rules.ts';
 import { getVariant } from '../../shared/variants.ts';
 import type { GameVariant } from '../../shared/variants.ts';
 import { chooseAiDecision, chooseAiShot, createDrillState } from './ai.ts';
+import { computeBridgePlacement } from './bridge.ts';
 import type { AiDifficulty, GameMode, PracticeDrill } from './types.ts';
 
 export interface RoomSnapshot {
@@ -222,7 +223,6 @@ export class LocalSession implements GameSession {
       } else {
         this.humanPotRun = 0;
       }
-      this.triggerAiReaction(res.calls, striker);
     }
     this.cb.onShot(striker, cmd, { ...res, state: this.state });
   }
@@ -421,11 +421,33 @@ export class LocalSession implements GameSession {
       }
 
       const cmd = chooseAiShot(this.match.state, this.difficulty);
-      const cx = this.match.state.inHand && cmd.cue ? cmd.cue[0] : this.match.state.xz[0];
-      const cz = this.match.state.inHand && cmd.cue ? cmd.cue[1] : this.match.state.xz[1];
+      const preXz = this.match.state.xz.slice();
+      const preOn = this.match.state.on.slice();
+      if (this.match.state.inHand && cmd.cue) {
+        preXz[0] = cmd.cue[0];
+        preXz[1] = cmd.cue[1];
+        preOn[0] = true;
+      }
+      const cx = preXz[0];
+      const cz = preXz[1];
       const el = Math.atan2(cmd.shot.es, cmd.shot.ec);
-      const ex = cx - cmd.shot.dx * 1.15;
-      const ez = cz - cmd.shot.dz * 1.15;
+      const aiBridge = computeBridgePlacement({
+        cueX: cx,
+        cueZ: cz,
+        dx: cmd.shot.dx,
+        dz: cmd.shot.dz,
+        el,
+        oa: cmd.shot.oa,
+        ob: cmd.shot.ob,
+        xz: preXz,
+        on: preOn,
+        spec: getVariant(this.variant).table,
+        restPreference: 'auto',
+      });
+      const aiUsingRest = aiBridge.usingRest;
+      const stanceDist = aiUsingRest ? 1.48 : 1.32;
+      const ex = cx - cmd.shot.dx * stanceDist;
+      const ez = cz - cmd.shot.dz * stanceDist;
       const yaw = Math.atan2(cmd.shot.dz, cmd.shot.dx);
 
       const startAimSequence = (): void => {
@@ -446,7 +468,7 @@ export class LocalSession implements GameSession {
             {
               m: 1,
               ex,
-              ey: 0.34,
+              ey: aiUsingRest ? 0.68 : 0.34,
               ez,
               cx,
               cz,
@@ -464,7 +486,7 @@ export class LocalSession implements GameSession {
             x: ex,
             z: ez,
             yaw,
-            ey: 0.34,
+            ey: aiUsingRest ? 0.68 : 0.34,
             cx,
             cz,
             dx: cmd.shot.dx,
@@ -473,6 +495,7 @@ export class LocalSession implements GameSession {
             oa: cmd.shot.oa,
             ob: cmd.shot.ob,
             pull,
+            ...(aiUsingRest ? { rest: true } : {}),
             seq: ++this.aiPresenceSeq,
           });
           if (step >= totalSteps) {
@@ -630,7 +653,7 @@ export class OnlineSession implements GameSession {
 
   sendPose(pose: Pose): void {
     const now = performance.now();
-    if (now - this.lastPoseAt < 65) return;
+    if (now - this.lastPoseAt < 90) return;
     this.lastPoseAt = now;
     this.send({ t: 'pose', p: pose });
   }
@@ -638,7 +661,8 @@ export class OnlineSession implements GameSession {
   sendPresence(presence: SeatPresence): void {
     const now = performance.now();
     const changed = presence.m !== this.lastPresenceActivity;
-    if (!changed && now - this.lastPresenceAt < 65) return;
+    const minInterval = changed ? 30 : 65;
+    if (now - this.lastPresenceAt < minInterval) return;
     this.lastPresenceAt = now;
     this.lastPresenceActivity = presence.m;
     this.send({ t: 'presence', p: presence });

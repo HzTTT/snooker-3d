@@ -47,30 +47,44 @@ export function computeBroadcastCamera(params: BroadcastCameraParams): Broadcast
   const ux = len > 1e-6 ? dirX / len : 1;
   const uz = len > 1e-6 ? dirZ / len : 0;
 
-  const dist = 1.92;
-  const height = 0.80;
-  const lateral = 0.62;
+  const shooterEstX = THREE.MathUtils.clamp(cueX - ux * 1.38 + uz * 0.18, -limX, limX);
+  const shooterEstZ = THREE.MathUtils.clamp(cueZ - uz * 1.38 - ux * 0.18, -limZ, limZ);
+  const shooterEstY = 0.60;
 
-  const baseX = cueX - ux * dist;
-  const baseZ = cueZ - uz * dist;
+  const candidateSpecs: readonly (readonly [number, number, number, number])[] = [
+    [2.02, 0.72, 0.86, 0],
+    [2.02, -0.72, 0.86, 0],
+    [1.82, 1.28, 0.92, 1],
+    [1.82, -1.28, 0.92, 1],
+    [1.35, 1.65, 0.98, 2],
+    [1.35, -1.65, 0.98, 2],
+  ];
 
-  const rightX = baseX - uz * lateral;
-  const rightZ = baseZ + ux * lateral;
-  const leftX = baseX + uz * lateral;
-  const leftZ = baseZ - ux * lateral;
+  let bestPos: [number, number, number] = [
+    THREE.MathUtils.clamp(cueX - ux * 2.02 - uz * 0.72, -limX, limX),
+    0.86,
+    THREE.MathUtils.clamp(cueZ - uz * 2.02 + ux * 0.72, -limZ, limZ),
+  ];
+  let bestScore = -Infinity;
 
-  const rightClear = Math.min(limX - Math.abs(rightX), limZ - Math.abs(rightZ));
-  const leftClear = Math.min(limX - Math.abs(leftX), limZ - Math.abs(leftZ));
-
-  const chosenX = rightClear >= leftClear ? rightX : leftX;
-  const chosenZ = rightClear >= leftClear ? rightZ : leftZ;
+  for (const [d, lat, h, tier] of candidateSpecs) {
+    const rawX = cueX - ux * d - uz * lat;
+    const rawZ = cueZ - uz * d + ux * lat;
+    const cx = THREE.MathUtils.clamp(rawX, -limX, limX);
+    const cz = THREE.MathUtils.clamp(rawZ, -limZ, limZ);
+    const wallClear = Math.min(limX - Math.abs(rawX), limZ - Math.abs(rawZ));
+    const shooterDist = Math.hypot(cx - shooterEstX, h - shooterEstY, cz - shooterEstZ);
+    const clampedPenalty = Math.hypot(cx - rawX, cz - rawZ);
+    const safeBonus = shooterDist >= 0.95 ? 10 : shooterDist * 10;
+    const score = safeBonus - tier * 1.2 + Math.min(0.6, wallClear) * 0.5 - clampedPenalty * 1.5;
+    if (score > bestScore) {
+      bestScore = score;
+      bestPos = [cx, h, cz];
+    }
+  }
 
   return {
-    pos: [
-      THREE.MathUtils.clamp(chosenX, -limX, limX),
-      height,
-      THREE.MathUtils.clamp(chosenZ, -limZ, limZ),
-    ],
+    pos: bestPos,
     look: [
       cueX + ux * 0.95,
       spec.ballR + 0.02,
@@ -163,6 +177,7 @@ export class CameraRig {
   private readonly desiredUp = new THREE.Vector3(0, 1, 0);
   private readonly shotOrigin = new THREE.Vector3();
   private readonly shotDir = new THREE.Vector3(1, 0, 0);
+  private shotSideOffset = 0;
   private readonly broadcastCue = new THREE.Vector2(0, 0);
   private readonly broadcastDir = new THREE.Vector2(1, 0);
   private broadcastHasAim = false;
@@ -214,11 +229,33 @@ export class CameraRig {
     this.walkPitch = -0.34;
   }
 
-  beginShotFollow(cx: number, cz: number, dx: number, dz: number): void {
+  beginShotFollow(cx: number, cz: number, dx: number, dz: number, sideOffset = 0): void {
     this.mode = 'follow';
     this.shotElapsed = 0;
     this.shotOrigin.set(cx, this.spec.ballR, cz);
-    this.shotDir.set(dx, 0, dz).normalize();
+    this.shotDir.set(dx, 0, dz);
+    if (this.shotDir.lengthSq() > 1e-12) {
+      this.shotDir.normalize();
+    } else {
+      this.shotDir.set(1, 0, 0);
+    }
+
+    const mag = Number.isFinite(sideOffset) ? Math.abs(sideOffset) : 0;
+    if (mag > 0.01) {
+      const limX = ROOM_HX - ROOM_MARGIN;
+      const limZ = ROOM_HZ - ROOM_MARGIN;
+      const baseX = cx - this.shotDir.x * 2.02;
+      const baseZ = cz - this.shotDir.z * 2.02;
+      const rightX = baseX - this.shotDir.z * mag;
+      const rightZ = baseZ + this.shotDir.x * mag;
+      const leftX = baseX + this.shotDir.z * mag;
+      const leftZ = baseZ - this.shotDir.x * mag;
+      const rightClear = Math.min(limX - Math.abs(rightX), limZ - Math.abs(rightZ));
+      const leftClear = Math.min(limX - Math.abs(leftX), limZ - Math.abs(leftZ));
+      this.shotSideOffset = rightClear >= leftClear ? mag : -mag;
+    } else {
+      this.shotSideOffset = 0;
+    }
   }
 
   setBroadcastTarget(cx: number, cz: number, dx: number, dz: number, hasAim: boolean): void {
@@ -448,12 +485,19 @@ export class CameraRig {
         const focusX = wSum > 0 ? sumX / wSum : this.shotOrigin.x + this.shotDir.x * 0.7;
         const focusZ = wSum > 0 ? sumZ / wSum : this.shotOrigin.z + this.shotDir.z * 0.7;
         const lift = Math.min(1, this.shotElapsed / 0.65);
-        const back = 1.35 + lift * 0.72;
-        const height = 0.32 + lift * 0.68;
+        const hasSideOffset = Math.abs(this.shotSideOffset) > 0.01;
+        const back = hasSideOffset ? 2.02 + lift * 0.55 : 1.35 + lift * 0.72;
+        const height = hasSideOffset ? 0.86 + lift * 0.44 : 0.32 + lift * 0.68;
+        const sideMag = Math.abs(this.shotSideOffset);
+        const lateral = hasSideOffset
+          ? Math.sign(this.shotSideOffset) * THREE.MathUtils.lerp(sideMag, Math.min(sideMag, 0.45), lift)
+          : 0;
+        const camX = this.shotOrigin.x - this.shotDir.x * back - this.shotDir.z * lateral;
+        const camZ = this.shotOrigin.z - this.shotDir.z * back + this.shotDir.x * lateral;
         this.desiredPos.set(
-          THREE.MathUtils.clamp(this.shotOrigin.x - this.shotDir.x * back, -ROOM_HX + ROOM_MARGIN, ROOM_HX - ROOM_MARGIN),
+          THREE.MathUtils.clamp(camX, -ROOM_HX + ROOM_MARGIN, ROOM_HX - ROOM_MARGIN),
           height,
-          THREE.MathUtils.clamp(this.shotOrigin.z - this.shotDir.z * back, -ROOM_HZ + ROOM_MARGIN, ROOM_HZ - ROOM_MARGIN),
+          THREE.MathUtils.clamp(camZ, -ROOM_HZ + ROOM_MARGIN, ROOM_HZ - ROOM_MARGIN),
         );
         this.desiredLook.set(
           THREE.MathUtils.lerp(this.shotOrigin.x + this.shotDir.x * 0.85, focusX, lift * 0.75),
@@ -474,7 +518,7 @@ export class CameraRig {
         });
         this.desiredPos.set(bc.pos[0], bc.pos[1], bc.pos[2]);
         this.desiredLook.set(bc.look[0], bc.look[1], bc.look[2]);
-        lerpRate = 6.0;
+        lerpRate = this.broadcastHasAim ? 9.0 : 6.0;
         break;
       }
     }

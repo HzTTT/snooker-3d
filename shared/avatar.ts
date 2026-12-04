@@ -1,3 +1,4 @@
+import { ROOM_HX, ROOM_HZ } from './constants.ts';
 import type { Pose } from './protocol.ts';
 
 export type EmoteId = 'hurry' | 'taunt' | 'applaud' | 'shrug';
@@ -116,8 +117,15 @@ export interface EmoteEvent {
 
 const PRESENCE_NUM_KEYS = ['x', 'z', 'yaw', 'ey', 'cx', 'cz', 'dx', 'dz', 'el', 'oa', 'ob', 'pull'] as const;
 const SLOT_PATTERN = /^[a-z0-9_-]+$/i;
-const MAX_ABS_NUM = 100;
 const MAX_SEQ = 1e9;
+const MAX_TABLE_X = 2.4;
+const MAX_TABLE_Z = 1.6;
+const MIN_EY = -1.0;
+const MAX_EY = 2.5;
+const MAX_EL = Math.PI * 0.48;
+const MIN_PULL = -0.35;
+const MAX_PULL = 0.65;
+const MAX_YAW_ABS = Math.PI * 4;
 
 export function parseSeatPresence(raw: unknown): SeatPresence | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
@@ -127,9 +135,23 @@ export function parseSeatPresence(raw: unknown): SeatPresence | null {
   const nums = {} as Record<(typeof PRESENCE_NUM_KEYS)[number], number>;
   for (const k of PRESENCE_NUM_KEYS) {
     const v = src[k];
-    if (typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > MAX_ABS_NUM) return null;
+    if (typeof v !== 'number' || !Number.isFinite(v)) return null;
     nums[k] = v;
   }
+
+  if (Math.abs(nums.x) > ROOM_HX + 0.1 || Math.abs(nums.z) > ROOM_HZ + 0.1) return null;
+  if (Math.abs(nums.yaw) > MAX_YAW_ABS) return null;
+  if (nums.ey < MIN_EY || nums.ey > MAX_EY) return null;
+  if (Math.abs(nums.cx) > MAX_TABLE_X || Math.abs(nums.cz) > MAX_TABLE_Z) return null;
+  const dLen = Math.hypot(nums.dx, nums.dz);
+  if (dLen < 0.05 || dLen > 2.5) return null;
+  if (Math.abs(dLen - 1) > 1e-6) {
+    nums.dx /= dLen;
+    nums.dz /= dLen;
+  }
+  if (nums.el < 0 || nums.el > MAX_EL) return null;
+  if (Math.hypot(nums.oa, nums.ob) > 1.0) return null;
+  if (nums.pull < MIN_PULL || nums.pull > MAX_PULL) return null;
 
   let ch: number | undefined;
   if (src.ch !== undefined) {

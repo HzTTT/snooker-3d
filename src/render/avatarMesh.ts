@@ -9,6 +9,7 @@ import type { SightlineQuery } from '../game/smartZones.ts';
 import {
   AVATAR_DIMENSIONS,
   HUMANOID_BONES,
+  REST_SHAFT_LEN,
 } from './avatarKinematics.ts';
 import type { HumanoidBoneName, SolvedAvatarPose } from './avatarKinematics.ts';
 import { CueView } from './cueMesh.ts';
@@ -17,11 +18,10 @@ import { labelTexture } from './textures.ts';
 
 export const MAX_AVATAR_SEATS = 3;
 
-const FADE_START_DIST = 1.05;
-const FADE_END_DIST = 0.42;
+const FADE_START_DIST = 0.68;
+const FADE_END_DIST = 0.28;
 const SIGHTLINE_MIN_FADE = 0.84;
 const SHADOW_FADE_CUTOFF = 0.72;
-const REST_SHAFT_LEN = 1.55;
 const CHALK_CUBE_DIM = 0.023;
 const CLAVICLE_LEN = AVATAR_DIMENSIONS.shoulderHalfWidth - 0.045;
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
@@ -325,7 +325,7 @@ function createAvatarMaterials(
   uniforms: BayerFadeUniforms,
   chalkHex: number,
 ): AvatarMaterialSet {
-  const tag = (name: string): string => `${tier}-${name}`;
+  const tag = (_name: string): string => tier;
 
   if (tier === 'fast') {
     return {
@@ -669,10 +669,10 @@ export class AvatarWorldModel {
     this.group.add(this.contactShadow);
 
     this.nameTag = new THREE.Sprite(
-      new THREE.SpriteMaterial({ transparent: true, depthWrite: false, opacity: 0.9 }),
+      new THREE.SpriteMaterial({ transparent: true, depthWrite: false, opacity: 0.88 }),
     );
     this.nameTag.name = `avatar-name-tag-${seat}`;
-    this.nameTag.scale.set(0.38, 0.095, 1);
+    this.nameTag.scale.set(0.29, 0.072, 1);
     this.nameTag.visible = false;
     this.group.add(this.nameTag);
 
@@ -712,18 +712,25 @@ export class AvatarWorldModel {
     this.addMesh(
       this.boneNodes.hips,
       mergeParts([
-        new RoundedBoxGeometry(0.295, 0.142, 0.194, 3, 0.036).translate(0, 0.004, 0),
+        new THREE.CylinderGeometry(0.136, 0.130, 0.144, 18)
+          .scale(1.11, 1, 0.74)
+          .translate(0, 0.002, 0),
+        new THREE.SphereGeometry(1, 16, 10)
+          .scale(0.150, 0.052, 0.100)
+          .translate(0, 0.064, 0),
       ]),
       'trousers',
     );
     this.addMesh(
       this.boneNodes.hips,
-      new RoundedBoxGeometry(0.304, 0.030, 0.202, 2, 0.008).translate(0, 0.062, 0),
-      'shoe',
+      new THREE.CylinderGeometry(0.140, 0.140, 0.026, 18)
+        .scale(1.12, 1, 0.75)
+        .translate(0, 0.062, 0),
+      'lapel',
     );
     this.addMesh(
       this.boneNodes.hips,
-      new RoundedBoxGeometry(0.038, 0.034, 0.012, 2, 0.003).translate(0, 0.062, 0.103),
+      new RoundedBoxGeometry(0.036, 0.030, 0.012, 2, 0.003).translate(0, 0.062, 0.104),
       'brass',
       false,
     );
@@ -740,9 +747,15 @@ export class AvatarWorldModel {
     this.addMesh(
       this.boneNodes.spine,
       mergeParts([
-        new THREE.CylinderGeometry(0.148, 0.138, dim.spineLen + 0.025, 16)
+        new THREE.CylinderGeometry(0.148, 0.139, dim.spineLen + 0.030, 18)
           .scale(1.12, 1, 0.74)
           .translate(0, dim.spineLen * 0.5, 0),
+        new THREE.SphereGeometry(1, 16, 10)
+          .scale(0.156, 0.050, 0.104)
+          .translate(0, 0.004, 0),
+        new THREE.SphereGeometry(1, 16, 12)
+          .scale(0.162, 0.066, 0.098)
+          .translate(0, dim.spineLen, 0),
       ]),
       'waistcoat',
     );
@@ -769,9 +782,12 @@ export class AvatarWorldModel {
     this.addMesh(
       this.boneNodes.chest,
       mergeParts([
-        new THREE.CylinderGeometry(0.172, 0.148, dim.chestLen + 0.01, 18)
-          .scale(1.12, 1, 0.72)
-          .translate(0, dim.chestLen * 0.48, 0),
+        new THREE.CylinderGeometry(0.172, 0.149, dim.chestLen + 0.044, 18)
+          .scale(1.12, 1, 0.73)
+          .translate(0, dim.chestLen * 0.48 - 0.016, 0),
+        new THREE.SphereGeometry(1, 16, 10)
+          .scale(0.166, 0.054, 0.109)
+          .translate(0, -0.014, 0),
         new THREE.SphereGeometry(1, 16, 12)
           .scale(0.192, 0.050, 0.122)
           .translate(0, dim.chestLen - 0.022, 0),
@@ -780,24 +796,25 @@ export class AvatarWorldModel {
     );
     this.addMesh(
       this.boneNodes.chest,
-      new THREE.CylinderGeometry(0.060, 0.008, 0.145, 4)
+      new THREE.CylinderGeometry(0.062, 0.010, 0.148, 4)
         .rotateY(Math.PI / 4)
-        .scale(1.24, 1, 0.24)
-        .translate(0, 0.175, 0.114),
+        .scale(1.26, 1, 0.22)
+        .rotateX(-0.07)
+        .translate(0, 0.174, 0.125),
       'shirt',
       false,
     );
     this.addMesh(
       this.boneNodes.chest,
       mergeParts([
-        new RoundedBoxGeometry(0.026, 0.148, 0.014, 2, 0.004)
+        new RoundedBoxGeometry(0.026, 0.150, 0.014, 2, 0.004)
           .rotateZ(-0.34)
           .rotateY(0.18)
-          .translate(0.043, 0.174, 0.118),
-        new RoundedBoxGeometry(0.026, 0.148, 0.014, 2, 0.004)
+          .translate(0.044, 0.174, 0.129),
+        new RoundedBoxGeometry(0.026, 0.150, 0.014, 2, 0.004)
           .rotateZ(0.34)
           .rotateY(-0.18)
-          .translate(-0.043, 0.174, 0.118),
+          .translate(-0.044, 0.174, 0.129),
       ]),
       'lapel',
       false,
@@ -805,8 +822,8 @@ export class AvatarWorldModel {
     this.addMesh(
       this.boneNodes.chest,
       mergeParts([
-        new THREE.CylinderGeometry(0.0065, 0.0065, 0.006, 8).rotateX(Math.PI / 2).translate(0, 0.032, 0.114),
-        new THREE.CylinderGeometry(0.0065, 0.0065, 0.006, 8).rotateX(Math.PI / 2).translate(0, 0.088, 0.118),
+        new THREE.CylinderGeometry(0.0065, 0.0065, 0.006, 8).rotateX(Math.PI / 2).translate(0, 0.032, 0.122),
+        new THREE.CylinderGeometry(0.0065, 0.0065, 0.006, 8).rotateX(Math.PI / 2).translate(0, 0.088, 0.126),
       ]),
       'brass',
       false,
@@ -814,12 +831,12 @@ export class AvatarWorldModel {
 
     this.addMesh(
       this.boneNodes.neck,
-      new THREE.CylinderGeometry(0.048, 0.054, dim.neckLen + 0.02, 14).translate(0, dim.neckLen * 0.5, 0),
+      new THREE.CylinderGeometry(0.046, 0.055, dim.neckLen + 0.024, 14).translate(0, dim.neckLen * 0.48 + 0.006, 0),
       'skin',
     );
     this.addMesh(
       this.boneNodes.neck,
-      new THREE.CylinderGeometry(0.060, 0.066, 0.040, 16).translate(0, 0.018, 0.002),
+      new THREE.CylinderGeometry(0.060, 0.068, 0.042, 16).translate(0, 0.022, 0.002),
       'shirt',
       false,
     );
@@ -834,21 +851,44 @@ export class AvatarWorldModel {
       false,
     );
 
+    const headProfile = [
+      new THREE.Vector2(0.0, 0.014),
+      new THREE.Vector2(0.028, 0.017),
+      new THREE.Vector2(0.049, 0.026),
+      new THREE.Vector2(0.065, 0.040),
+      new THREE.Vector2(0.076, 0.058),
+      new THREE.Vector2(0.084, 0.076),
+      new THREE.Vector2(0.0895, 0.095),
+      new THREE.Vector2(0.091, 0.118),
+      new THREE.Vector2(0.090, 0.142),
+      new THREE.Vector2(0.083, 0.164),
+      new THREE.Vector2(0.069, 0.181),
+      new THREE.Vector2(0.046, 0.192),
+      new THREE.Vector2(0.021, 0.1968),
+      new THREE.Vector2(0.0, 0.198),
+    ];
     this.addMesh(
       this.boneNodes.head,
       mergeParts([
-        new THREE.SphereGeometry(1, 20, 16).scale(0.086, 0.108, 0.094).translate(0, 0.105, 0.002),
-        new THREE.SphereGeometry(1, 14, 12).scale(0.062, 0.052, 0.068).translate(0, 0.044, 0.024),
-        new THREE.CylinderGeometry(0.007, 0.012, 0.030, 8).rotateX(0.32).translate(0, 0.076, 0.095),
-        new THREE.SphereGeometry(0.0095, 10, 8).translate(0, 0.067, 0.103),
-        new THREE.SphereGeometry(1, 10, 8).scale(0.014, 0.026, 0.018).translate(0.086, 0.086, -0.006),
-        new THREE.SphereGeometry(1, 10, 8).scale(0.014, 0.026, 0.018).translate(-0.086, 0.086, -0.006),
+        new THREE.LatheGeometry(headProfile, 24).scale(0.94, 1.0, 1.04).translate(0, 0, 0.0015),
+        new THREE.CylinderGeometry(0.0055, 0.0095, 0.028, 8).rotateX(0.28).translate(0, 0.077, 0.0905),
+        new THREE.SphereGeometry(0.0082, 10, 8).scale(1.06, 0.85, 0.95).translate(0, 0.066, 0.095),
+        new THREE.SphereGeometry(1, 10, 8).scale(0.012, 0.024, 0.016).translate(0.081, 0.088, -0.006),
+        new THREE.SphereGeometry(1, 10, 8).scale(0.012, 0.024, 0.016).translate(-0.081, 0.088, -0.006),
+        new RoundedBoxGeometry(0.022, 0.0064, 0.010, 2, 0.0026)
+          .rotateZ(-0.08)
+          .rotateY(0.24)
+          .translate(0.032, 0.095 + 0.0065, 0.088 + 0.004),
+        new RoundedBoxGeometry(0.022, 0.0064, 0.010, 2, 0.0026)
+          .rotateZ(0.08)
+          .rotateY(-0.24)
+          .translate(-0.032, 0.095 + 0.0065, 0.088 + 0.004),
       ]),
       'skin',
     );
     this.addMesh(
       this.boneNodes.head,
-      new RoundedBoxGeometry(0.032, 0.0065, 0.008, 2, 0.0025).translate(0, 0.042, 0.085),
+      new RoundedBoxGeometry(0.030, 0.0062, 0.008, 2, 0.0024).translate(0, 0.042, 0.071),
       'lip',
       false,
     );
@@ -856,21 +896,23 @@ export class AvatarWorldModel {
       this.boneNodes.head,
       mergeParts([
         new THREE.SphereGeometry(1, 18, 14).scale(0.091, 0.084, 0.099).translate(0, 0.142, -0.007),
-        new THREE.SphereGeometry(1, 14, 10).scale(0.084, 0.068, 0.074).translate(0, 0.098, -0.036),
+        new THREE.SphereGeometry(1, 16, 12).scale(0.085, 0.072, 0.068).translate(0, 0.110, -0.020),
         new THREE.SphereGeometry(1, 12, 10).scale(0.068, 0.028, 0.054).translate(0.012, 0.188, 0.036),
-        new RoundedBoxGeometry(0.014, 0.032, 0.022, 2, 0.004).translate(0.082, 0.108, 0.010),
-        new RoundedBoxGeometry(0.014, 0.032, 0.022, 2, 0.004).translate(-0.082, 0.108, 0.010),
-        new RoundedBoxGeometry(0.026, 0.0055, 0.007, 2, 0.002).rotateZ(-0.06).translate(0.032, 0.115, 0.087),
-        new RoundedBoxGeometry(0.026, 0.0055, 0.007, 2, 0.002).rotateZ(0.06).translate(-0.032, 0.115, 0.087),
+        new RoundedBoxGeometry(0.014, 0.032, 0.022, 2, 0.004).translate(0.080, 0.108, 0.008),
+        new RoundedBoxGeometry(0.014, 0.032, 0.022, 2, 0.004).translate(-0.080, 0.108, 0.008),
+        new RoundedBoxGeometry(0.016, 0.0046, 0.006, 2, 0.002).rotateZ(0.10).rotateY(0.22).translate(0.025, 0.1145, 0.0915),
+        new RoundedBoxGeometry(0.015, 0.0042, 0.006, 2, 0.002).rotateZ(-0.16).rotateY(0.42).translate(0.039, 0.1135, 0.0865),
+        new RoundedBoxGeometry(0.016, 0.0046, 0.006, 2, 0.002).rotateZ(-0.10).rotateY(-0.22).translate(-0.025, 0.1145, 0.0915),
+        new RoundedBoxGeometry(0.015, 0.0042, 0.006, 2, 0.002).rotateZ(0.16).rotateY(-0.42).translate(-0.039, 0.1135, 0.0865),
       ]),
       'hair',
     );
 
     for (const eyeBone of ['leftEye', 'rightEye'] as const) {
       const node = this.boneNodes[eyeBone];
-      this.addMesh(node, new THREE.SphereGeometry(0.0115, 12, 10).translate(0, 0, -0.002), 'eyeWhite', false);
-      this.addMesh(node, new THREE.SphereGeometry(0.0062, 10, 8).scale(1, 1, 0.55).translate(0, 0, 0.0072), 'iris', false);
-      this.addMesh(node, new THREE.SphereGeometry(0.0034, 8, 6).scale(1, 1, 0.55).translate(0, 0, 0.0094), 'pupil', false);
+      this.addMesh(node, new THREE.SphereGeometry(0.0098, 12, 10).translate(0, 0, -0.008), 'eyeWhite', false);
+      this.addMesh(node, new THREE.SphereGeometry(0.0056, 10, 8).scale(1, 1, 0.48).translate(0, 0, 0.0012), 'iris', false);
+      this.addMesh(node, new THREE.SphereGeometry(0.0031, 8, 6).scale(1, 1, 0.52).translate(0, 0, 0.0032), 'pupil', false);
     }
 
     for (const side of [
@@ -880,19 +922,27 @@ export class AvatarWorldModel {
       this.addMesh(
         this.boneNodes[side.shoulder],
         mergeParts([
-          new THREE.CylinderGeometry(0.044, 0.048, CLAVICLE_LEN, 12)
+          new THREE.CylinderGeometry(0.046, 0.052, CLAVICLE_LEN * 0.88, 12)
             .rotateZ(-side.sign * Math.PI * 0.5)
-            .translate(side.sign * CLAVICLE_LEN * 0.5, 0, 0),
-          new THREE.SphereGeometry(0.055, 12, 10).translate(side.sign * CLAVICLE_LEN, 0, 0),
+            .translate(side.sign * CLAVICLE_LEN * 0.44, 0.004, -0.002),
+          new THREE.SphereGeometry(1, 12, 10)
+            .scale(0.036, 0.052, 0.058)
+            .translate(side.sign * (CLAVICLE_LEN * 0.85), 0.004, -0.002),
         ]),
+        'waistcoat',
+      );
+      this.addMesh(
+        this.boneNodes[side.shoulder],
+        new THREE.SphereGeometry(0.047, 12, 10).translate(side.sign * (CLAVICLE_LEN - 0.004), -0.003, 0),
         'shirt',
       );
 
       this.addMesh(
         this.boneNodes[side.upper],
         mergeParts([
-          new THREE.CylinderGeometry(0.040, 0.050, dim.upperArmLen, 12).translate(0, dim.upperArmLen * 0.5, 0),
-          new THREE.SphereGeometry(0.040, 10, 8).translate(0, dim.upperArmLen, 0),
+          new THREE.SphereGeometry(0.045, 12, 10),
+          new THREE.CylinderGeometry(0.040, 0.046, dim.upperArmLen, 14).translate(0, dim.upperArmLen * 0.5, 0),
+          new THREE.SphereGeometry(0.041, 12, 10).translate(0, dim.upperArmLen, 0),
         ]),
         'shirt',
       );
@@ -900,7 +950,8 @@ export class AvatarWorldModel {
       this.addMesh(
         this.boneNodes[side.lower],
         mergeParts([
-          new THREE.CylinderGeometry(0.033, 0.039, dim.forearmLen - 0.036, 12)
+          new THREE.SphereGeometry(0.039, 12, 10),
+          new THREE.CylinderGeometry(0.033, 0.039, dim.forearmLen - 0.036, 14)
             .translate(0, (dim.forearmLen - 0.036) * 0.5, 0),
           new THREE.CylinderGeometry(0.0365, 0.0355, 0.038, 12).translate(0, dim.forearmLen - 0.028, 0),
         ]),
@@ -1068,7 +1119,7 @@ export class AvatarWorldModel {
     mat.map?.dispose();
     mat.map = clean.length > 0 ? createNameTagTexture(clean) : null;
     mat.needsUpdate = true;
-    this.nameTag.visible = clean.length > 0 && this.fadeUniforms.uFade.value < 0.96;
+    this.nameTag.visible = clean.length > 0 && clamp01(1 - this.fadeUniforms.uFade.value * 1.8) * 0.88 > 0.02;
   }
 
   getName(): string {
@@ -1159,6 +1210,16 @@ export class AvatarWorldModel {
     this.applyShadowCasting(this.castShadowsAllowed && fade <= SHADOW_FADE_CUTOFF);
   }
 
+  clearEnvMap(): void {
+    this.currentEnvMap = null;
+    for (const mat of this.getEnvMaterials()) {
+      if (mat.envMap !== null) {
+        mat.envMap = null;
+        mat.needsUpdate = true;
+      }
+    }
+  }
+
   refreshMaterials(): void {
     this.captureCurrentEnvMap();
     this.cue.refreshMaterials();
@@ -1229,9 +1290,10 @@ export class AvatarWorldModel {
     this.contactShadow.visible = shadowAlpha > 0.01;
 
     const head = pose.boneWorldPos.head;
+    const nameOpacity = clamp01(1 - fade * 1.8) * 0.88;
     this.nameTag.position.set(head.x, head.y + 0.28, head.z);
-    this.nameTag.material.opacity = 0.9 * (1 - fade * 0.85);
-    this.nameTag.visible = this.currentName.length > 0 && fade < 0.96;
+    this.nameTag.material.opacity = nameOpacity;
+    this.nameTag.visible = this.currentName.length > 0 && nameOpacity > 0.02;
 
     const emoteLabel = options.activeEmoteLabel && options.activeEmoteLabel.trim().length > 0
       ? options.activeEmoteLabel.trim()
@@ -1251,9 +1313,10 @@ export class AvatarWorldModel {
       }
       mat.needsUpdate = true;
     }
+    const emoteOpacity = clamp01(1 - fade * 1.5);
     this.emoteBadge.position.set(head.x, head.y + 0.41, head.z);
-    this.emoteBadge.material.opacity = 0.95 * (1 - fade * 0.8);
-    this.emoteBadge.visible = emoteLabel !== null && fade < 0.96;
+    this.emoteBadge.material.opacity = emoteOpacity;
+    this.emoteBadge.visible = emoteLabel !== null && emoteOpacity > 0.02;
 
     const castNow = this.castShadowsAllowed && fade <= SHADOW_FADE_CUTOFF;
     this.applyShadowCasting(castNow);
@@ -1341,7 +1404,7 @@ export class AvatarPool {
         const info = players[seat];
         slot.setName(info.name);
         slot.setCueStyle(info.cueStyle ?? 'classic');
-        slot.setVisible(localSeat === null || seat !== localSeat);
+        slot.setVisible(info.online && (localSeat === null || seat !== localSeat));
       } else {
         slot.setVisible(false);
       }
@@ -1379,6 +1442,12 @@ export class AvatarPool {
   applyQuality(tier: MaterialTier, textureScale: 0.5 | 1, quality: QualityName): void {
     for (const slot of this.seats) {
       slot.applyQuality(tier, textureScale, quality);
+    }
+  }
+
+  clearEnvMap(): void {
+    for (const slot of this.seats) {
+      slot.clearEnvMap();
     }
   }
 

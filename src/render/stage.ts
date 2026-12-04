@@ -220,6 +220,7 @@ export class Stage {
       }
       this.envSize = 0;
       this.scene.environment = null;
+      this.avatars.clearEnvMap();
       for (const m of this.envMaterials) {
         if (m.envMap !== null) {
           m.envMap = null;
@@ -232,6 +233,17 @@ export class Stage {
 
     this.engine.setup(this.scene, this.camera);
     this.engine.markShadowsDirty();
+  }
+
+  refreshAvatarEnvMaterials(): void {
+    this.collectEnvMaterials();
+    const envTex = this.envSize > 0 && this.environment ? this.environment.texture : null;
+    for (const m of this.avatars.getEnvMaterials()) {
+      if (m.envMap !== envTex) {
+        m.envMap = envTex;
+        m.needsUpdate = true;
+      }
+    }
   }
 
   private collectEnvMaterials(): void {

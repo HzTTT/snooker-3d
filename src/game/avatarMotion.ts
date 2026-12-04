@@ -3,6 +3,7 @@ import type { AvatarActivity, EmoteId, SeatPresence } from '../../shared/avatar.
 import { ROOM_HX, ROOM_HZ } from '../../shared/constants.ts';
 import type { TableSpec } from '../../shared/variants.ts';
 import {
+  ARMCHAIR_Z,
   SmartZoneAllocator,
   clampOutsideTable,
   isPointInSightlineCone,
@@ -13,6 +14,11 @@ export const INTERP_DELAY_SEC = 0.10;
 
 const MAX_SNAPSHOTS = 16;
 const MAX_EXTRAP_SEC = 0.08;
+const MIN_EXTRAP_SPAN_SEC = 0.04;
+const MAX_EXTRAP_FACTOR = 1.5;
+const MAX_EXTRAP_DIST = 0.60;
+const MAX_EXTRAP_ANGLE_RAD = 0.45;
+const MIN_AVATAR_SEPARATION = 0.68;
 const PRESENCE_STALE_SEC = 4.0;
 const OFF_TURN_WALK_SPEED = 1.8;
 const ACTIVE_TRANSITION_SPEED = 3.6;
@@ -53,32 +59,101 @@ function normalizeXZ(dx: number, dz: number, fallbackX = 1, fallbackZ = 0): [num
   return [1, 0];
 }
 
-function clonePresence(p: SeatPresence): SeatPresence {
+function sanitizePresence(p: SeatPresence): SeatPresence {
+  const [dx, dz] = normalizeXZ(p.dx, p.dz, 1, 0);
+  let oa = Number.isFinite(p.oa) ? p.oa : 0;
+  let ob = Number.isFinite(p.ob) ? p.ob : 0;
+  const oLen = Math.hypot(oa, ob);
+  if (oLen > 0.92) {
+    oa = (oa / oLen) * 0.92;
+    ob = (ob / oLen) * 0.92;
+  }
   return {
     m: p.m,
-    x: p.x,
-    z: p.z,
-    yaw: p.yaw,
-    ey: p.ey,
-    cx: p.cx,
-    cz: p.cz,
-    dx: p.dx,
-    dz: p.dz,
-    el: p.el,
-    oa: p.oa,
-    ob: p.ob,
-    pull: p.pull,
-    ...(p.ch !== undefined ? { ch: p.ch } : {}),
+    x: clamp(Number.isFinite(p.x) ? p.x : 0, -ROOM_HX, ROOM_HX),
+    z: clamp(Number.isFinite(p.z) ? p.z : 0, -ROOM_HZ, ROOM_HZ),
+    yaw: Number.isFinite(p.yaw) ? wrapAngle(p.yaw) : 0,
+    ey: clamp(Number.isFinite(p.ey) ? p.ey : 0.72, -1.0, 2.5),
+    cx: clamp(Number.isFinite(p.cx) ? p.cx : 0, -2.4, 2.4),
+    cz: clamp(Number.isFinite(p.cz) ? p.cz : 0, -1.6, 1.6),
+    dx,
+    dz,
+    el: clamp(Number.isFinite(p.el) ? p.el : 0.04, 0, Math.PI * 0.48),
+    oa,
+    ob,
+    pull: clamp(Number.isFinite(p.pull) ? p.pull : 0, -0.35, 0.6),
+    ...(p.ch !== undefined && Number.isFinite(p.ch) ? { ch: clamp(p.ch, 0, 1) } : {}),
     ...(p.rest !== undefined ? { rest: p.rest } : {}),
     ...(p.slot !== undefined ? { slot: p.slot } : {}),
     ...(p.seq !== undefined ? { seq: p.seq } : {}),
   };
 }
 
+function clonePresence(p: SeatPresence): SeatPresence {
+  return sanitizePresence(p);
+}
+
 function interpolatePresence(a: SeatPresence, b: SeatPresence, t: number): SeatPresence {
-  const rawDx = lerp(a.dx, b.dx, t);
-  const rawDz = lerp(a.dz, b.dz, t);
-  const [dx, dz] = normalizeXZ(rawDx, rawDz, b.dx, b.dz);
+  const [adx, adz] = normalizeXZ(a.dx, a.dz, 1, 0);
+  const [bdx, bdz] = normalizeXZ(b.dx, b.dz, adx, adz);
+  const aimYawA = Math.atan2(adz, adx);
+  const aimYawB = Math.atan2(bdz, bdx);
+  let aimDelta = wrapAngle(aimYawB - aimYawA);
+  let yawDelta = wrapAngle(b.yaw - a.yaw);
+  let px = lerp(a.x, b.x, t);
+  let pz = lerp(a.z, b.z, t);
+
+  if (t > 1) {
+    const overFrac = t - 1;
+    const stepX = (b.x - a.x) * overFrac;
+    const stepZ = (b.z - a.z) * overFrac;
+    const stepDist = Math.hypot(stepX, stepZ);
+    if (stepDist > MAX_EXTRAP_DIST) {
+      const scale = MAX_EXTRAP_DIST / stepDist;
+      px = b.x + stepX * scale;
+      pz = b.z + stepZ * scale;
+    }
+    const maxOverYaw = clamp(yawDelta * overFrac, -MAX_EXTRAP_ANGLE_RAD, MAX_EXTRAP_ANGLE_RAD);
+    const maxOverAim = clamp(aimDelta * overFrac, -MAX_EXTRAP_ANGLE_RAD, MAX_EXTRAP_ANGLE_RAD);
+    const aimYaw = wrapAngle(aimYawB + maxOverAim);
+    const yaw = wrapAngle(b.yaw + maxOverYaw);
+    const dx = Math.cos(aimYaw);
+    const dz = Math.sin(aimYaw);
+    const el = clamp(lerp(a.el, b.el, t), 0, Math.PI * 0.48);
+    let oa = lerp(a.oa, b.oa, t);
+    let ob = lerp(a.ob, b.ob, t);
+    const oLen = Math.hypot(oa, ob);
+    if (oLen > 0.92) {
+      oa = (oa / oLen) * 0.92;
+      ob = (ob / oLen) * 0.92;
+    }
+    const pull = clamp(lerp(a.pull, b.pull, t), -0.35, 0.6);
+    const hasCh = a.ch !== undefined || b.ch !== undefined;
+    const ch = hasCh ? clamp(lerp(a.ch ?? 0, b.ch ?? 0, t), 0, 1) : undefined;
+    return {
+      m: b.m,
+      x: px,
+      z: pz,
+      yaw,
+      ey: lerp(a.ey, b.ey, t),
+      cx: lerp(a.cx, b.cx, t),
+      cz: lerp(a.cz, b.cz, t),
+      dx,
+      dz,
+      el,
+      oa,
+      ob,
+      pull,
+      ...(ch !== undefined ? { ch } : {}),
+      ...(b.rest !== undefined ? { rest: b.rest } : {}),
+      ...(b.slot !== undefined ? { slot: b.slot } : {}),
+      ...(b.seq !== undefined ? { seq: b.seq } : a.seq !== undefined ? { seq: a.seq } : {}),
+    };
+  }
+
+  const aimYaw = wrapAngle(aimYawA + aimDelta * t);
+  const dx = Math.cos(aimYaw);
+  const dz = Math.sin(aimYaw);
 
   const el = clamp(lerp(a.el, b.el, t), 0, Math.PI * 0.48);
   let oa = lerp(a.oa, b.oa, t);
@@ -96,9 +171,9 @@ function interpolatePresence(a: SeatPresence, b: SeatPresence, t: number): SeatP
 
   return {
     m: discrete.m,
-    x: lerp(a.x, b.x, t),
-    z: lerp(a.z, b.z, t),
-    yaw: lerpAngle(a.yaw, b.yaw, t),
+    x: px,
+    z: pz,
+    yaw: wrapAngle(a.yaw + yawDelta * t),
     ey: lerp(a.ey, b.ey, t),
     cx: lerp(a.cx, b.cx, t),
     cz: lerp(a.cz, b.cz, t),
@@ -142,7 +217,15 @@ export class SnapshotBuffer {
     if (!Number.isFinite(recvTimeSec)) return;
     if (presence.seq !== undefined) {
       if (this.maxSeq !== null && presence.seq < this.maxSeq) {
-        return;
+        const lastRecv = this.entries.length > 0 ? this.entries[this.entries.length - 1].recvTime : -Infinity;
+        const looksLikeReconnect =
+          (presence.seq <= 5 && this.maxSeq >= 10)
+          || (recvTimeSec - lastRecv > 1.5 && presence.seq < this.maxSeq - 5);
+        if (looksLikeReconnect) {
+          this.clear();
+        } else {
+          return;
+        }
       }
       this.maxSeq = presence.seq;
     }
@@ -189,11 +272,11 @@ export class SnapshotBuffer {
       const over = renderTime - last.recvTime;
       const prev = this.entries[n - 2];
       const span = last.recvTime - prev.recvTime;
-      if (over <= 1e-6 || span < 0.008 || prev.presence.m !== last.presence.m) {
+      if (over <= 1e-6 || span < MIN_EXTRAP_SPAN_SEC || prev.presence.m !== last.presence.m) {
         return clonePresence(last.presence);
       }
       const clampedOver = Math.min(MAX_EXTRAP_SEC, over);
-      const t = 1 + clampedOver / span;
+      const t = Math.min(MAX_EXTRAP_FACTOR, 1 + clampedOver / span);
       return interpolatePresence(prev.presence, last.presence, t);
     }
 
@@ -379,14 +462,33 @@ function nextSteerWaypoint(
   goalZ: number,
   spec: TableSpec,
 ): [number, number] {
-  const keepX = spec.hl + spec.tableOut + 0.22;
-  const keepZ = spec.hw + spec.tableOut + 0.22;
-  if (!segmentIntersectsRect(curX, curZ, goalX, goalZ, keepX, keepZ)) {
+  const obsX = spec.hl + spec.tableOut + 0.09;
+  const obsZ = spec.hw + spec.tableOut + 0.09;
+  const furnitureFrontZ = ARMCHAIR_Z - 0.68;
+
+  if (Math.abs(curX) < obsX && Math.abs(curZ) < obsZ) {
+    return clampOutsideTable(curX, curZ, spec, 0.16);
+  }
+
+  if (curZ > ARMCHAIR_Z - 0.50 && Math.abs(goalX - curX) > 0.72) {
+    return [curX, Math.max(obsZ + 0.14, furnitureFrontZ)];
+  }
+  if (goalZ > ARMCHAIR_Z - 0.50 && Math.abs(goalX - curX) > 0.72) {
+    const approachZ = Math.max(obsZ + 0.14, furnitureFrontZ);
+    if (curZ > approachZ + 0.08) {
+      return [curX, approachZ];
+    }
+    if (!segmentIntersectsRect(curX, curZ, goalX, approachZ, obsX, obsZ)) {
+      return [goalX, approachZ];
+    }
+  }
+
+  if (!segmentIntersectsRect(curX, curZ, goalX, goalZ, obsX, obsZ)) {
     return [goalX, goalZ];
   }
 
-  const cx = Math.min(ROOM_HX - 0.44, keepX + 0.14);
-  const cz = Math.min(ROOM_HZ - 0.44, keepZ + 0.14);
+  const cx = Math.min(ROOM_HX - 0.44, spec.hl + spec.tableOut + 0.34);
+  const cz = Math.min(ROOM_HZ - 0.44, spec.hw + spec.tableOut + 0.34);
   const nodes: readonly (readonly [number, number])[] = [
     [curX, curZ],
     [-cx, -cz],
@@ -416,7 +518,7 @@ function nextSteerWaypoint(
 
     for (let v = 0; v < count; v++) {
       if (visited[v] || u === v) continue;
-      if (segmentIntersectsRect(nodes[u][0], nodes[u][1], nodes[v][0], nodes[v][1], keepX - 0.02, keepZ - 0.02)) {
+      if (segmentIntersectsRect(nodes[u][0], nodes[u][1], nodes[v][0], nodes[v][1], obsX, obsZ)) {
         continue;
       }
       const d = dist[u] + Math.hypot(nodes[v][0] - nodes[u][0], nodes[v][1] - nodes[u][1]);
@@ -428,7 +530,18 @@ function nextSteerWaypoint(
   }
 
   if (prev[count - 1] < 0) {
-    return [goalX, goalZ];
+    let bestCornerIdx = 1;
+    let bestCornerScore = Infinity;
+    for (let i = 1; i <= 4; i++) {
+      const s =
+        Math.hypot(nodes[i][0] - curX, nodes[i][1] - curZ)
+        + Math.hypot(nodes[i][0] - goalX, nodes[i][1] - goalZ);
+      if (s < bestCornerScore) {
+        bestCornerScore = s;
+        bestCornerIdx = i;
+      }
+    }
+    return [nodes[bestCornerIdx][0], nodes[bestCornerIdx][1]];
   }
 
   let cur = count - 1;
@@ -446,6 +559,7 @@ function mapStrokeStageActivity(stage: string): AvatarActivity {
 export class AvatarMotionController {
   private readonly seats = new Map<number, SeatInternalState>();
   private readonly zoneAllocator = new SmartZoneAllocator();
+  private lastActiveSeat: number | null = null;
 
   private ensureSeat(seat: number): SeatInternalState {
     let state = this.seats.get(seat);
@@ -459,8 +573,30 @@ export class AvatarMotionController {
   reset(playerCount = 2): void {
     this.seats.clear();
     this.zoneAllocator.reset();
+    this.lastActiveSeat = null;
     for (let i = 0; i < playerCount; i++) {
       this.seats.set(i, makeSeatState());
+    }
+  }
+
+  resetSeatBuffer(seat: number): void {
+    const state = this.seats.get(seat);
+    if (state) {
+      state.buffer.clear();
+      state.lastRecvTimeSec = -Infinity;
+    }
+  }
+
+  clearAllBuffers(): void {
+    for (const state of this.seats.values()) {
+      state.buffer.clear();
+      state.lastRecvTimeSec = -Infinity;
+    }
+  }
+
+  clearAllEmotes(): void {
+    for (const state of this.seats.values()) {
+      state.activeEmote = null;
     }
   }
 
@@ -517,12 +653,15 @@ export class AvatarMotionController {
     });
 
     const resolved: ResolvedSeatMotion[] = [];
+    const occupiedOffTurn: Array<readonly [number, number]> = [];
+    const turnChanged = this.lastActiveSeat !== null && this.lastActiveSeat !== activeSeat;
+    this.lastActiveSeat = activeSeat;
 
     for (let seat = 0; seat < playerCount; seat++) {
       const state = this.ensureSeat(seat);
       state.idleClock += safeDt;
 
-      if (seat === activeSeat && state.activeEmote) {
+      if (turnChanged && seat === activeSeat && state.activeEmote) {
         if (getEmoteDef(state.activeEmote.emote).interruptible) {
           state.activeEmote = null;
         }
@@ -576,7 +715,7 @@ export class AvatarMotionController {
           const stanceDist = ov.usingRest ? 1.48 : 1.32;
           [targetX, targetZ] = clampOutsideTable(ov.cx - ux * stanceDist, ov.cz - uz * stanceDist, spec, 0.14);
           targetYaw = Math.atan2(uz, ux);
-        } else if (sampled !== null) {
+        } else if (hasRecentPresence && sampled !== null) {
           const [ux, uz] = normalizeXZ(sampled.dx, sampled.dz, state.aimDirX, state.aimDirZ);
           activity = sampled.m === 'seated' ? 'standing' : sampled.m;
           state.aimCueX = sampled.cx;
@@ -622,9 +761,9 @@ export class AvatarMotionController {
           state.yaw = targetYaw;
           state.speed = 0;
           state.initialized = true;
-        } else {
+        } else if (safeDt > 0) {
           const dist = Math.hypot(targetX - state.x, targetZ - state.z);
-          if (dist > 1e-4 && safeDt > 0) {
+          if (dist > 1e-4) {
             const [wpX, wpZ] = nextSteerWaypoint(state.x, state.z, targetX, targetZ, spec);
             const wpDist = Math.hypot(wpX - state.x, wpZ - state.z);
             const stepLen = Math.min(wpDist, ACTIVE_TRANSITION_SPEED * safeDt);
@@ -643,8 +782,10 @@ export class AvatarMotionController {
             state.z = targetZ;
             state.speed = 0;
           }
-          const yawAlpha = safeDt > 0 ? 1 - Math.exp(-safeDt * 12) : 1;
+          const yawAlpha = 1 - Math.exp(-safeDt * 12);
           state.yaw = lerpAngle(state.yaw, targetYaw, yawAlpha);
+        } else {
+          state.speed = 0;
         }
       } else {
         const slot = slotMap.get(seat);
@@ -659,7 +800,19 @@ export class AvatarMotionController {
         let goalYaw = slot ? slot.yaw : -Math.PI / 2;
 
         if (remoteFreeAct && sampled) {
-          const [rx, rz] = clampOutsideTable(sampled.x, sampled.z, spec, 0.18);
+          let [rx, rz] = clampOutsideTable(sampled.x, sampled.z, spec, 0.18);
+          for (const [ox, oz] of occupiedOffTurn) {
+            const sep = Math.hypot(rx - ox, rz - oz);
+            if (sep < MIN_AVATAR_SEPARATION) {
+              const ang = sep > 1e-4 ? Math.atan2(rz - oz, rx - ox) : (seat * 2.094 + 0.4);
+              [rx, rz] = clampOutsideTable(
+                ox + Math.cos(ang) * (MIN_AVATAR_SEPARATION + 0.04),
+                oz + Math.sin(ang) * (MIN_AVATAR_SEPARATION + 0.04),
+                spec,
+                0.18,
+              );
+            }
+          }
           if (!isPointInSightlineCone(rx, rz, activeSight)) {
             useRemotePos = true;
             goalX = rx;
@@ -685,31 +838,37 @@ export class AvatarMotionController {
         }
 
         const distToGoal = Math.hypot(goalX - state.x, goalZ - state.z);
-        if (distToGoal > ARRIVE_DIST && safeDt > 0) {
-          const [wpX, wpZ] = nextSteerWaypoint(state.x, state.z, goalX, goalZ, spec);
-          const wpDist = Math.hypot(wpX - state.x, wpZ - state.z);
-          const maxStep = OFF_TURN_WALK_SPEED * safeDt;
-          const stepLen = Math.min(wpDist, maxStep);
-          const inv = wpDist > 1e-6 ? 1 / wpDist : 0;
-          const vx = (wpX - state.x) * inv;
-          const vz = (wpZ - state.z) * inv;
-          const [nx, nz] = clampOutsideTable(state.x + vx * stepLen, state.z + vz * stepLen, spec, 0.18);
-          const moved = Math.hypot(nx - state.x, nz - state.z);
-          state.x = nx;
-          state.z = nz;
-          state.speed = moved / safeDt;
-          state.walkPhase += moved * 2.5;
-          const moveYaw = moved > 1e-4 ? Math.atan2(vz, vx) : goalYaw;
-          state.yaw = lerpAngle(state.yaw, moveYaw, 1 - Math.exp(-safeDt * 9));
+        if (distToGoal > ARRIVE_DIST) {
+          if (safeDt > 0) {
+            const [wpX, wpZ] = nextSteerWaypoint(state.x, state.z, goalX, goalZ, spec);
+            const wpDist = Math.hypot(wpX - state.x, wpZ - state.z);
+            const maxStep = OFF_TURN_WALK_SPEED * safeDt;
+            const stepLen = Math.min(wpDist, maxStep);
+            const inv = wpDist > 1e-6 ? 1 / wpDist : 0;
+            const vx = (wpX - state.x) * inv;
+            const vz = (wpZ - state.z) * inv;
+            const [nx, nz] = clampOutsideTable(state.x + vx * stepLen, state.z + vz * stepLen, spec, 0.18);
+            const moved = Math.hypot(nx - state.x, nz - state.z);
+            state.x = nx;
+            state.z = nz;
+            state.speed = moved / safeDt;
+            state.walkPhase += moved * 2.5;
+            const moveYaw = moved > 1e-4 ? Math.atan2(vz, vx) : goalYaw;
+            state.yaw = lerpAngle(state.yaw, moveYaw, 1 - Math.exp(-safeDt * 9));
+          } else {
+            state.speed = 0;
+          }
           activity = 'walking';
           slotKind = null;
           slotSeatY = 0;
         } else {
-          state.x = goalX;
-          state.z = goalZ;
+          if (safeDt > 0) {
+            state.x = goalX;
+            state.z = goalZ;
+            const yawAlpha = 1 - Math.exp(-safeDt * 10);
+            state.yaw = lerpAngle(state.yaw, goalYaw, yawAlpha);
+          }
           state.speed = 0;
-          const yawAlpha = safeDt > 0 ? 1 - Math.exp(-safeDt * 10) : 1;
-          state.yaw = lerpAngle(state.yaw, goalYaw, yawAlpha);
 
           if (useRemotePos && sampled) {
             activity = sampled.m === 'walking' ? 'standing' : sampled.m;
@@ -725,6 +884,12 @@ export class AvatarMotionController {
             slotSeatY = 0;
           }
         }
+        occupiedOffTurn.push([state.x, state.z]);
+      }
+
+      if (activity === 'chalking' && state.activeEmote && getEmoteDef(state.activeEmote.emote).interruptible) {
+        state.activeEmote = null;
+        emoteOut = null;
       }
 
       const gazeTarget: readonly [number, number, number] =

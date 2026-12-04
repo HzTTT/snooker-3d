@@ -200,6 +200,28 @@ test('walking stride, chalking, and multi-parent prop space weights behave clean
   assert.equal(chalkA.chalkCube.visible, true);
   assert.notEqual(chalkA.cue.roll, chalkB.cue.roll);
   assert.ok(chalkA.boneWorldPos.leftHand.distanceTo(chalkB.boneWorldPos.leftHand) > 0.01, 'chalk hand rubs laterally');
+  assert.ok(
+    chalkA.chalkCube.pos.distanceTo(chalkA.cue.tipPos) <= 0.036,
+    `chalk cube rubs close to cue tip (got ${(chalkA.chalkCube.pos.distanceTo(chalkA.cue.tipPos) * 1000).toFixed(1)}mm)`,
+  );
+  assert.ok(
+    chalkB.chalkCube.pos.distanceTo(chalkB.cue.tipPos) <= 0.036,
+    `chalk cube rubs close to cue tip at peak rub (got ${(chalkB.chalkCube.pos.distanceTo(chalkB.cue.tipPos) * 1000).toFixed(1)}mm)`,
+  );
+  const chalkPalmOffset = new THREE.Vector3(0, 0.052, 0.006);
+  const inert = new SkeletonInertializer();
+  const sitPose = solveAvatarKinematics(makeMotion({ activity: 'seated' }), spec);
+  inert.step(sitPose, 1 / 60);
+  inert.notifyTransition();
+  const midChalkSmooth = inert.step(chalkA, 1 / 60);
+  const smoothPalm = chalkPalmOffset
+    .clone()
+    .applyQuaternion(midChalkSmooth.boneWorldQuat.leftHand)
+    .add(midChalkSmooth.boneWorldPos.leftHand);
+  assert.ok(
+    midChalkSmooth.chalkCube.pos.distanceTo(smoothPalm) <= 0.005,
+    'inertialized chalk cube stays locked in left hand palm during transition',
+  );
 
   const aimPose = solveAvatarKinematics(makeMotion({ activity: 'aiming' }), spec);
   assert.equal(aimPose.propWeights.aimSlide, 1);
@@ -354,4 +376,83 @@ test('SkeletonInertializer guarantees pop-free continuity, bone length preservat
   inert.reset();
   const snapped = inert.step(tauntPose, 1 / 60);
   assert.ok(snapped.rootPos.distanceTo(tauntPose.rootPos) < 1e-6, 'reset snaps cleanly');
+});
+
+test('QA regressions: zero knee clip, zero pull foot slide, rest shaft/feet bounds, seated armrest/cue clearance, chalk thigh clearance, inertializer table clamp, and full walk stride', () => {
+  const minFootY = AVATAR_DIMENSIONS.floorY + AVATAR_DIMENSIONS.ankleHeight - 0.004;
+
+  for (const spec of [TABLE_SPECS.snooker12, TABLE_SPECS.chinese8_9]) {
+    const tableX = spec.hl + spec.tableOut;
+    const tableZ = spec.hw + spec.tableOut;
+    for (let k = 0; k < 16; k++) {
+      const a = (k / 16) * Math.PI * 2;
+      const dx = Math.cos(a);
+      const dz = Math.sin(a);
+      const cueX = -dx * (spec.hl * 0.72);
+      const cueZ = -dz * (spec.hw * 0.72);
+      const pose = solveAvatarKinematics(
+        makeMotion({ activity: 'aiming', aimCueX: cueX, aimCueZ: cueZ, aimDirX: dx, aimDirZ: dz, aimEl: 0.04 }),
+        spec,
+      );
+      for (const knee of [pose.boneWorldPos.leftLowerLeg, pose.boneWorldPos.rightLowerLeg]) {
+        const inside = Math.abs(knee.x) < tableX && Math.abs(knee.z) < tableZ;
+        assert.equal(inside, false, `${spec.id} angle=${k}: knee must not clip inside table frame`);
+      }
+    }
+  }
+
+  const spec = TABLE_SPECS.snooker12;
+  const p0 = solveAvatarKinematics(makeMotion({ activity: 'aiming', pull: 0 }), spec);
+  const p1 = solveAvatarKinematics(makeMotion({ activity: 'stroking', pull: 0.36 }), spec);
+  assert.ok(p0.boneWorldPos.hips.distanceTo(p1.boneWorldPos.hips) < 1e-5, 'hips stay planted during backswing pull');
+  assert.ok(p0.boneWorldPos.leftFoot.distanceTo(p1.boneWorldPos.leftFoot) < 1e-5, 'left foot stays planted during pull');
+  assert.ok(p0.boneWorldPos.rightFoot.distanceTo(p1.boneWorldPos.rightFoot) < 1e-5, 'right foot stays planted during pull');
+
+  const restPose = solveAvatarKinematics(
+    makeMotion({ activity: 'aiming', aimCueX: 0.2, aimCueZ: 0.1, aimDirX: 1, aimDirZ: 0, aimEl: 0.04, usingRest: true }),
+    spec,
+  );
+  const restGripS = restPose.restProp.tipPos.clone().sub(restPose.boneWorldPos.leftHand).dot(restPose.restProp.dir);
+  assert.ok(restGripS > 0.4 && restGripS <= 1.55, `rest grip s=${restGripS.toFixed(3)}m must lie on 1.55m shaft`);
+  assert.ok(restPose.restProp.tipPos.y >= 0.036, 'cross rest tip height keeps rubber feet above cloth');
+
+  const chair = buildRoomSmartSlots(spec).find((s) => s.id === 'chair-0')!;
+  const seatedPose = solveAvatarKinematics(
+    makeMotion({ activity: 'seated', x: chair.x, z: chair.z, yaw: chair.yaw, slotKind: 'armchair', slotSeatY: ARMCHAIR_SEAT_H }),
+    spec,
+  );
+  assert.ok(seatedPose.boneWorldPos.hips.y >= AVATAR_DIMENSIONS.floorY + ARMCHAIR_SEAT_H + 0.07, 'seated hips sit on top of cushion');
+  assert.ok(seatedPose.boneWorldPos.leftHand.y >= AVATAR_DIMENSIONS.floorY + 0.69, 'seated left hand clears armrest top');
+  const chairCueButt = seatedPose.cue.tipPos.clone().addScaledVector(seatedPose.cue.dir, -1.45);
+  const chairFwdDist = Math.abs(chairCueButt.z - chair.z);
+  assert.ok(chairFwdDist >= 0.36, 'seated cue butt sits clear in front of armchair armrest');
+
+  const chalkPose = solveAvatarKinematics(makeMotion({ activity: 'chalking', x: -2.6, z: 0, yaw: 0, chalkPhase: 0.4 }), spec);
+  const chalkMidShaft = chalkPose.cue.tipPos.clone().addScaledVector(chalkPose.cue.dir, -0.75);
+  const rightThighMid = chalkPose.boneWorldPos.rightUpperLeg.clone().lerp(chalkPose.boneWorldPos.rightLowerLeg, 0.5);
+  assert.ok(
+    chalkMidShaft.distanceTo(rightThighMid) >= 0.14,
+    `chalking cue shaft must clear right thigh (dist=${chalkMidShaft.distanceTo(rightThighMid).toFixed(3)}m)`,
+  );
+
+  const inert = new SkeletonInertializer();
+  const west = solveAvatarKinematics(makeMotion({ activity: 'standing', x: -2.8, z: 0, yaw: 0 }), spec);
+  const east = solveAvatarKinematics(makeMotion({ activity: 'standing', x: 2.8, z: 0, yaw: Math.PI }), spec);
+  inert.step(west, 1 / 60, spec);
+  inert.notifyTransition();
+  for (let i = 0; i < 40; i++) {
+    const mid = inert.step(east, 1 / 60, spec);
+    const inTable =
+      Math.abs(mid.rootPos.x) < spec.hl + spec.tableOut
+      && Math.abs(mid.rootPos.z) < spec.hw + spec.tableOut;
+    assert.equal(inTable, false, `inertializer root must stay outside table at frame ${i}`);
+    assert.ok(Math.min(mid.boneWorldPos.leftFoot.y, mid.boneWorldPos.rightFoot.y) >= minFootY);
+  }
+
+  const walkA = solveAvatarKinematics(makeMotion({ activity: 'walking', x: -2.85, z: 0, yaw: Math.PI / 2, speed: 1.8, walkPhase: Math.PI / 2 }), spec);
+  const strideSpan = Math.hypot(
+    walkA.boneWorldPos.leftFoot.z - walkA.boneWorldPos.rightFoot.z,
+    walkA.boneWorldPos.leftFoot.x - walkA.boneWorldPos.rightFoot.x,
+  );
+  assert.ok(strideSpan >= 0.36, `walking stride span ${strideSpan.toFixed(3)}m must not collapse to mincing steps`);
 });

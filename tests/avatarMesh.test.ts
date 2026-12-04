@@ -3,10 +3,12 @@ import test from 'node:test';
 import * as THREE from 'three';
 
 import { ROOM_HX, ROOM_HZ } from '../shared/constants.ts';
+import { World } from '../shared/physics.ts';
 import type { PlayerInfo } from '../shared/protocol.ts';
 import { TABLE_SPECS } from '../shared/variants.ts';
 import type { ResolvedSeatMotion } from '../src/game/avatarMotion.ts';
-import { computeCameraFraming, computeBroadcastCamera } from '../src/game/camera.ts';
+import { CameraRig, computeBroadcastCamera, computeCameraFraming } from '../src/game/camera.ts';
+import type { AimState } from '../src/game/types.ts';
 import { ARMCHAIR_SEAT_H, buildRoomSmartSlots } from '../src/game/smartZones.ts';
 import type { SightlineQuery } from '../src/game/smartZones.ts';
 import { HUMANOID_BONES, solveAvatarKinematics } from '../src/render/avatarKinematics.ts';
@@ -18,6 +20,7 @@ import {
 } from '../src/render/avatarMesh.ts';
 import type { BayerFadeUniforms } from '../src/render/avatarMesh.ts';
 import type { MaterialTier, QualityName } from '../src/render/engine.ts';
+import type { Stage } from '../src/render/stage.ts';
 
 function makeMotion(overrides: Partial<ResolvedSeatMotion> = {}): ResolvedSeatMotion {
   return {
@@ -191,27 +194,27 @@ test('computeAvatarFade ramps monotonically with camera proximity and enforces s
     computeAvatarFade({
       hipsPos,
       headPos,
-      cameraPos: [0, 0.36, 1.5],
+      cameraPos: [0, 0.36, 1.1],
       isActiveShooter: false,
       activeSight: null,
     }),
     0,
-    'opaque at >= 1.1m',
+    'opaque at >= 0.68m',
   );
 
   assert.equal(
     computeAvatarFade({
       hipsPos,
       headPos,
-      cameraPos: [0, 0.36, 1.05],
+      cameraPos: [0, 0.36, 0.68],
       isActiveShooter: false,
       activeSight: null,
     }),
     0,
-    'opaque at fade start boundary 1.05m',
+    'opaque at fade start boundary 0.68m',
   );
 
-  const dists = [1.05, 0.95, 0.85, 0.735, 0.62, 0.50, 0.42];
+  const dists = [0.68, 0.62, 0.56, 0.48, 0.40, 0.34, 0.28];
   let prevFade = -1;
   for (const d of dists) {
     const f = computeAvatarFade({
@@ -222,22 +225,22 @@ test('computeAvatarFade ramps monotonically with camera proximity and enforces s
       activeSight: null,
     });
     assert.ok(f >= prevFade, `fade must increase monotonically as camera approaches (d=${d}, f=${f}, prev=${prevFade})`);
-    if (d < 1.05 && d > 0.42) {
+    if (d < 0.68 && d > 0.28) {
       assert.ok(f > prevFade, `fade must strictly increase inside ramp (d=${d})`);
     }
     prevFade = f;
   }
-  assert.equal(prevFade, 1, 'reaches 1.0 at 0.42m');
+  assert.equal(prevFade, 1, 'reaches 1.0 at 0.28m');
   assert.equal(
     computeAvatarFade({
       hipsPos,
       headPos,
-      cameraPos: [0, 0.36, 0.2],
+      cameraPos: [0, 0.36, 0.16],
       isActiveShooter: false,
       activeSight: null,
     }),
     1,
-    'clamped at 1.0 below 0.42m',
+    'clamped at 1.0 below 0.28m',
   );
 
   const activeSight: SightlineQuery = {
@@ -425,17 +428,165 @@ test('computeBroadcastCamera keeps room bounds and >= 0.50m clearance from shoot
         if (chestDist < minChestClearance) minChestClearance = chestDist;
 
         assert.ok(
-          headDist >= 0.50,
-          `${spec.id} angle=${k} rest=${usingRest}: head clearance ${headDist.toFixed(3)}m < 0.50m`,
+          headDist >= 0.70,
+          `${spec.id} angle=${k} rest=${usingRest}: head clearance ${headDist.toFixed(3)}m < 0.70m`,
         );
         assert.ok(
-          chestDist >= 0.50,
-          `${spec.id} angle=${k} rest=${usingRest}: chest clearance ${chestDist.toFixed(3)}m < 0.50m`,
+          chestDist >= 0.70,
+          `${spec.id} angle=${k} rest=${usingRest}: chest clearance ${chestDist.toFixed(3)}m < 0.70m`,
+        );
+        const bcFade = computeAvatarFade({
+          hipsPos: [pose.boneWorldPos.hips.x, pose.boneWorldPos.hips.y, pose.boneWorldPos.hips.z],
+          headPos: [pose.boneWorldPos.head.x, pose.boneWorldPos.head.y, pose.boneWorldPos.head.z],
+          cameraPos: bc.pos,
+          isActiveShooter: true,
+          activeSight: null,
+        });
+        assert.equal(
+          bcFade,
+          0,
+          `${spec.id} angle=${k} rest=${usingRest}: broadcast shooter must stay opaque (fade=${bcFade.toFixed(3)})`,
         );
       }
     }
 
-    assert.ok(minHeadClearance >= 0.55, `${spec.id}: min head clearance ${minHeadClearance.toFixed(3)}m >= 0.55m`);
-    assert.ok(minChestClearance >= 0.55, `${spec.id}: min chest clearance ${minChestClearance.toFixed(3)}m >= 0.55m`);
+    assert.ok(minHeadClearance >= 0.72, `${spec.id}: min head clearance ${minHeadClearance.toFixed(3)}m >= 0.72m`);
+    assert.ok(minChestClearance >= 0.72, `${spec.id}: min chest clearance ${minChestClearance.toFixed(3)}m >= 0.72m`);
+  }
+});
+
+test('CameraRig.beginShotFollow with sideOffset=0.72 keeps stroking shooter opaque and clear of head/chest', () => {
+  const ROOM_MARGIN = 0.42;
+  const limX = ROOM_HX - ROOM_MARGIN;
+  const limZ = ROOM_HZ - ROOM_MARGIN;
+  const aim: AimState = {
+    yaw: 0,
+    el: 0.04,
+    minEl: 0.02,
+    oa: 0,
+    ob: 0,
+    power: 2.0,
+    nominated: -1,
+  };
+
+  for (const spec of [TABLE_SPECS.snooker12, TABLE_SPECS.chinese8_9]) {
+    const world = new World(spec);
+    const mockStage = {
+      camera: new THREE.PerspectiveCamera(52, 16 / 9, 0.05, 50),
+      setCanopyVisible: () => {},
+    } as unknown as Stage;
+    const rig = new CameraRig(mockStage);
+    rig.setTableSpec(spec);
+
+    for (let k = 0; k < 16; k++) {
+      const angle = (k / 16) * Math.PI * 2;
+      const dx = Math.cos(angle);
+      const dz = Math.sin(angle);
+      const cueX = -dx * (spec.hl * 0.52);
+      const cueZ = -dz * (spec.hw * 0.45);
+
+      for (const usingRest of [false, true]) {
+        const pose = solveAvatarKinematics(
+          makeMotion({
+            activity: 'stroking',
+            aimCueX: cueX,
+            aimCueZ: cueZ,
+            aimDirX: dx,
+            aimDirZ: dz,
+            aimEl: usingRest ? 0.14 : 0.04,
+            pull: 0.14,
+            usingRest,
+          }),
+          spec,
+        );
+
+        const bc = computeBroadcastCamera({
+          cueX,
+          cueZ,
+          dirX: dx,
+          dirZ: dz,
+          hasAim: true,
+          spec,
+        });
+        rig.snap(new THREE.Vector3(...bc.pos), new THREE.Vector3(...bc.look));
+        rig.beginShotFollow(cueX, cueZ, dx, dz, 0.72);
+
+        for (let step = 0; step < 60; step++) {
+          rig.update(1 / 60, cueX, cueZ, aim, world);
+          const eye = rig.getEyePosition();
+          assert.ok(
+            Math.abs(eye[0]) <= limX + 1e-6 && Math.abs(eye[2]) <= limZ + 1e-6,
+            `${spec.id} angle=${k} rest=${usingRest} step=${step}: follow cam inside room bounds`,
+          );
+
+          const camVec = new THREE.Vector3(eye[0], eye[1], eye[2]);
+          const headDist = camVec.distanceTo(pose.boneWorldPos.head);
+          const chestDist = camVec.distanceTo(pose.boneWorldPos.chest);
+          assert.ok(
+            headDist >= 0.70,
+            `${spec.id} angle=${k} rest=${usingRest} step=${step}: head clearance ${headDist.toFixed(3)}m < 0.70m`,
+          );
+          assert.ok(
+            chestDist >= 0.70,
+            `${spec.id} angle=${k} rest=${usingRest} step=${step}: chest clearance ${chestDist.toFixed(3)}m < 0.70m`,
+          );
+          const followFade = computeAvatarFade({
+            hipsPos: [pose.boneWorldPos.hips.x, pose.boneWorldPos.hips.y, pose.boneWorldPos.hips.z],
+            headPos: [pose.boneWorldPos.head.x, pose.boneWorldPos.head.y, pose.boneWorldPos.head.z],
+            cameraPos: eye,
+            isActiveShooter: true,
+            activeSight: null,
+          });
+          assert.equal(
+            followFade,
+            0,
+            `${spec.id} angle=${k} rest=${usingRest} step=${step}: follow shooter must stay opaque (fade=${followFade.toFixed(3)})`,
+          );
+        }
+      }
+    }
+  }
+});
+
+test('QA regressions: extreme corner usingRest broadcast camera stays opaque, offline seats hide in AvatarPool, and clearEnvMap clears bindings', () => {
+  const spec = TABLE_SPECS.snooker12;
+  const corners: readonly (readonly [number, number, number, number])[] = [
+    [-spec.hl + 0.08, -spec.hw + 0.08, 0.707, 0.707],
+    [spec.hl - 0.08, -spec.hw + 0.08, -0.707, 0.707],
+    [-spec.hl + 0.08, spec.hw - 0.08, 0.707, -0.707],
+    [spec.hl - 0.08, spec.hw - 0.08, -0.707, -0.707],
+  ];
+  for (const [cx, cz, dx, dz] of corners) {
+    const pose = solveAvatarKinematics(
+      makeMotion({ activity: 'aiming', aimCueX: cx, aimCueZ: cz, aimDirX: dx, aimDirZ: dz, aimEl: 0.12, usingRest: true }),
+      spec,
+    );
+    const bc = computeBroadcastCamera({ cueX: cx, cueZ: cz, dirX: dx, dirZ: dz, hasAim: true, spec });
+    const fade = computeAvatarFade({
+      hipsPos: [pose.boneWorldPos.hips.x, pose.boneWorldPos.hips.y, pose.boneWorldPos.hips.z],
+      headPos: [pose.boneWorldPos.head.x, pose.boneWorldPos.head.y, pose.boneWorldPos.head.z],
+      cameraPos: bc.pos,
+      isActiveShooter: true,
+      activeSight: null,
+    });
+    assert.equal(fade, 0, `corner (${cx.toFixed(2)}, ${cz.toFixed(2)}) usingRest broadcast camera must keep shooter opaque (fade=${fade.toFixed(3)})`);
+  }
+
+  const pool = new AvatarPool('standard', 1, 'medium');
+  try {
+    pool.syncPlayers(
+      [
+        { name: 'Alice', online: true, ready: true, cueStyle: 'classic' },
+        { name: 'Ghost', online: false, ready: false, cueStyle: 'maple' },
+      ],
+      0,
+    );
+    assert.equal(pool.getSeat(1)!.isVisible(), false, 'offline seat must not render ghost avatar');
+    pool.clearEnvMap();
+    for (const mat of pool.getEnvMaterials()) {
+      assert.equal(mat.envMap, null, 'clearEnvMap clears all material envMap refs');
+    }
+  } finally {
+    pool.dispose();
   }
 });

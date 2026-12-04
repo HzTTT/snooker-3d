@@ -163,8 +163,8 @@ test('parseSeatPresence validates all activities, boundaries, optional fields, a
   for (const m of allActivities) {
     const valid = basePresence({
       m,
-      x: 100,
-      z: -100,
+      x: 3.9,
+      z: -3.6,
       ch: m === 'chalking' ? 0.5 : 0,
       rest: m === 'aiming',
       slot: 'chair_A-1',
@@ -187,6 +187,12 @@ test('parseSeatPresence validates all activities, boundaries, optional fields, a
     { ...basePresence(), x: Number.NaN },
     { ...basePresence(), z: Number.POSITIVE_INFINITY },
     { ...basePresence(), yaw: Number.NEGATIVE_INFINITY },
+    { ...basePresence(), x: 99, z: 99 },
+    { ...basePresence(), cx: 99, cz: 99 },
+    { ...basePresence(), dx: 0, dz: 0 },
+    { ...basePresence(), el: 99 },
+    { ...basePresence(), oa: 99, ob: 99 },
+    { ...basePresence(), pull: 99 },
     { ...basePresence(), ey: 100.001 },
     { ...basePresence(), cx: -100.001 },
     { ...basePresence(), pull: '0.1' },
@@ -231,10 +237,15 @@ test('Lobby relays off-turn presence in 2P and 3P rooms, hydrates on rejoin, and
   const waitingPeer = waitingSeat === 0 ? a : b;
   const activePeer = waitingSeat === 0 ? b : a;
   const offTurnPresence = basePresence({ m: 'seated', slot: 'seat_west', seq: 4 });
+  const expectedRelayed = { ...offTurnPresence, seq: 1 };
 
   say(lobby, waitingPeer, { t: 'presence', p: offTurnPresence });
-  assert.deepEqual(activePeer.take('presence'), { t: 'presence', seat: waitingSeat, p: offTurnPresence });
+  assert.deepEqual(activePeer.take('presence'), { t: 'presence', seat: waitingSeat, p: expectedRelayed });
   assert.equal(waitingPeer.inbox.length, 0, 'presence must not echo back to sender');
+
+  say(lobby, waitingPeer, { t: 'presence', p: { ...offTurnPresence, seq: 1e9 } });
+  const normalizedSeq = activePeer.take('presence');
+  assert.equal(normalizedSeq.p.seq, 2, 'server enforces monotonic seq and blocks client seq=1e9 lockout');
 
   lobby.handle(waitingPeer, JSON.stringify({ t: 'presence', p: { ...offTurnPresence, x: 999 } }));
   lobby.handle(waitingPeer, JSON.stringify({ t: 'presence', p: { ...offTurnPresence, m: 'flying' } }));
@@ -243,10 +254,10 @@ test('Lobby relays off-turn presence in 2P and 3P rooms, hydrates on rejoin, and
 
   const reconnected = new Peer();
   const activeToken = waitingSeat === 0 ? bRoom.token : made.token;
-  say(lobby, reconnected, { t: 'rejoin', v: PROTOCOL, code: made.code, token: activeToken });
+  say(lobby, reconnected, { t: 'rejoin', v: PROTOCOL, code: made.code.toLowerCase(), token: activeToken });
   const hydrated = reconnected.take('room');
   assert.ok(Array.isArray(hydrated.presences));
-  assert.deepEqual(hydrated.presences[waitingSeat], offTurnPresence);
+  assert.deepEqual(hydrated.presences[waitingSeat], { ...offTurnPresence, seq: 2 });
   assert.equal(hydrated.presences[1 - waitingSeat], null);
 
   const currentA = waitingSeat === 0 ? a : reconnected;
@@ -279,19 +290,21 @@ test('Lobby relays off-turn presence in 2P and 3P rooms, hydrates on rejoin, and
 
   const walkP2 = basePresence({ m: 'walking', x: 1.9, z: -0.4, seq: 11 });
   const chalkP0 = basePresence({ m: 'chalking', ch: 0.72, seq: 3 });
+  const expectedWalkP2 = { ...walkP2, seq: 1 };
+  const expectedChalkP0 = { ...chalkP0, seq: 1 };
   say(lobby, p2, { t: 'presence', p: walkP2 });
-  assert.deepEqual(p0.take('presence'), { t: 'presence', seat: 2, p: walkP2 });
-  assert.deepEqual(p1.take('presence'), { t: 'presence', seat: 2, p: walkP2 });
+  assert.deepEqual(p0.take('presence'), { t: 'presence', seat: 2, p: expectedWalkP2 });
+  assert.deepEqual(p1.take('presence'), { t: 'presence', seat: 2, p: expectedWalkP2 });
   assert.equal(p2.inbox.length, 0);
 
   say(lobby, p0, { t: 'presence', p: chalkP0 });
-  assert.deepEqual(p1.take('presence'), { t: 'presence', seat: 0, p: chalkP0 });
-  assert.deepEqual(p2.take('presence'), { t: 'presence', seat: 0, p: chalkP0 });
+  assert.deepEqual(p1.take('presence'), { t: 'presence', seat: 0, p: expectedChalkP0 });
+  assert.deepEqual(p2.take('presence'), { t: 'presence', seat: 0, p: expectedChalkP0 });
 
   const p1Back = new Peer();
   say(lobby, p1Back, { t: 'rejoin', v: PROTOCOL, code: r3.code, token: p1Room.token });
   const p1Hydrated = p1Back.take('room');
-  assert.deepEqual(p1Hydrated.presences, [chalkP0, null, walkP2]);
+  assert.deepEqual(p1Hydrated.presences, [expectedChalkP0, null, expectedWalkP2]);
 });
 
 test('Lobby syncs cueStyle loadout on create, join, and loadout updates and enforces emote cooldown', () => {
@@ -643,8 +656,9 @@ test('OnlineSession throttles same-activity presence, flushes activity changes i
   const presences: Array<{ seat: number; p: SeatPresence }> = [];
   const emotes: EmoteEvent[] = [];
 
+  let session: OnlineSession | null = null;
   try {
-    const session = new OnlineSession(
+    session = new OnlineSession(
       { kind: 'create', name: 'Alice', bestOf: 3, variant: 'snooker', cueStyle: 'ivory' },
       {
         onRoom: (r) => rooms.push(r),
@@ -727,6 +741,7 @@ test('OnlineSession throttles same-activity presence, flushes activity changes i
 
     session.dispose();
   } finally {
+    session?.dispose();
     (globalThis as Record<string, unknown>).WebSocket = prevWS;
     if (prevLoc === undefined) {
       delete (globalThis as Record<string, unknown>).location;
@@ -735,4 +750,51 @@ test('OnlineSession throttles same-activity presence, flushes activity changes i
     }
     performance.now = prevPerfNow;
   }
+});
+
+test('Lobby releases pre-match vacant seats, blocks self-join ghosting, clears presence on drop, and ignores pre-match presence/emotes', () => {
+  const clock = { now: 3_000_000 };
+  const lobby = new Lobby(() => clock.now);
+
+  const a = new Peer();
+  say(lobby, a, { t: 'create', v: PROTOCOL, name: 'Host', bestOf: 3, variant: 'chase9', playerCount: 3 });
+  const created = a.take('room');
+  assert.equal(created.seat, 0);
+  assert.equal(created.state, null);
+
+  say(lobby, a, { t: 'join', v: PROTOCOL, name: 'Ghost', code: created.code });
+  assert.equal(a.take('error').code, 'bad', 'same connection cannot self-join its own room');
+
+  say(lobby, a, { t: 'presence', p: basePresence({ m: 'chalking', ch: 0.5 }) });
+  say(lobby, a, { t: 'emote', emote: 'hurry' });
+  assert.equal(a.inbox.length, 0, 'pre-match lobby ignores presence and emotes');
+
+  const b = new Peer();
+  say(lobby, b, { t: 'join', v: PROTOCOL, name: 'Bob', code: created.code });
+  assert.equal(b.take('room').seat, 1);
+  a.take('players');
+  b.take('players');
+
+  lobby.drop(b);
+  const afterDrop = a.take('players');
+  assert.equal(afterDrop.players[1].online, false);
+
+  const c = new Peer();
+  say(lobby, c, { t: 'join', v: PROTOCOL, name: 'Carol', code: created.code });
+  assert.equal(c.take('room').seat, 1, 'released pre-match seat 1 is cleanly reused instead of skipping to seat 2');
+  assert.equal(a.take('players').players.filter((p) => p.online).length, 2);
+
+  const d = new Peer();
+  say(lobby, d, { t: 'join', v: PROTOCOL, name: 'Dave', code: created.code });
+  const startA = a.take('room');
+  assert.ok(startA.state !== null, 'match starts only when all 3 seats have live connections');
+  assert.equal('presences' in startA, false, 'fresh match has clean presence cache');
+
+  say(lobby, c, { t: 'presence', p: basePresence({ m: 'chalking', ch: 0.4, seq: 1 }) });
+  a.take('presence');
+  lobby.drop(c);
+  const rejoinA = new Peer();
+  say(lobby, rejoinA, { t: 'rejoin', v: PROTOCOL, code: created.code.toLowerCase(), token: startA.token });
+  const hydrated = rejoinA.take('room');
+  assert.equal(hydrated.presences?.[1] ?? null, null, 'dropping clears stale presence from room snapshot');
 });

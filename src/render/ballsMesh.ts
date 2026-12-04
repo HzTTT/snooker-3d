@@ -33,6 +33,7 @@ export class BallsView {
   private variant: VariantSpec = VARIANTS.snooker;
   private textureScale: 0.5 | 1 = 1;
   private materials: THREE.Material[] = [];
+  private cuePreview: [number, number] | null = null;
 
   constructor(
     tier: MaterialTier = 'physical',
@@ -217,7 +218,30 @@ export class BallsView {
     for (let i = count; i < MAX_BALLS; i++) {
       ballData[i * 4 + 3] = 0;
     }
+    if (this.cuePreview && this.meshes[0]) {
+      const [px, pz] = this.cuePreview;
+      const cueMesh = this.meshes[0];
+      cueMesh.visible = true;
+      cueMesh.position.set(px, ballR, pz);
+      ballData[0] = px;
+      ballData[1] = ballR;
+      ballData[2] = pz;
+      ballData[3] = ballR;
+      this.shadowMat4.makeScale(1, 1, 1).setPosition(px, 0.0008, pz);
+      this.contactShadows.setMatrixAt(0, this.shadowMat4);
+    }
     this.contactShadows.instanceMatrix.needsUpdate = true;
+  }
+
+  setCuePreview(x: number, z: number): void {
+    const { ballR, hl, hw } = this.variant.table;
+    const px = THREE.MathUtils.clamp(x, -hl + ballR, hl - ballR);
+    const pz = THREE.MathUtils.clamp(z, -hw + ballR, hw - ballR);
+    this.cuePreview = [px, pz];
+  }
+
+  clearCuePreview(): void {
+    this.cuePreview = null;
   }
 
   set visible(v: boolean) {

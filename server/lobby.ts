@@ -2,6 +2,7 @@ import { randomBytes, randomInt } from 'node:crypto';
 
 import { EMOTE_COOLDOWN_MS, isEmoteId, parseSeatPresence } from '../shared/avatar.ts';
 import type { SeatPresence } from '../shared/avatar.ts';
+import { ROOM_HX, ROOM_HZ } from '../shared/constants.ts';
 import { Match, isShotCmd } from '../shared/match.ts';
 import { isCueStyleId, summarizeShotTelemetry } from '../shared/progression.ts';
 import type { CueStyleId } from '../shared/progression.ts';
@@ -71,6 +72,7 @@ interface Room {
   playerCount: number;
   seats: (Seat | null)[];
   presences: (SeatPresence | null)[];
+  presenceSeq: number[];
   match: Match | null;
   emptySince: number | null;
   busyUntil: number;
@@ -95,9 +97,18 @@ function cleanPose(p: unknown): Pose | null {
   const out = {} as Pose;
   for (const k of POSE_KEYS) {
     const v = src[k];
-    if (typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > 100) return null;
+    if (typeof v !== 'number' || !Number.isFinite(v)) return null;
     out[k] = v;
   }
+  if (out.m < 0 || out.m > 4) return null;
+  if (Math.abs(out.ex) > ROOM_HX + 0.1 || Math.abs(out.ez) > ROOM_HZ + 0.1) return null;
+  if (out.ey < -1.0 || out.ey > 2.5) return null;
+  if (Math.abs(out.cx) > 2.4 || Math.abs(out.cz) > 1.6) return null;
+  const dLen = Math.hypot(out.dx, out.dz);
+  if (dLen < 0.05 || dLen > 2.5) return null;
+  if (out.el < 0 || out.el > Math.PI * 0.48) return null;
+  if (Math.hypot(out.oa, out.ob) > 1.0) return null;
+  if (out.pull < -0.35 || out.pull > 0.65) return null;
   if (src.ch !== undefined) {
     if (typeof src.ch !== 'number' || !Number.isFinite(src.ch) || src.ch < 0 || src.ch > 1) return null;
     out.ch = src.ch;
@@ -161,6 +172,7 @@ export class Lobby {
     const { room, seat } = at;
 
     if (msg.t === 'pose') {
+      if (!room.match) return;
       const p = cleanPose(msg.p);
       if (p) {
         for (let i = 0; i < room.seats.length; i++) {
@@ -170,8 +182,11 @@ export class Lobby {
       return;
     }
     if (msg.t === 'presence') {
-      const p = parseSeatPresence(msg.p);
-      if (p) {
+      if (!room.match) return;
+      const parsed = parseSeatPresence(msg.p);
+      if (parsed) {
+        const nextSeq = ++room.presenceSeq[seat];
+        const p: SeatPresence = { ...parsed, seq: nextSeq };
         room.presences[seat] = p;
         for (let i = 0; i < room.seats.length; i++) {
           if (i !== seat) room.seats[i]?.conn?.send({ t: 'presence', seat, p });
@@ -180,6 +195,7 @@ export class Lobby {
       return;
     }
     if (msg.t === 'emote') {
+      if (!room.match) return;
       if (!isEmoteId(msg.emote)) {
         this.fail(conn, 'bad');
         return;
@@ -314,10 +330,22 @@ export class Lobby {
     const at = this.where.get(conn);
     if (!at) return;
     this.where.delete(conn);
-    const seat = at.room.seats[at.seat];
-    if (seat?.conn === conn) seat.conn = null;
-    if (!at.room.seats.some((s) => s?.conn)) at.room.emptySince = this.now();
-    this.broadcast(at.room, { t: 'players', players: this.players(at.room) });
+    const { room, seat: seatIdx } = at;
+    const seat = room.seats[seatIdx];
+    if (seat?.conn === conn) {
+      room.presences[seatIdx] = null;
+      if (room.match === null) {
+        room.seats[seatIdx] = null;
+      } else {
+        seat.conn = null;
+      }
+    }
+    if (room.match === null && room.seats.every((s) => s === null)) {
+      this.rooms.delete(room.code);
+      return;
+    }
+    if (!room.seats.some((s) => s?.conn)) room.emptySince = this.now();
+    this.broadcast(room, { t: 'players', players: this.players(room) });
   }
 
   sweep(): void {
@@ -485,6 +513,7 @@ export class Lobby {
       playerCount,
       seats,
       presences: new Array<SeatPresence | null>(playerCount).fill(null),
+      presenceSeq: new Array<number>(playerCount).fill(0),
       match: null,
       emptySince: null,
       busyUntil: 0,
@@ -509,6 +538,11 @@ export class Lobby {
       this.fail(conn, 'noRoom');
       return;
     }
+    const existing = this.where.get(conn);
+    if (existing && existing.room === room) {
+      this.fail(conn, 'bad');
+      return;
+    }
     const slot = room.seats.findIndex((s) => s === null);
     if (slot < 0) {
       this.fail(conn, 'full');
@@ -523,7 +557,8 @@ export class Lobby {
       ...(isCueStyleId(msg.cueStyle) ? { cueStyle: msg.cueStyle } : {}),
     };
     this.seatConn(conn, room, slot);
-    if (room.seats.every((s) => s !== null)) {
+    if (room.seats.every((s) => s !== null && s.conn !== null)) {
+      room.presences.fill(null);
       room.match = new Match(room.bestOf, randomInt(2 ** 32), { variant: room.variant, playerCount: room.playerCount });
       for (let i = 0; i < room.seats.length; i++) this.sendRoom(room, i);
     } else {
@@ -537,7 +572,7 @@ export class Lobby {
       this.fail(conn, 'version');
       return;
     }
-    const room = typeof msg.code === 'string' ? this.rooms.get(msg.code) : undefined;
+    const room = typeof msg.code === 'string' ? this.rooms.get(msg.code.trim().toUpperCase()) : undefined;
     const seat = room ? room.seats.findIndex((s) => s !== null && s.token === msg.token) : -1;
     if (!room || seat < 0) {
       this.fail(conn, 'noRoom');
