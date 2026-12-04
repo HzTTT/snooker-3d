@@ -23,6 +23,15 @@ import type {
   TableTierId,
 } from './equipment.ts';
 import {
+  applyCleanMatchSportsmanship,
+  applyEtiquetteOutcome,
+  createDefaultSportsmanship,
+  isFlukeReason,
+  parseSportsmanshipState,
+  sportsmanshipRewardMultiplier,
+} from './etiquette.ts';
+import type { EtiquetteResolutionKind, FlukeReason, SportsmanshipState } from './etiquette.ts';
+import {
   EXAM_GRADE_RANK,
   EXAM_IDS,
   getDailyChallengeMeta,
@@ -274,6 +283,7 @@ export interface UserProfile {
   unlockedAchievements: Partial<Record<AchievementId, number>>;
   achievementTiers: Partial<Record<AchievementId, AchievementTierName>>;
   loadout: UserLoadout;
+  sportsmanship: SportsmanshipState;
   recentRecordIds: string[];
 }
 
@@ -498,6 +508,7 @@ export type ProgressEvent =
       matchTpa?: number;
       chaseDelta?: number;
       prizeChips?: number;
+      hadFlukeSnub?: boolean;
     }
   | {
       kind: 'exam';
@@ -542,6 +553,15 @@ export type ProgressEvent =
       prizeChips?: number;
       meritGain?: number;
       trophyId?: TrophyId | null;
+      hadFlukeSnub?: boolean;
+    }
+  | {
+      kind: 'etiquette';
+      recordId: string;
+      variant: GameVariant;
+      mode: MatchKind | 'tour';
+      outcome: EtiquetteResolutionKind;
+      reason: FlukeReason;
     }
   | {
       kind: 'economy_tx';
@@ -1714,6 +1734,7 @@ export function createDefaultProfile(normalized: NormalizedUser, now: number = D
     unlockedAchievements: {},
     achievementTiers: {},
     loadout: { ...DEFAULT_LOADOUT },
+    sportsmanship: createDefaultSportsmanship(),
     recentRecordIds: [],
   };
 }
@@ -2541,6 +2562,7 @@ export function tryApplyProgressEvent(
     ratings: cloneRatingBook(profile.stats.ratings),
   };
   const nextEconomy = cloneEconomy(profile.economy);
+  const nextSportsmanship: SportsmanshipState = { ...profile.sportsmanship };
   const nextRecentRecordIds = [...profile.recentRecordIds, event.recordId].slice(-MAX_RECENT_RECORD_IDS);
 
   if (isNonOfficialShot) {
@@ -2558,6 +2580,7 @@ export function tryApplyProgressEvent(
       unlockedAchievements: { ...profile.unlockedAchievements },
       achievementTiers: { ...profile.achievementTiers },
       loadout: { ...profile.loadout },
+      sportsmanship: nextSportsmanship,
       recentRecordIds: nextRecentRecordIds,
     };
     return {
@@ -2687,6 +2710,7 @@ export function tryApplyProgressEvent(
       side[event.variant] = update.next;
       ratingDelta = update.delta;
       nextStats.rating = Math.max(MIN_RATING, nextStats.rating + ratingDelta);
+      Object.assign(nextSportsmanship, applyCleanMatchSportsmanship(nextSportsmanship, Boolean(event.hadFlukeSnub)));
       break;
     }
 
@@ -2770,7 +2794,7 @@ export function tryApplyProgressEvent(
         if (aiDifficulty === 'pro') nextStats.proAiWins += 1;
         if (tableTier === 'pro') nextStats.proTableWins += 1;
 
-        const prize = ev.roundPrizes[event.round];
+        const prize = Math.round(ev.roundPrizes[event.round] * sportsmanshipRewardMultiplier(nextSportsmanship));
         const merit = ev.roundMerit[event.round];
         if (prize > 0) {
           nextEconomy.chips += prize;
@@ -2804,6 +2828,13 @@ export function tryApplyProgressEvent(
       nextStats.ratings.ai[ev.variant] = update.next;
       ratingDelta = update.delta;
       nextStats.rating = Math.max(MIN_RATING, nextStats.rating + ratingDelta);
+      Object.assign(nextSportsmanship, applyCleanMatchSportsmanship(nextSportsmanship, Boolean(event.hadFlukeSnub)));
+      break;
+    }
+
+    case 'etiquette': {
+      const updated = applyEtiquetteOutcome(nextSportsmanship, event.outcome);
+      Object.assign(nextSportsmanship, updated.next);
       break;
     }
 
@@ -2871,7 +2902,9 @@ export function tryApplyProgressEvent(
         nextUnlockedAchievements[def.id] = now;
       }
       nextAchievementTiers[def.id] = computedTier;
-      const reward = computeTierRewardDelta(def, prevTier, computedTier);
+      const reward = Math.round(
+        computeTierRewardDelta(def, prevTier, computedTier) * sportsmanshipRewardMultiplier(nextSportsmanship),
+      );
       if (reward > 0) {
         nextEconomy.chips += reward;
         nextEconomy.lifetimeEarned += reward;
@@ -2890,6 +2923,7 @@ export function tryApplyProgressEvent(
     unlockedAchievements: nextUnlockedAchievements,
     achievementTiers: nextAchievementTiers,
     loadout: { ...profile.loadout },
+    sportsmanship: nextSportsmanship,
     recentRecordIds: nextRecentRecordIds,
   };
 
@@ -3512,6 +3546,10 @@ export function parseProgressEvent(raw: unknown): ProgressEvent | null {
       if (!isNonNegInt(raw.prizeChips, 0)) return null;
       event.prizeChips = raw.prizeChips;
     }
+    if (raw.hadFlukeSnub !== undefined) {
+      if (typeof raw.hadFlukeSnub !== 'boolean') return null;
+      event.hadFlukeSnub = raw.hadFlukeSnub;
+    }
     return event;
   }
 
@@ -3640,7 +3678,25 @@ export function parseProgressEvent(raw: unknown): ProgressEvent | null {
       if (!raw.won || raw.round !== 2 || raw.trophyId !== ev.trophyId) return null;
       event.trophyId = raw.trophyId;
     }
+    if (raw.hadFlukeSnub !== undefined) {
+      if (typeof raw.hadFlukeSnub !== 'boolean') return null;
+      event.hadFlukeSnub = raw.hadFlukeSnub;
+    }
     return event;
+  }
+
+  if (raw.kind === 'etiquette') {
+    if (!isMatchKind(raw.mode) && raw.mode !== 'tour') return null;
+    if (raw.outcome !== 'acknowledged' && raw.outcome !== 'snubbed') return null;
+    if (!isFlukeReason(raw.reason)) return null;
+    return {
+      kind: 'etiquette',
+      recordId: raw.recordId,
+      variant: raw.variant,
+      mode: raw.mode,
+      outcome: raw.outcome,
+      reason: raw.reason,
+    };
   }
 
   if (raw.kind === 'economy_tx') {
@@ -4151,6 +4207,9 @@ export function parseStoredProfile(raw: unknown): UserProfile | null {
     }
   }
 
+  const sportsmanship = parseSportsmanshipState(raw.sportsmanship);
+  if (!sportsmanship) return null;
+
   const candidate: UserProfile = {
     schemaVersion: PROFILE_SCHEMA_VERSION,
     key: normalized.key,
@@ -4171,6 +4230,7 @@ export function parseStoredProfile(raw: unknown): UserProfile | null {
       bridgeAccessory: raw.loadout.bridgeAccessory,
       handGesture: raw.loadout.handGesture,
     },
+    sportsmanship,
     recentRecordIds: recentRecordIds.slice(-MAX_RECENT_RECORD_IDS),
   };
 

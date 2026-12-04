@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { ProfileStore } from '../server/store.ts';
 import { createInitialCardState } from '../shared/cards.ts';
 import { BALL_R, BLACK, CUE, HL, HW, SPOTS, YELLOW } from '../shared/constants.ts';
 import { minElevation } from '../shared/cue.ts';
@@ -23,6 +28,13 @@ import {
 import { MAX_SHOT_SECONDS, Match, startShot } from '../shared/match.ts';
 import type { ShotCmd } from '../shared/match.ts';
 import { World } from '../shared/physics.ts';
+import {
+  applyProgressEvent,
+  createDefaultProfile,
+  normalizeUsername,
+  parseProgressEvent,
+  parseStoredProfile,
+} from '../shared/progression.ts';
 import { applyShot, newFrame } from '../shared/rules.ts';
 import type { GameState } from '../shared/rules.ts';
 import { classifyShotTelemetry, observeShot } from '../shared/telemetry.ts';
@@ -411,4 +423,109 @@ test('real physics fluke classifier catches miscue pots, wrong-pocket rebounds, 
   assert.ok(strayTel);
   assert.equal(strayTel.reason, 'unintended_ball');
   assert.ok(Math.hypot(awayDx, awayDz) > 0);
+});
+
+test('progression keeps Elo RatingBook isolated from Sportsmanship Rating and scales rewards on repeated snubs', () => {
+  const user = normalizeUsername('EtiquettePro');
+  assert.ok(user);
+  let profile = createDefaultProfile(user, 1000);
+  const initialRating = profile.stats.rating;
+  const initialRatingsJson = JSON.stringify(profile.stats.ratings);
+
+  const parsedEv = parseProgressEvent({
+    kind: 'etiquette',
+    recordId: 'et:1',
+    variant: 'snooker',
+    mode: 'online',
+    outcome: 'acknowledged',
+    reason: 'wrong_pocket',
+  });
+  assert.ok(parsedEv);
+  assert.equal(parseProgressEvent({ ...parsedEv, reason: 'invalid' }), null);
+
+  profile = applyProgressEvent(profile, parsedEv, 1001).profile;
+  assert.equal(profile.sportsmanship.rating, 83);
+  assert.equal(profile.stats.rating, initialRating);
+  assert.equal(JSON.stringify(profile.stats.ratings), initialRatingsJson);
+
+  for (let i = 1; i <= 4; i++) {
+    profile = applyProgressEvent(
+      profile,
+      {
+        kind: 'etiquette',
+        recordId: `et:snub:${i}`,
+        variant: 'snooker',
+        mode: 'online',
+        outcome: 'snubbed',
+        reason: 'miscue_pot',
+      },
+      1000 + i * 100,
+    ).profile;
+  }
+  assert.equal(profile.sportsmanship.rating, 53);
+  assert.equal(profile.sportsmanship.tier, 'D');
+  assert.equal(sportsmanshipRewardMultiplier(profile.sportsmanship), 0.8);
+  assert.equal(isHonorBadgeVisible(profile.sportsmanship), false);
+  assert.equal(profile.stats.rating, initialRating);
+  assert.equal(JSON.stringify(profile.stats.ratings), initialRatingsJson);
+
+  const chipsBefore = profile.economy.chips;
+  const potRes = applyProgressEvent(
+    profile,
+    {
+      kind: 'shot',
+      recordId: 'shot:pot1',
+      variant: 'snooker',
+      mode: 'online',
+      pots: 1,
+      snookerBreak: 1,
+      potStreak: 1,
+    },
+    2000,
+  );
+  assert.ok(potRes.newlyUnlocked.achievements.includes('first_pot'));
+  assert.equal(potRes.profile.economy.chips - chipsBefore, Math.round(40 * 0.8));
+
+  const legacyRaw = JSON.parse(JSON.stringify(createDefaultProfile(user, 1000))) as Record<string, unknown>;
+  delete legacyRaw.sportsmanship;
+  const migrated = parseStoredProfile(legacyRaw);
+  assert.ok(migrated);
+  assert.equal(migrated.sportsmanship.rating, 80);
+  assert.equal(migrated.sportsmanship.tier, 'B');
+});
+
+test('ProfileStore persists etiquette outcomes and forwards hadFlukeSnub on online matches', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'snooker-etiquette-store-'));
+  try {
+    const store = new ProfileStore(dir);
+    store.login('Alice');
+
+    const ack = store.recordEtiquetteOutcome('Alice', 'snooker', 'rec:1', 'acknowledged', 'miscue_pot');
+    assert.equal(ack.sanctionLevel, 0);
+    assert.equal(ack.srDelta, 3);
+    assert.equal(store.getUser('Alice')?.profile.sportsmanship.rating, 83);
+
+    const snub1 = store.recordEtiquetteOutcome('Alice', 'snooker', 'rec:2', 'snubbed', 'wrong_pocket');
+    assert.equal(snub1.sanctionLevel, 1);
+    assert.equal(snub1.srDelta, 0);
+
+    const snub2 = store.recordEtiquetteOutcome('Alice', 'snooker', 'rec:3', 'snubbed', 'wrong_pocket');
+    assert.equal(snub2.sanctionLevel, 2);
+    assert.equal(snub2.srDelta, -6);
+
+    store.recordOnlineMatch(
+      [
+        { name: 'Alice', won: true, hadFlukeSnub: false },
+        { name: 'Player 2', won: false, hadFlukeSnub: false },
+      ],
+      'snooker',
+      'match:1',
+    );
+    const afterMatch = store.getUser('Alice')?.profile.sportsmanship;
+    assert.ok(afterMatch);
+    assert.equal(afterMatch.rating, 79);
+    assert.equal(afterMatch.cleanMatchStreak, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
