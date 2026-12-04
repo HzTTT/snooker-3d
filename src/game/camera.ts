@@ -11,7 +11,73 @@ import type { AimState } from './types.ts';
 const ROOM_MARGIN = 0.42;
 const STAND_Y = 0.84;
 
-export type CameraMode = 'menu' | 'walk' | 'down' | 'overhead' | 'place' | 'follow';
+export type CameraMode = 'menu' | 'walk' | 'down' | 'overhead' | 'place' | 'follow' | 'broadcast';
+
+export interface BroadcastCameraParams {
+  readonly cueX: number;
+  readonly cueZ: number;
+  readonly dirX: number;
+  readonly dirZ: number;
+  readonly hasAim: boolean;
+  readonly spec: TableSpec;
+}
+
+export interface BroadcastCameraPose {
+  readonly pos: [number, number, number];
+  readonly look: [number, number, number];
+}
+
+export function computeBroadcastCamera(params: BroadcastCameraParams): BroadcastCameraPose {
+  const { cueX, cueZ, dirX, dirZ, hasAim, spec } = params;
+  const limX = ROOM_HX - ROOM_MARGIN;
+  const limZ = ROOM_HZ - ROOM_MARGIN;
+
+  if (!hasAim) {
+    return {
+      pos: [
+        THREE.MathUtils.clamp(-spec.hl - 1.15, -limX, limX),
+        1.08,
+        THREE.MathUtils.clamp(spec.hw + 0.98, -limZ, limZ),
+      ],
+      look: [cueX * 0.35, 0.04, cueZ * 0.35],
+    };
+  }
+
+  const len = Math.hypot(dirX, dirZ);
+  const ux = len > 1e-6 ? dirX / len : 1;
+  const uz = len > 1e-6 ? dirZ / len : 0;
+
+  const dist = 1.92;
+  const height = 0.80;
+  const lateral = 0.62;
+
+  const baseX = cueX - ux * dist;
+  const baseZ = cueZ - uz * dist;
+
+  const rightX = baseX - uz * lateral;
+  const rightZ = baseZ + ux * lateral;
+  const leftX = baseX + uz * lateral;
+  const leftZ = baseZ - ux * lateral;
+
+  const rightClear = Math.min(limX - Math.abs(rightX), limZ - Math.abs(rightZ));
+  const leftClear = Math.min(limX - Math.abs(leftX), limZ - Math.abs(leftZ));
+
+  const chosenX = rightClear >= leftClear ? rightX : leftX;
+  const chosenZ = rightClear >= leftClear ? rightZ : leftZ;
+
+  return {
+    pos: [
+      THREE.MathUtils.clamp(chosenX, -limX, limX),
+      height,
+      THREE.MathUtils.clamp(chosenZ, -limZ, limZ),
+    ],
+    look: [
+      cueX + ux * 0.95,
+      spec.ballR + 0.02,
+      cueZ + uz * 0.95,
+    ],
+  };
+}
 
 export interface CameraFraming {
   fov: number;
@@ -33,6 +99,7 @@ export function computeCameraFraming(
     const fov =
       mode === 'down' ? (sightFocus ? 27 : 42)
       : mode === 'follow' ? 48
+      : mode === 'broadcast' ? 50
       : 52;
     return {
       fov,
@@ -51,7 +118,7 @@ export function computeCameraFraming(
   } else if (mode === 'overhead') {
     fov = 52;
   } else {
-    const baseFov = mode === 'follow' ? 48 : 52;
+    const baseFov = mode === 'follow' ? 48 : mode === 'broadcast' ? 50 : 52;
     fov = Math.min(68, Math.round(baseFov * Math.pow(invAspect, 0.42)));
   }
 
@@ -96,6 +163,9 @@ export class CameraRig {
   private readonly desiredUp = new THREE.Vector3(0, 1, 0);
   private readonly shotOrigin = new THREE.Vector3();
   private readonly shotDir = new THREE.Vector3(1, 0, 0);
+  private readonly broadcastCue = new THREE.Vector2(0, 0);
+  private readonly broadcastDir = new THREE.Vector2(1, 0);
+  private broadcastHasAim = false;
   private menuAngle = 2.65;
   private shotElapsed = 0;
 
@@ -149,6 +219,18 @@ export class CameraRig {
     this.shotElapsed = 0;
     this.shotOrigin.set(cx, this.spec.ballR, cz);
     this.shotDir.set(dx, 0, dz).normalize();
+  }
+
+  setBroadcastTarget(cx: number, cz: number, dx: number, dz: number, hasAim: boolean): void {
+    this.broadcastCue.set(
+      Number.isFinite(cx) ? cx : 0,
+      Number.isFinite(cz) ? cz : 0,
+    );
+    const len = Math.hypot(dx, dz);
+    if (len > 1e-6 && Number.isFinite(len)) {
+      this.broadcastDir.set(dx / len, dz / len);
+    }
+    this.broadcastHasAim = hasAim;
   }
 
   rotateWalk(dYaw: number, dPitch: number): void {
@@ -379,6 +461,20 @@ export class CameraRig {
           THREE.MathUtils.lerp(this.shotOrigin.z + this.shotDir.z * 0.85, focusZ, lift * 0.75),
         );
         lerpRate = 4.2;
+        break;
+      }
+      case 'broadcast': {
+        const bc = computeBroadcastCamera({
+          cueX: this.broadcastCue.x,
+          cueZ: this.broadcastCue.y,
+          dirX: this.broadcastDir.x,
+          dirZ: this.broadcastDir.y,
+          hasAim: this.broadcastHasAim,
+          spec,
+        });
+        this.desiredPos.set(bc.pos[0], bc.pos[1], bc.pos[2]);
+        this.desiredLook.set(bc.look[0], bc.look[1], bc.look[2]);
+        lerpRate = 6.0;
         break;
       }
     }

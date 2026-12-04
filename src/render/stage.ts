@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import type { CueStyleId, HandGestureId } from '../../shared/progression.ts';
 import { TABLE_SPECS, VARIANTS, getVariant } from '../../shared/variants.ts';
 import type { GameVariant, VariantSpec } from '../../shared/variants.ts';
+import { AvatarPool } from './avatarMesh.ts';
 import { BallsView } from './ballsMesh.ts';
 import { BridgeHandView } from './bridgeHand.ts';
 import { disposeCueSurfaceMapCache } from './cueMaps.ts';
@@ -10,13 +11,20 @@ import { CueView } from './cueMesh.ts';
 import { CuePreviewBaker } from './cuePreview.ts';
 import type { CuePreviewMap } from './cuePreview.ts';
 import { TableEffects } from './effects.ts';
-import type { Engine, MaterialTier, Quality } from './engine.ts';
+import type { Engine, MaterialTier, Quality, QualityName } from './engine.ts';
 import { createMaterials, disposeMaterials, setLightLevel, setVariantUniforms } from './materials.ts';
 import type { Materials } from './materials.ts';
 import { BED_RADIANCE, LAMP_H, buildRoom } from './roomMesh.ts';
 import type { Room } from './roomMesh.ts';
 import { buildTable, disposeTable } from './tableMesh.ts';
 import { labelTexture } from './textures.ts';
+
+function inferQualityName(q: Quality): QualityName {
+  if (q.shadowLamps >= 4) return 'ultra';
+  if (q.shadowLamps >= 2) return 'high';
+  if (q.shadowLamps >= 1 || q.materialTier === 'standard') return 'medium';
+  return 'low';
+}
 
 export class Stage {
   readonly scene = new THREE.Scene();
@@ -26,6 +34,7 @@ export class Stage {
   readonly cue: CueView;
   readonly rivalCue: CueView;
   readonly bridgeHand: BridgeHandView;
+  readonly avatars: AvatarPool;
   readonly effects: TableEffects;
   readonly rivalTag: THREE.Sprite;
   private readonly engine: Engine;
@@ -56,13 +65,15 @@ export class Stage {
     this.cue.setBallRadius(this.variant.table.ballR);
     this.rivalCue.setBallRadius(this.variant.table.ballR);
     this.bridgeHand = new BridgeHandView(q.materialTier);
+    this.avatars = new AvatarPool(this.materialTier, this.textureScale, inferQualityName(q));
+    this.avatars.setBallRadius(this.variant.table.ballR);
     this.rivalTag = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthWrite: false, opacity: 0.85 }));
     this.rivalTag.scale.set(0.34, 0.085, 1);
     this.rivalTag.visible = false;
     this.scene.background = new THREE.Color(0x040404);
     this.scene.add(
       this.room.group, this.tableGroup, this.balls.group, this.cue.group, this.rivalCue.group,
-      this.bridgeHand.group, this.effects.group, this.rivalTag,
+      this.bridgeHand.group, this.avatars.group, this.effects.group, this.rivalTag,
     );
     this.collectEnvMaterials();
     this.applyQuality();
@@ -103,6 +114,7 @@ export class Stage {
     this.balls.setVariant(spec, this.textureScale);
     this.cue.setBallRadius(spec.table.ballR);
     this.rivalCue.setBallRadius(spec.table.ballR);
+    this.avatars.setBallRadius(spec.table.ballR);
     this.effects.setVariant(spec);
 
     const q = this.engine.quality;
@@ -150,6 +162,7 @@ export class Stage {
     disposeCueSurfaceMapCache();
     this.cue.refreshMaterials();
     this.rivalCue.refreshMaterials();
+    this.avatars.refreshMaterials();
     const nextMaterials = createMaterials(this.materialTier, this.textureScale, this.variant.table.clothTheme);
     this.swapSceneMaterials(nextMaterials);
     this.collectEnvMaterials();
@@ -195,6 +208,7 @@ export class Stage {
       materialsRebuilt = true;
     }
 
+    this.avatars.applyQuality(q.materialTier, q.textureScale, inferQualityName(q));
     this.balls.setContactShadowsVisible(q.materialTier !== 'physical');
     this.collectEnvMaterials();
     this.configureLights(q);
@@ -233,6 +247,7 @@ export class Stage {
       ...this.cue.getEnvMaterials(),
       ...this.rivalCue.getEnvMaterials(),
       ...this.bridgeHand.getEnvMaterials(),
+      ...this.avatars.getEnvMaterials(),
     ]) {
       if (m instanceof THREE.MeshStandardMaterial) list.push(m);
     }
@@ -327,6 +342,7 @@ export class Stage {
       this.cue.group,
       this.rivalCue.group,
       this.bridgeHand.group,
+      this.avatars.group,
       this.effects.group,
       this.rivalTag,
     ];

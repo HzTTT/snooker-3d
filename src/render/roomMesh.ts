@@ -6,6 +6,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 import { BED_HEIGHT, ROOM_H, ROOM_HX, ROOM_HZ } from '../../shared/constants.ts';
+import { ARMCHAIR_XS, ARMCHAIR_Z, SIDE_TABLE_XS } from '../game/smartZones.ts';
 import { box, worldUV } from './geo.ts';
 import type { Materials } from './materials.ts';
 import { paintingTexture } from './textures.ts';
@@ -351,14 +352,17 @@ export function buildRoom(mat: Materials): Room {
     new THREE.CylinderGeometry(0.0055, 0.0145, 1.46, 16).rotateZ(-0.035).translate(-ROOM_HX + 0.125, FLOOR_Y + 0.975, z));
   mesh(mergeGeometries(cues), 'cueWood');
 
-  // Two armchairs and a small table against the long wall, pictures on the other.
-  const seats = [-1.15, 1.15].map((x) => armchair().translate(x, FLOOR_Y, ROOM_HZ - 0.5));
+  const seats = ARMCHAIR_XS.map((x) => armchair().translate(x, FLOOR_Y, ARMCHAIR_Z));
   mesh(mergeGeometries(seats), 'upholstery');
-  const side = [
-    new THREE.CylinderGeometry(0.27, 0.27, 0.035, 32).translate(0, FLOOR_Y + 0.56, ROOM_HZ - 0.45),
-    new THREE.CylinderGeometry(0.035, 0.05, 0.54, 16).translate(0, FLOOR_Y + 0.28, ROOM_HZ - 0.45),
-    new THREE.CylinderGeometry(0.17, 0.2, 0.03, 24).translate(0, FLOOR_Y + 0.015, ROOM_HZ - 0.45),
-  ];
+  const side: THREE.BufferGeometry[] = [];
+  for (const x of SIDE_TABLE_XS) {
+    const z = ARMCHAIR_Z + 0.05;
+    side.push(
+      new THREE.CylinderGeometry(0.21, 0.21, 0.035, 32).translate(x, FLOOR_Y + 0.56, z),
+      new THREE.CylinderGeometry(0.032, 0.046, 0.54, 16).translate(x, FLOOR_Y + 0.28, z),
+      new THREE.CylinderGeometry(0.15, 0.175, 0.03, 24).translate(x, FLOOR_Y + 0.015, z),
+    );
+  }
   for (const g of side) worldUV(g);
   mesh(mergeGeometries(side), 'panel');
   const frames: THREE.BufferGeometry[] = [];

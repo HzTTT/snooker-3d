@@ -184,12 +184,146 @@ interface CueMaterialSet {
   readonly chalk: THREE.Material;
 }
 
+function rgbTupleToHex(rgb: readonly [number, number, number]): number {
+  return ((rgb[0] & 255) << 16) | ((rgb[1] & 255) << 8) | (rgb[2] & 255);
+}
+
+function createHeadlessCueMaterials(
+  tier: MaterialTier,
+  styleId: CueStyleId,
+  lightingContext: CueLightingContext,
+): CueMaterialSet {
+  const visual = getCueStyle(styleId).visual;
+  const isCarbon = visual.pattern === 'carbon';
+  const metallicFerrule = visual.ferruleMetalness > 0.4;
+  const isStudio = lightingContext === 'studio';
+  const attenuateRoomIbl = !isStudio;
+  const shaftHex = rgbTupleToHex(visual.shaftBase);
+  const ferruleHex = visual.ferruleColor;
+  const tipHex = 0x6c4c34;
+  const chalkHex = visual.chalkColor;
+
+  if (tier === 'fast') {
+    return {
+      shaft: new THREE.MeshPhongMaterial({
+        color: shaftHex,
+        specular: isCarbon ? 0x3a404a : 0x5a4636,
+        shininess: isCarbon ? 34 : 70,
+      }),
+      ferrule: new THREE.MeshPhongMaterial({
+        color: ferruleHex,
+        specular: metallicFerrule ? 0xffebb4 : 0xd8d4ca,
+        shininess: Math.round(40 + (1 - visual.ferruleRoughness) * 90),
+      }),
+      tip: new THREE.MeshLambertMaterial({ color: tipHex }),
+      chalk: new THREE.MeshLambertMaterial({ color: chalkHex }),
+    };
+  }
+
+  if (tier === 'standard') {
+    return {
+      shaft: applyCueShaderPatch(
+        new THREE.MeshStandardMaterial({
+          color: shaftHex,
+          roughness: visual.shaftFinish.roughness,
+          metalness: 0,
+          envMapIntensity: isStudio ? 1.15 : 0.88,
+        }),
+        { attenuateRoomIbl },
+      ),
+      ferrule: applyCueShaderPatch(
+        new THREE.MeshStandardMaterial({
+          color: ferruleHex,
+          roughness: visual.ferruleRoughness,
+          metalness: visual.ferruleMetalness,
+          envMapIntensity: isStudio ? 1.2 : 0.86,
+        }),
+        { attenuateRoomIbl },
+      ),
+      tip: applyCueShaderPatch(
+        new THREE.MeshStandardMaterial({
+          color: tipHex,
+          roughness: 0.9,
+          metalness: 0,
+          envMapIntensity: isStudio ? 0.55 : 0.4,
+        }),
+        { attenuateRoomIbl },
+      ),
+      chalk: applyCueShaderPatch(
+        new THREE.MeshStandardMaterial({
+          color: chalkHex,
+          roughness: 0.95,
+          metalness: 0,
+          envMapIntensity: isStudio ? 0.45 : 0.3,
+        }),
+        { attenuateRoomIbl },
+      ),
+    };
+  }
+
+  const ferrule = new THREE.MeshPhysicalMaterial({
+    color: ferruleHex,
+    roughness: visual.ferruleRoughness,
+    metalness: visual.ferruleMetalness,
+    envMapIntensity: isStudio ? 1.25 : 0.9,
+  });
+  if (metallicFerrule) {
+    ferrule.anisotropy = 0.72;
+  } else {
+    ferrule.clearcoat = 0.42;
+    ferrule.clearcoatRoughness = 0.16;
+    ferrule.sheen = visual.ferruleSheen;
+    ferrule.sheenColor = new THREE.Color(0xfff3d8);
+    ferrule.sheenRoughness = 0.45;
+  }
+
+  return {
+    shaft: applyCueShaderPatch(
+      new THREE.MeshPhysicalMaterial({
+        color: shaftHex,
+        roughness: visual.shaftFinish.roughness,
+        metalness: 0,
+        clearcoat: visual.shaftFinish.clearcoat,
+        clearcoatRoughness: visual.shaftFinish.clearcoatRoughness,
+        envMapIntensity: isStudio ? 1.2 : 0.92,
+      }),
+      {
+        attenuateRoomIbl,
+        fiberSheen: visual.shaftFinish.fiberSheen,
+        fiberSheenColor: visual.shaftFinish.fiberSheenColor,
+      },
+    ),
+    ferrule: applyCueShaderPatch(ferrule, { attenuateRoomIbl }),
+    tip: applyCueShaderPatch(
+      new THREE.MeshStandardMaterial({
+        color: tipHex,
+        roughness: 0.9,
+        metalness: 0,
+        envMapIntensity: isStudio ? 0.55 : 0.4,
+      }),
+      { attenuateRoomIbl },
+    ),
+    chalk: applyCueShaderPatch(
+      new THREE.MeshStandardMaterial({
+        color: chalkHex,
+        roughness: 0.95,
+        metalness: 0,
+        envMapIntensity: isStudio ? 0.45 : 0.3,
+      }),
+      { attenuateRoomIbl },
+    ),
+  };
+}
+
 function createCueMaterials(
   tier: MaterialTier,
   textureScale: 0.5 | 1,
   styleId: CueStyleId,
   lightingContext: CueLightingContext,
 ): CueMaterialSet {
+  if (typeof document === 'undefined') {
+    return createHeadlessCueMaterials(tier, styleId, lightingContext);
+  }
   const visual = getCueStyle(styleId).visual;
   const maps = acquireCueSurfaceMaps(styleId, textureScale, tier === 'physical');
   const isCarbon = visual.pattern === 'carbon';
@@ -486,8 +620,45 @@ export class CueView {
     return out;
   }
 
+  getMaterials(): readonly THREE.Material[] {
+    return [
+      this.ownedMaterials.shaft,
+      this.ownedMaterials.ferrule,
+      this.ownedMaterials.tip,
+      this.ownedMaterials.chalk,
+    ];
+  }
+
+  setCastShadow(cast: boolean): void {
+    this.shaftMesh.castShadow = cast;
+    this.ferruleMesh.castShadow = cast;
+    this.tipMesh.castShadow = cast;
+    this.domeMesh.castShadow = cast;
+  }
+
   setBallRadius(r: number): void {
     this.ballR = r;
+  }
+
+  /** Places the cue directly from a world-space tip position and unit shaft direction (butt -> tip). */
+  setWorldTransform(tipPos: THREE.Vector3, dir: THREE.Vector3, roll = 0, visible = true): void {
+    if (!visible) {
+      this.group.visible = false;
+      return;
+    }
+    this.dir.copy(dir);
+    if (this.dir.lengthSq() < 1e-8) {
+      this.dir.copy(UP);
+    } else {
+      this.dir.normalize();
+    }
+    this.group.position.copy(tipPos);
+    this.group.quaternion.setFromUnitVectors(UP, this.dir);
+    if (Number.isFinite(roll) && roll !== 0) {
+      this.rollQuat.setFromAxisAngle(UP, roll);
+      this.group.quaternion.multiply(this.rollQuat);
+    }
+    this.group.visible = true;
   }
 
   /** Addresses the cue ball as the physics does: see World.strike for the frame. */
