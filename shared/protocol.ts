@@ -12,6 +12,7 @@ export interface Pose {
   ex: number; ey: number; ez: number;
   cx: number; cz: number;
   dx: number; dz: number; el: number; oa: number; ob: number; pull: number;
+  ch?: number;
 }
 
 export interface PlayerInfo {
@@ -31,6 +32,7 @@ export type ClientMsg =
   | { t: 'concede' }
   | { t: 'next' }
   | { t: 'pose'; p: Pose }
+  | { t: 'chalk'; amount: number }
   | { t: 'ping'; ts: number };
 
 export type ServerMsg =
@@ -51,5 +53,6 @@ export type ServerMsg =
   | { t: 'update'; state: GameState; calls: Call[] }
   | { t: 'reject'; state: GameState | null }
   | { t: 'pose'; seat: number; p: Pose }
+  | { t: 'chalk'; seat: number; chalk: number }
   | { t: 'error'; code: RoomError }
   | { t: 'pong'; ts: number };

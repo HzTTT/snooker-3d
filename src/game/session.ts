@@ -1,3 +1,4 @@
+import { CHALK_AI_THRESHOLD, CHALK_INITIAL } from '../../shared/chalk.ts';
 import { Match } from '../../shared/match.ts';
 import type { ShotCmd, ShotResult } from '../../shared/match.ts';
 import { PROTOCOL, WS_CLOSE_REPLACED } from '../../shared/protocol.ts';
@@ -25,6 +26,7 @@ export interface SessionCallbacks {
   onShot(seat: number, cmd: ShotCmd, result: ShotResult): void;
   onUpdate(state: GameState, calls: Call[]): void;
   onPose(pose: Pose, seat?: number): void;
+  onChalk?(seat: number, chalk: number): void;
   onReject(state: GameState | null): void;
   onError(code: RoomError | 'disconnected'): void;
   onConnection?(status: 'connected' | 'connecting' | 'offline', rttMs: number): void;
@@ -42,6 +44,7 @@ export interface GameSession {
   decide(what: 'putBack' | 'replace'): void;
   concede(): void;
   next(): void;
+  chalk(amount: number): void;
   sendPose(pose: Pose): void;
   onShotPlaybackDone?(): void;
   undo?(): boolean;
@@ -64,8 +67,9 @@ function cloneState(s: GameState): GameState {
     suits: s.suits.slice(),
     consecFouls: s.consecFouls.slice(),
     lastDeltas: s.lastDeltas.slice(),
+    chalk: s.chalk.slice(),
     snapshot: s.snapshot
-      ? { ...s.snapshot, xz: s.snapshot.xz.slice(), on: s.snapshot.on.slice() }
+      ? { ...s.snapshot, xz: s.snapshot.xz.slice(), on: s.snapshot.on.slice(), chalk: s.snapshot.chalk.slice() }
       : null,
   };
 }
@@ -222,6 +226,14 @@ export class LocalSession implements GameSession {
     }
   }
 
+  chalk(amount: number): void {
+    if (this.disposed) return;
+    const next = this.match.chalk(this.seat, amount);
+    if (next === null) return;
+    this.state = cloneState(this.match.state);
+    this.cb.onChalk?.(this.seat, next);
+  }
+
   sendPose(_pose: Pose): void {
     return;
   }
@@ -288,6 +300,14 @@ export class LocalSession implements GameSession {
             }
             return;
           }
+        }
+      }
+
+      if ((this.match.state.chalk[activeSeat] ?? CHALK_INITIAL) < CHALK_AI_THRESHOLD) {
+        const next = this.match.chalk(activeSeat, 1);
+        if (next !== null) {
+          this.state = cloneState(this.match.state);
+          this.cb.onChalk?.(activeSeat, next);
         }
       }
 
@@ -420,6 +440,10 @@ export class OnlineSession implements GameSession {
 
   next(): void {
     this.send({ t: 'next' });
+  }
+
+  chalk(amount: number): void {
+    this.send({ t: 'chalk', amount });
   }
 
   sendPose(pose: Pose): void {
@@ -564,6 +588,14 @@ export class OnlineSession implements GameSession {
         return;
       case 'pose':
         this.cb.onPose(msg.p, msg.seat);
+        return;
+      case 'chalk':
+        if (this.state && msg.seat >= 0 && msg.seat < this.state.chalk.length) {
+          const chalk = this.state.chalk.slice();
+          chalk[msg.seat] = msg.chalk;
+          this.state = { ...this.state, chalk };
+          this.cb.onChalk?.(msg.seat, msg.chalk);
+        }
         return;
       case 'error':
         if (msg.code === 'noRoom') clearSavedOnlineSeat();

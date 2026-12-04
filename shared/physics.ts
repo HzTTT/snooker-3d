@@ -173,7 +173,7 @@ export class World {
     return h >>> 0;
   }
 
-  strike(shot: Shot): boolean {
+  strike(shot: Shot, muTip: number = PHYS.muTip): boolean {
     if (this.state[CUE] !== ST_REST) return false;
     const hl = Math.sqrt(shot.dx * shot.dx + shot.dz * shot.dz);
     const el = Math.sqrt(shot.ec * shot.ec + shot.es * shot.es);
@@ -222,12 +222,13 @@ export class World {
     const jn = jx * nx + jy * ny + jz * nz;
     const tx = jx - jn * nx, ty = jy - jn * ny, tz = jz - jn * nz;
     const jt = Math.sqrt(tx * tx + ty * ty + tz * tz);
+    const tipMu = Number.isFinite(muTip) && muTip > 0 ? muTip : PHYS.muTip;
     const k = CUE * 3;
     let miscue = false;
-    if (jt > PHYS.muTip * jn) {
+    if (jt > tipMu * jn) {
       miscue = true;
       const jn2 = 0.45 * jn;
-      const s = jt > 0 ? (PHYS.muTip * 0.5 * jn2) / jt : 0;
+      const s = jt > 0 ? (tipMu * 0.5 * jn2) / jt : 0;
       jx = jn2 * nx + s * tx;
       jy = jn2 * ny + s * ty;
       jz = jn2 * nz + s * tz;

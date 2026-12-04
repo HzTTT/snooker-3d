@@ -92,6 +92,10 @@ function cleanPose(p: unknown): Pose | null {
     if (typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > 100) return null;
     out[k] = v;
   }
+  if (src.ch !== undefined) {
+    if (typeof src.ch !== 'number' || !Number.isFinite(src.ch) || src.ch < 0 || src.ch > 1) return null;
+    out.ch = src.ch;
+  }
   return out;
 }
 
@@ -220,6 +224,20 @@ export class Lobby {
           conceded: true,
           bigGold: false,
         });
+        return;
+      }
+      case 'chalk': {
+        const amount = msg.amount;
+        if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0 || amount > 1) {
+          this.fail(conn, 'bad');
+          return;
+        }
+        const next = match.chalk(seat, amount);
+        if (next === null) {
+          conn.send({ t: 'reject', state: match.state });
+          return;
+        }
+        this.broadcast(room, { t: 'chalk', seat, chalk: next });
         return;
       }
       case 'next': {

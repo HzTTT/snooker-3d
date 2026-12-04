@@ -741,6 +741,16 @@ export class SnookerApp {
           this.stage.setRivalName(this.players[seat].name);
         }
       },
+      onChalk: (seat: number, chalk: number) => {
+        if (this.game && seat >= 0 && seat < this.game.chalk.length) {
+          const next = this.game.chalk.slice();
+          next[seat] = chalk;
+          this.game = { ...this.game, chalk: next };
+        }
+        if (this.phase.kind === 'stroke' && !this.phase.replay && seat >= 0 && seat < this.phase.result.state.chalk.length) {
+          this.phase.result.state.chalk[seat] = chalk;
+        }
+      },
       onReject: (state: GameState | null) => {
         this.hud.showToast('当前指令被裁判拒绝，已同步最新球台');
         if (state) this.applyAuthoritativeState(state, false);
@@ -2524,7 +2534,10 @@ function cloneStateShallow(s: GameState): GameState {
     suits: s.suits.slice(),
     consecFouls: s.consecFouls.slice(),
     lastDeltas: s.lastDeltas.slice(),
-    snapshot: s.snapshot ? { ...s.snapshot, xz: s.snapshot.xz.slice(), on: s.snapshot.on.slice() } : null,
+    chalk: s.chalk.slice(),
+    snapshot: s.snapshot
+      ? { ...s.snapshot, xz: s.snapshot.xz.slice(), on: s.snapshot.on.slice(), chalk: s.snapshot.chalk.slice() }
+      : null,
   };
 }
 

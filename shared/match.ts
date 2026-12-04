@@ -1,6 +1,7 @@
+import { CHALK_INITIAL, applyChalk, chalkToMuTip, chalkWearForShot } from './chalk.ts';
 import { CUE, NUM_BALLS, PHYS, TOUCH_EPS, isColour } from './constants.ts';
 import { MAX_ELEVATION, cueClear } from './cue.ts';
-import { EV_BALL, EV_CUSHION, EV_JUMP, EV_POCKET, EV_POT, ST_OFF, ST_REST, World } from './physics.ts';
+import { EV_BALL, EV_CUSHION, EV_JUMP, EV_MISCUE, EV_POCKET, EV_POT, ST_OFF, ST_REST, World } from './physics.ts';
 import type { Shot } from './physics.ts';
 import {
   applyShot, awardFrame, ballsOn, makeRng, newFrame, putBack, replaceBalls, validCuePlacement,
@@ -75,10 +76,11 @@ export function startShot(world: World, s: GameState, cmd: ShotCmd): GameState |
   }
   world.setLayout(pre.xz, pre.on);
   world.events.length = 0;
-  return world.strike(shot) ? pre : null;
+  const muTip = chalkToMuTip(s.chalk[s.turn] ?? CHALK_INITIAL);
+  return world.strike(shot, muTip) ? pre : null;
 }
 
-function observe(world: World, pre: GameState, nominated: number): { outcome: ShotOutcome; nominated: number } {
+function observe(world: World, pre: GameState, nominated: number, cmd: ShotCmd): { outcome: ShotOutcome; nominated: number } {
   const variantSpec = getVariant(pre.variant);
   const numBalls = variantSpec.numBalls;
   const ballR = variantSpec.table.ballR;
@@ -142,6 +144,14 @@ function observe(world: World, pre: GameState, nominated: number): { outcome: Sh
       xz[i * 2 + 1] = world.pos[i * 3 + 2];
     } else if (world.state[i] === ST_OFF && i !== CUE) off.push(i);
   }
+  const miscued = events.some((e) => e.kind === EV_MISCUE);
+  const chalkWear = chalkWearForShot(
+    cmd.shot.oa,
+    cmd.shot.ob,
+    cmd.shot.speed,
+    variantSpec.table.maxCueSpeed,
+    miscued,
+  );
   const outcome: ShotOutcome = {
     firstHit,
     potted,
@@ -155,6 +165,7 @@ function observe(world: World, pre: GameState, nominated: number): { outcome: Sh
     on,
     cushionAfterFirstHit: touchingOn >= 0 ? cushionAny : cushionAfterHit,
     breakRailCount: breakRailBalls.size,
+    chalkWear,
   };
   return { outcome, nominated };
 }
@@ -223,7 +234,7 @@ export class Match {
     if (!pre) return null;
     const duration = this.world.simulate(MAX_SHOT_SECONDS);
     const hash = this.world.hash();
-    const seen = observe(this.world, pre, cmd.nominated);
+    const seen = observe(this.world, pre, cmd.nominated, cmd);
     const { state, calls } = applyShot(pre, seen.nominated, seen.outcome);
     this.state = state;
     return { state, calls, duration, hash };
@@ -249,6 +260,7 @@ export class Match {
       consecFouls: s.consecFouls.slice(),
       lastDeltas: new Array<number>(this.playerCount).fill(0),
       lastChaseKind: null,
+      chalk: s.chalk.slice(),
     };
     const calls: Call[] = [];
     const nextSeat = (seat + 1) % this.playerCount;
@@ -267,6 +279,24 @@ export class Match {
     }
     this.state = state;
     return { state, calls };
+  }
+
+  chalk(seat: number, amount: number): number | null {
+    if (
+      this.state.phase === 'over' ||
+      !Number.isInteger(seat) ||
+      seat < 0 ||
+      seat >= this.playerCount ||
+      !finite(amount) ||
+      amount <= 0 ||
+      amount > 1
+    ) {
+      return null;
+    }
+    const nextChalk = this.state.chalk.slice();
+    nextChalk[seat] = applyChalk(nextChalk[seat] ?? CHALK_INITIAL, amount);
+    this.state = { ...this.state, chalk: nextChalk };
+    return nextChalk[seat];
   }
 
   next(): GameState | null {

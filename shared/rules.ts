@@ -1,3 +1,4 @@
+import { CHALK_INITIAL, consumeChalk } from './chalk.ts';
 import {
   BALL_R, BALL_VALUE, BAULK_X, BLACK, CUE, D_RADIUS, HL, NUM_BALLS, PINK, RED_FIRST, RED_LAST, SPOTS, YELLOW,
   isColour,
@@ -36,6 +37,7 @@ export interface Snapshot {
   onColour: boolean;
   nextColour: number;
   freeBall: boolean;
+  chalk: number[];
 }
 
 export interface GameState {
@@ -67,6 +69,7 @@ export interface GameState {
   consecFouls: number[];
   lastDeltas: number[];
   lastChaseKind: ChaseOutcomeKind | null;
+  chalk: number[];
 }
 
 export interface ShotOutcome {
@@ -82,6 +85,7 @@ export interface ShotOutcome {
   on: boolean[];
   cushionAfterFirstHit?: boolean;
   breakRailCount?: number;
+  chalkWear?: number;
 }
 
 const D2 = 4 * BALL_R * BALL_R;
@@ -154,6 +158,7 @@ export function newFrame(
   const suits: Suit[] = Array.from({ length: playerCount }, () => 'open');
   const consecFouls = new Array<number>(playerCount).fill(0);
   const lastDeltas = new Array<number>(playerCount).fill(0);
+  const chalk = new Array<number>(playerCount).fill(CHALK_INITIAL);
 
   if (spec.family === 'snooker') {
     const pitch = 2 * BALL_R + 6e-5;
@@ -175,7 +180,7 @@ export function newFrame(
       variant, playerCount, xz, on, scores, frames: frameArr, turn: breaker, phase: 'reds', onColour: false,
       nextColour: YELLOW, breakPts: 0, inHand: true, inHandZone: 'd', freeBall: false, canPutBack: false,
       missed: false, missCount: 0, winner: -1, shotNo: 0, frameNo, seed, snapshot: null, suits, breaker,
-      turnChanges: 0, consecFouls, lastDeltas, lastChaseKind: null,
+      turnChanges: 0, consecFouls, lastDeltas, lastChaseKind: null, chalk,
     };
   }
 
@@ -215,7 +220,7 @@ export function newFrame(
     variant, playerCount, xz, on, scores, frames: frameArr, turn: breaker, phase: 'play', onColour: false,
     nextColour: 0, breakPts: 0, inHand: true, inHandZone: 'kitchen', freeBall: false, canPutBack: false,
     missed: false, missCount: 0, winner: -1, shotNo: 0, frameNo, seed, snapshot: null, suits, breaker,
-    turnChanges: 0, consecFouls, lastDeltas, lastChaseKind: null,
+    turnChanges: 0, consecFouls, lastDeltas, lastChaseKind: null, chalk,
   };
 }
 
@@ -504,7 +509,7 @@ export function respotPool(s: GameState, balls: number[]): void {
 function snapshotOf(s: GameState): Snapshot {
   return {
     xz: s.xz.slice(), on: s.on.slice(), inHand: s.inHand, phase: s.phase, onColour: s.onColour,
-    nextColour: s.nextColour, freeBall: s.freeBall,
+    nextColour: s.nextColour, freeBall: s.freeBall, chalk: s.chalk.slice(),
   };
 }
 
@@ -543,6 +548,8 @@ function endFrame(s: GameState, calls: Call[]): void {
 
 function cloneForShot(prev: GameState, o: ShotOutcome): GameState {
   const n = prev.playerCount ?? prev.scores.length;
+  const chalk = prev.chalk ? prev.chalk.slice() : new Array<number>(n).fill(CHALK_INITIAL);
+  chalk[prev.turn] = consumeChalk(chalk[prev.turn] ?? CHALK_INITIAL, o.chalkWear ?? 0);
   return {
     ...prev,
     variant: prev.variant ?? 'snooker',
@@ -564,6 +571,7 @@ function cloneForShot(prev: GameState, o: ShotOutcome): GameState {
     consecFouls: prev.consecFouls ? prev.consecFouls.slice() : new Array<number>(n).fill(0),
     lastDeltas: new Array<number>(n).fill(0),
     lastChaseKind: null,
+    chalk,
   };
 }
 
@@ -1016,6 +1024,7 @@ export function putBack(prev: GameState): { state: GameState; calls: Call[] } | 
     suits: prev.suits ? prev.suits.slice() : ['open', 'open'],
     consecFouls: prev.consecFouls ? prev.consecFouls.slice() : [0, 0],
     lastDeltas: prev.lastDeltas ? prev.lastDeltas.slice() : [0, 0],
+    chalk: prev.chalk.slice(),
     turn: 1 - prev.turn,
     canPutBack: false,
     missed: false,
@@ -1038,6 +1047,7 @@ export function replaceBalls(prev: GameState): { state: GameState; calls: Call[]
     suits: prev.suits ? prev.suits.slice() : ['open', 'open'],
     consecFouls: prev.consecFouls ? prev.consecFouls.slice() : [0, 0],
     lastDeltas: prev.lastDeltas ? prev.lastDeltas.slice() : [0, 0],
+    chalk: snap.chalk.slice(),
     turn: 1 - prev.turn,
     inHand: snap.inHand,
     phase: snap.phase,
