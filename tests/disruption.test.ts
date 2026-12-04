@@ -73,9 +73,10 @@ test('collectible cigarette catalog enforces optical depth cap and distinct endu
 
   for (const brand of CIGARETTE_BRANDS) {
     assert.ok(brand.puffsPerFrame >= 7 && brand.puffsPerFrame <= 10);
-    assert.ok(brand.smoke.opticalDepth > 0 && brand.smoke.opticalDepth <= MAX_SMOKE_OPTICAL_DEPTH);
+    assert.ok(brand.smoke.opticalDepth >= 1.0 && brand.smoke.opticalDepth <= MAX_SMOKE_OPTICAL_DEPTH);
+    assert.ok(brand.smoke.durationSec >= 9.0 && brand.smoke.durationSec <= 14.0);
     const minTransmittance = Math.exp(-brand.smoke.opticalDepth);
-    assert.ok(minTransmittance >= 0.65, `${brand.id} transmittance ${minTransmittance} dropped below 0.65`);
+    assert.ok(minTransmittance >= 0.22 && minTransmittance <= 0.4, `${brand.id} transmittance ${minTransmittance} outside thick-yet-readable band`);
   }
 });
 
@@ -106,7 +107,7 @@ test('cigarette length depletes puff-by-puff until stubbed out, while DR & phase
   assert.equal(locked.ok, false);
   if (!locked.ok) assert.equal(locked.reason, 'phase_locked');
 
-  // 1st and 2nd smoke puffs within DR window scale optical depth: 1.0 -> 0.55; 3rd within 20s -> immune
+  // 1st and 2nd smoke puffs within DR window scale optical depth: 1.0 -> 0.68; 3rd within 22s -> immune
   const r1 = validateAndConsumeDisruption({
     seat: 1,
     kind: 'smoke',
@@ -149,7 +150,7 @@ test('cigarette length depletes puff-by-puff until stubbed out, while DR & phase
   });
   assert.equal(r2.ok, true);
   if (!r2.ok) throw new Error('expected ok');
-  assert.equal(r2.event.drScale, 0.55);
+  assert.equal(r2.event.drScale, 0.68);
   assert.equal(r2.nextSeatState.puffsRemaining, 7);
   seatStates = [seatStates[0], r2.nextSeatState];
   drState = r2.nextDrState;

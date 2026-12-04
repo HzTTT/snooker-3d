@@ -6,9 +6,10 @@ import type { EtiquetteResolutionEvent, PendingFlukeAck } from './etiquette.ts';
 import type { ShotCmd, ShotResult } from './match.ts';
 import type { CueStyleId, HandicapPlan } from './progression.ts';
 import type { Call, GameState } from './rules.ts';
+import type { ShotClockSec, ShotClockState } from './shotClock.ts';
 import type { GameVariant } from './variants.ts';
 
-export type { AvatarActivity, EmoteEvent, EmoteId, EtiquetteResolutionEvent, PendingFlukeAck, SeatPresence };
+export type { AvatarActivity, EmoteEvent, EmoteId, EtiquetteResolutionEvent, PendingFlukeAck, SeatPresence, ShotClockSec, ShotClockState };
 
 export const PROTOCOL = 1;
 export const BEST_OF = [1, 3, 5, 7, 9] as const;
@@ -51,6 +52,7 @@ export type ClientMsg =
       tableTier?: TableTierId;
       setupMode?: SetupMode;
       handicap?: boolean;
+      shotClockSec?: ShotClockSec;
       cueBag?: CueBagSpec;
       cueStyle?: CueStyleId;
       cigaretteId?: CigaretteBrandId;
@@ -97,6 +99,8 @@ export type RoomMsg = {
   presences?: (SeatPresence | null)[];
   pendingFluke?: PendingFlukeAck | null;
   disruptionSeats?: SeatDisruptionState[];
+  shotClockSec?: ShotClockSec;
+  shotClock?: ShotClockState | null;
   serverNow?: number;
 } & (
   | { role: 'player'; seat: number; token: string }
@@ -107,7 +111,7 @@ export type ServerMsg =
   | RoomMsg
   | { t: 'players'; players: PlayerInfo[]; disruptionSeats?: SeatDisruptionState[]; serverNow?: number }
   | { t: 'spectators'; spectators: SpectatorInfo[] }
-  | { t: 'frame'; state: GameState }
+  | { t: 'frame'; state: GameState; shotClock?: ShotClockState | null; serverNow?: number }
   | {
       t: 'shot';
       seat: number;
@@ -116,10 +120,18 @@ export type ServerMsg =
       shotMaintenance?: CueMaintenanceState;
       seatMaintenance?: CueMaintenanceState[];
       pendingFluke?: PendingFlukeAck | null;
+      shotClock?: ShotClockState | null;
       serverNow?: number;
     }
-  | { t: 'update'; state: GameState; calls: Call[]; pendingFluke?: PendingFlukeAck | null }
-  | { t: 'reject'; state: GameState | null }
+  | {
+      t: 'update';
+      state: GameState;
+      calls: Call[];
+      pendingFluke?: PendingFlukeAck | null;
+      shotClock?: ShotClockState | null;
+      serverNow?: number;
+    }
+  | { t: 'reject'; state: GameState | null; shotClock?: ShotClockState | null; serverNow?: number }
   | { t: 'pose'; seat: number; p: Pose }
   | { t: 'presence'; seat: number; p: SeatPresence }
   | { t: 'emote'; seat: number; emote: EmoteId; ts: number }

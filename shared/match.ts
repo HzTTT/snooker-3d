@@ -26,7 +26,7 @@ import type {
 import { World } from './physics.ts';
 import type { Shot } from './physics.ts';
 import {
-  applyShot, awardFrame, makeRng, newFrame, pointsRemaining, putBack, replaceBalls, validCuePlacement,
+  applyShot, applyShotClockTimeout, awardFrame, makeRng, newFrame, pointsRemaining, putBack, replaceBalls, validCuePlacement,
 } from './rules.ts';
 import type { Call, GameState } from './rules.ts';
 import { classifyShotTelemetry, observeShot } from './telemetry.ts';
@@ -301,6 +301,13 @@ export class Match {
   decide(seat: number, what: 'putBack' | 'replace'): Ruling | null {
     if (seat !== this.state.turn) return null;
     const r = what === 'putBack' ? putBack(this.state) : replaceBalls(this.state);
+    if (r) this.state = r.state;
+    return r;
+  }
+
+  timeout(seat: number): Ruling | null {
+    if (this.state.phase === 'over' || seat !== this.state.turn) return null;
+    const r = applyShotClockTimeout(this.state);
     if (r) this.state = r.state;
     return r;
   }

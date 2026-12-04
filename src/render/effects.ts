@@ -38,9 +38,9 @@ void main() {
   vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
   float dist = max(0.05, -mvPos.z);
   float camDist = length(position - uCameraPos);
-  float nearFade = smoothstep(0.28, 0.72, camDist);
+  float nearFade = smoothstep(0.2, 0.56, camDist);
   vAlpha = aAlpha * nearFade;
-  gl_PointSize = clamp((aSize * uPixelRatio * 460.0) / dist, 2.5, 160.0);
+  gl_PointSize = clamp((aSize * uPixelRatio * 560.0) / dist, 3.0, 240.0);
   gl_Position = projectionMatrix * mvPos;
 }
 `;
@@ -592,37 +592,37 @@ export class TableEffects {
     colorHex: number = this.defaultChalkColor,
     count = 72,
     durationScale = 1,
-    opticalDepthCap = 0.34,
+    opticalDepthCap = 0.92,
   ): void {
     const n = Math.max(0, Math.min(MAX_CHALK, Math.floor(count)));
     if (n === 0) return;
-    const durScale = Math.max(0.45, Math.min(1.2, durationScale));
-    const cap = Math.min(0.42, Math.max(0.08, Number.isFinite(opticalDepthCap) ? opticalDepthCap : 0.34));
-    const maxTotalOpacity = Math.min(0.34, 1 - Math.exp(-cap));
-    const perParticlePeak = Math.min(0.115, maxTotalOpacity / 2.8);
+    const durScale = Math.max(0.45, Math.min(2.0, durationScale));
+    const cap = Math.min(1.2, Math.max(0.12, Number.isFinite(opticalDepthCap) ? opticalDepthCap : 0.92));
+    const maxTotalOpacity = Math.min(0.76, 1 - Math.exp(-cap));
+    const perParticlePeak = Math.min(0.32, maxTotalOpacity * 0.44);
     this.setPowderTint(colorHex);
     for (let i = 0; i < n; i++) {
       const idx = this.chalkCursor;
       this.chalkCursor = (this.chalkCursor + 1) % MAX_CHALK;
       const p = this.chalkPool[idx];
       const angle = Math.random() * Math.PI * 2;
-      const offsetR = Math.random() * 0.11;
-      const spd = 0.022 + Math.random() * 0.06;
-      const shade = 0.56 + Math.random() * 0.2;
+      const offsetR = Math.random() * 0.16;
+      const spd = 0.018 + Math.random() * 0.05;
+      const shade = 0.58 + Math.random() * 0.2;
       this.chalkPos[idx * 3] = x + Math.cos(angle) * offsetR;
-      this.chalkPos[idx * 3 + 1] = y + 0.016 + Math.random() * 0.11;
+      this.chalkPos[idx * 3 + 1] = y + 0.018 + Math.random() * 0.13;
       this.chalkPos[idx * 3 + 2] = z + Math.sin(angle) * offsetR;
       p.vx = Math.cos(angle) * spd;
-      p.vy = 0.014 + Math.random() * 0.032;
+      p.vy = 0.01 + Math.random() * 0.022;
       p.vz = Math.sin(angle) * spd;
       p.r = Math.min(0.8, this.tmpChalkColor.r * shade);
       p.g = Math.min(0.8, this.tmpChalkColor.g * shade);
       p.b = Math.min(0.84, this.tmpChalkColor.b * shade);
-      p.maxLife = (2.15 + Math.random() * 0.75) * durScale;
+      p.maxLife = (6.0 + Math.random() * 2.0) * durScale;
       p.life = p.maxLife;
-      p.peakAlpha = perParticlePeak * (0.82 + Math.random() * 0.3);
-      p.baseSize = 0.058 + Math.random() * 0.042;
-      p.gravityScale = 0.14;
+      p.peakAlpha = perParticlePeak * (0.85 + Math.random() * 0.25);
+      p.baseSize = 0.115 + Math.random() * 0.075;
+      p.gravityScale = 0.025;
       this.chalkColors[idx * 3] = p.r;
       this.chalkColors[idx * 3 + 1] = p.g;
       this.chalkColors[idx * 3 + 2] = p.b;
@@ -695,6 +695,11 @@ export class TableEffects {
 
     let anyChalk = false;
     let aliveCount = 0;
+    let preAlive = 0;
+    for (let i = 0; i < MAX_CHALK; i++) {
+      if (this.chalkPool[i].life > 0) preAlive++;
+    }
+    const chalkDensityScale = preAlive > 72 ? Math.max(0.48, Math.sqrt(72 / preAlive)) : 1.0;
     const drag = Math.exp(-3.4 * safeDt);
     for (let i = 0; i < MAX_CHALK; i++) {
       const p = this.chalkPool[i];
@@ -711,12 +716,13 @@ export class TableEffects {
         p.vx *= drag;
         p.vy = p.vy * drag - 0.15 * p.gravityScale * safeDt;
         p.vz *= drag;
-        const fade = Math.max(0, p.life / p.maxLife);
+        const lifeFrac = Math.max(0, p.life / p.maxLife);
+        const fade = p.maxLife > 2.5 ? (lifeFrac > 0.34 ? 1.0 : lifeFrac / 0.34) : lifeFrac;
         this.chalkColors[i * 3] = p.r;
         this.chalkColors[i * 3 + 1] = p.g;
         this.chalkColors[i * 3 + 2] = p.b;
-        this.chalkAlphas[i] = p.peakAlpha * fade;
-        this.chalkSizes[i] = p.baseSize * (1 + (1 - fade) * 0.85);
+        this.chalkAlphas[i] = p.peakAlpha * fade * chalkDensityScale;
+        this.chalkSizes[i] = p.baseSize * (1 + (1 - lifeFrac) * 0.85);
         aliveCount++;
       }
       anyChalk = true;
