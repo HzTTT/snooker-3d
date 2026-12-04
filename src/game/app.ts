@@ -238,6 +238,7 @@ export class SnookerApp {
 
   private rivalPose: Pose | null = null;
   private rivalPoseFresh = 0;
+  private dryWarnedThisDraw = false;
 
   private keys = new Set<string>();
   private spaceCharging = false;
@@ -1775,13 +1776,14 @@ export class SnookerApp {
   private drainPhysicsEvents(): void {
     this.camRight.set(1, 0, 0).applyQuaternion(this.stage.camera.quaternion);
     const camPos = this.stage.camera.position;
+    const shooterChalk = this.game ? (this.game.chalk[this.game.turn] ?? this.myChalkLevel()) : this.myChalkLevel();
 
     for (let i = this.strokeEventCursor; i < this.world.events.length; i++) {
       const ev = this.world.events[i];
       this.tmpVec.set(ev.x - camPos.x, 0, ev.z - camPos.z);
       const dist = this.tmpVec.length() || 1;
       const pan = this.tmpVec.dot(this.camRight) / dist;
-      this.sound.playEvent(ev, pan);
+      this.sound.playEvent(ev, pan, shooterChalk);
       if (ev.kind === EV_POT) this.stage.effects.flashPocket(ev.b);
     }
     this.strokeEventCursor = this.world.events.length;
@@ -2890,6 +2892,25 @@ export class SnookerApp {
       const layout = this.buildLayoutWithCue();
 
       if (!chalkActive) {
+        const myChalk = this.myChalkLevel();
+        const ballM = this.currentSpec().table.ballM;
+        const warnOff = chalkWarnOffset(myChalk, ballM);
+        const safeOff = chalkMiscueOffset(myChalk, ballM);
+        const offsetMag = Math.hypot(this.aim.oa, this.aim.ob);
+        const spinRisk01 = offsetMag > warnOff
+          ? THREE.MathUtils.clamp((offsetMag - warnOff) / Math.max(0.03, safeOff - warnOff), 0, 1.35)
+          : 0;
+        const tension = this.phase.drawing ? THREE.MathUtils.clamp((this.phase.pull - 0.02) / 0.34, 0, 1) : 0;
+        if (!this.phase.drawing) {
+          this.dryWarnedThisDraw = false;
+        } else if (spinRisk01 > 0 && this.phase.pull > 0.05 && !this.dryWarnedThisDraw) {
+          this.dryWarnedThisDraw = true;
+          this.sound.playDryTipWarn(Math.min(1, spinRisk01), 0);
+        }
+        const wobbleAmp = this.phase.drawing && spinRisk01 > 0 ? spinRisk01 * tension * 0.012 : 0;
+        const slipOa = wobbleAmp > 0 ? Math.sin(this.idleClock * 38) * wobbleAmp : 0;
+        const slipOb = wobbleAmp > 0 ? Math.cos(this.idleClock * 47) * wobbleAmp * 0.7 : 0;
+
         const breath = !this.phase.drawing && !this.feather.active ? Math.sin(this.idleClock * 2.1) * 0.0012 : 0;
         this.stage.cue.address({
           x: cx,
@@ -2897,8 +2918,8 @@ export class SnookerApp {
           dx,
           dz,
           el: this.aim.el,
-          oa: this.aim.oa,
-          ob: this.aim.ob,
+          oa: this.aim.oa + slipOa,
+          ob: this.aim.ob + slipOb,
           pull: this.phase.pull + breath,
           lift: 0,
         });
@@ -2921,7 +2942,6 @@ export class SnookerApp {
             usingRest: this.currentUsingRest,
           },
         });
-        const tension = this.phase.drawing ? THREE.MathUtils.clamp((this.phase.pull - 0.02) / 0.34, 0, 1) : 0;
         this.addressBridgeHand(bridgePlacement, 0, tension);
         this.currentBridgeRailSide = bridgePlacement.railSide;
         if (
