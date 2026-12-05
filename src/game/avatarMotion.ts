@@ -1,6 +1,9 @@
 import { getEmoteDef } from '../../shared/avatar.ts';
-import type { AvatarActivity, EmoteId, SeatPresence } from '../../shared/avatar.ts';
+import type { AvatarActivity, EmoteEvent, EmoteId, SeatActiveAction, SeatPresence } from '../../shared/avatar.ts';
 import { ROOM_HX, ROOM_HZ } from '../../shared/constants.ts';
+import { SMOKE_EXHALE_EVENT_SEC, evaluateSmokePhase } from '../../shared/disruption.ts';
+import type { DisruptionKind } from '../../shared/disruption.ts';
+import type { HandGestureId } from '../../shared/progression.ts';
 import type { TableSpec } from '../../shared/variants.ts';
 import {
   ARMCHAIR_Z,
@@ -84,6 +87,8 @@ function sanitizePresence(p: SeatPresence): SeatPresence {
     pull: clamp(Number.isFinite(p.pull) ? p.pull : 0, -0.35, 0.6),
     ...(p.ch !== undefined && Number.isFinite(p.ch) ? { ch: clamp(p.ch, 0, 1) } : {}),
     ...(p.rest !== undefined ? { rest: p.rest } : {}),
+    ...(p.lp !== undefined && Number.isFinite(p.lp) ? { lp: clamp(p.lp, -1.25, 1.25) } : {}),
+    ...(p.hg !== undefined ? { hg: p.hg } : {}),
     ...(p.slot !== undefined ? { slot: p.slot } : {}),
     ...(p.seq !== undefined ? { seq: p.seq } : {}),
   };
@@ -130,6 +135,9 @@ function interpolatePresence(a: SeatPresence, b: SeatPresence, t: number): SeatP
     const pull = clamp(lerp(a.pull, b.pull, t), -0.35, 0.6);
     const hasCh = a.ch !== undefined || b.ch !== undefined;
     const ch = hasCh ? clamp(lerp(a.ch ?? 0, b.ch ?? 0, t), 0, 1) : undefined;
+    const hasLp = a.lp !== undefined || b.lp !== undefined;
+    const lp = hasLp ? clamp(lerp(a.lp ?? 0, b.lp ?? 0, t), -1.25, 1.25) : undefined;
+    const hg = b.hg ?? a.hg;
     return {
       m: b.m,
       x: px,
@@ -146,6 +154,8 @@ function interpolatePresence(a: SeatPresence, b: SeatPresence, t: number): SeatP
       pull,
       ...(ch !== undefined ? { ch } : {}),
       ...(b.rest !== undefined ? { rest: b.rest } : {}),
+      ...(lp !== undefined ? { lp } : {}),
+      ...(hg !== undefined ? { hg } : {}),
       ...(b.slot !== undefined ? { slot: b.slot } : {}),
       ...(b.seq !== undefined ? { seq: b.seq } : a.seq !== undefined ? { seq: a.seq } : {}),
     };
@@ -167,7 +177,10 @@ function interpolatePresence(a: SeatPresence, b: SeatPresence, t: number): SeatP
 
   const hasCh = a.ch !== undefined || b.ch !== undefined;
   const ch = hasCh ? clamp(lerp(a.ch ?? 0, b.ch ?? 0, t), 0, 1) : undefined;
+  const hasLp = a.lp !== undefined || b.lp !== undefined;
+  const lp = hasLp ? clamp(lerp(a.lp ?? 0, b.lp ?? 0, t), -1.25, 1.25) : undefined;
   const discrete = t < 0.5 ? a : b;
+  const hg = discrete.hg ?? b.hg ?? a.hg;
 
   return {
     m: discrete.m,
@@ -185,6 +198,8 @@ function interpolatePresence(a: SeatPresence, b: SeatPresence, t: number): SeatP
     pull,
     ...(ch !== undefined ? { ch } : {}),
     ...(discrete.rest !== undefined ? { rest: discrete.rest } : {}),
+    ...(lp !== undefined ? { lp } : {}),
+    ...(hg !== undefined ? { hg } : {}),
     ...(discrete.slot !== undefined ? { slot: discrete.slot } : {}),
     ...(b.seq !== undefined ? { seq: b.seq } : a.seq !== undefined ? { seq: a.seq } : {}),
   };
@@ -302,6 +317,23 @@ export interface ActiveEmoteState {
   readonly phase: number;
 }
 
+export interface ResolvedSeatAction {
+  readonly kind: DisruptionKind;
+  readonly elapsed: number;
+  readonly duration: number;
+  readonly originX: number;
+  readonly originY: number;
+  readonly originZ: number;
+  readonly dirX: number;
+  readonly dirY: number;
+  readonly dirZ: number;
+  readonly targetX: number;
+  readonly targetZ: number;
+  readonly playerDirected: boolean;
+  readonly seed: number;
+  readonly predicted?: boolean;
+}
+
 export interface ResolvedSeatMotion {
   readonly seat: number;
   readonly activity: AvatarActivity;
@@ -323,6 +355,9 @@ export interface ResolvedSeatMotion {
   readonly slotKind: SmartSlotKind | null;
   readonly slotSeatY: number;
   readonly activeEmote: ActiveEmoteState | null;
+  readonly activeAction?: ResolvedSeatAction | null;
+  readonly lookPitch?: number;
+  readonly handGesture?: HandGestureId;
   readonly gazeTarget: readonly [number, number, number];
   readonly idleClock: number;
 }
@@ -359,6 +394,23 @@ interface SeatEmoteTrack {
   duration: number;
 }
 
+interface SeatActionTrack {
+  kind: DisruptionKind;
+  elapsed: number;
+  duration: number;
+  originX: number;
+  originY: number;
+  originZ: number;
+  dirX: number;
+  dirY: number;
+  dirZ: number;
+  targetX: number;
+  targetZ: number;
+  playerDirected: boolean;
+  seed: number;
+  predicted: boolean;
+}
+
 export interface OffTurnTargetOverride {
   readonly x: number;
   readonly z: number;
@@ -386,7 +438,10 @@ interface SeatInternalState {
   pull: number;
   chalkPhase: number;
   usingRest: boolean;
+  lookPitch: number;
+  handGesture: HandGestureId;
   activeEmote: SeatEmoteTrack | null;
+  activeAction: SeatActionTrack | null;
   strokeOverride: StrokeOverride | null;
   offTurnTarget: OffTurnTargetOverride | null;
 }
@@ -412,7 +467,10 @@ function makeSeatState(): SeatInternalState {
     pull: 0,
     chalkPhase: 0,
     usingRest: false,
+    lookPitch: 0,
+    handGesture: 'classic-open',
     activeEmote: null,
+    activeAction: null,
     strokeOverride: null,
     offTurnTarget: null,
   };
@@ -610,6 +668,104 @@ export class AvatarMotionController {
     }
   }
 
+  clearAllActions(): void {
+    for (const state of this.seats.values()) {
+      state.activeAction = null;
+    }
+  }
+
+  triggerAction(
+    seat: number,
+    action: SeatActiveAction,
+    elapsedSec = 0,
+    predicted = false,
+  ): void {
+    const state = this.ensureSeat(seat);
+    const safeElapsed = clamp(Number.isFinite(elapsedSec) ? elapsedSec : 0, 0, action.durationSec);
+    if (safeElapsed >= action.durationSec) return;
+    if (
+      !predicted &&
+      state.activeAction &&
+      state.activeAction.predicted &&
+      state.activeAction.kind === action.kind
+    ) {
+      state.activeAction.predicted = false;
+      state.activeAction.duration = action.durationSec;
+      state.activeAction.originX = action.originX;
+      state.activeAction.originY = action.originY;
+      state.activeAction.originZ = action.originZ;
+      state.activeAction.dirX = action.dirX;
+      state.activeAction.dirY = action.dirY;
+      state.activeAction.dirZ = action.dirZ;
+      state.activeAction.targetX = action.targetX;
+      state.activeAction.targetZ = action.targetZ;
+      state.activeAction.playerDirected = action.playerDirected;
+      state.activeAction.seed = action.seed;
+      return;
+    }
+    state.activeAction = {
+      kind: action.kind,
+      elapsed: safeElapsed,
+      duration: action.durationSec,
+      originX: action.originX,
+      originY: action.originY,
+      originZ: action.originZ,
+      dirX: action.dirX,
+      dirY: action.dirY,
+      dirZ: action.dirZ,
+      targetX: action.targetX,
+      targetZ: action.targetZ,
+      playerDirected: action.playerDirected,
+      seed: action.seed,
+      predicted,
+    };
+  }
+
+  cancelPredictedAction(seat: number): void {
+    const state = this.seats.get(seat);
+    if (state?.activeAction?.predicted) {
+      state.activeAction = null;
+    }
+  }
+
+  getActiveAction(seat: number): ResolvedSeatAction | null {
+    const a = this.seats.get(seat)?.activeAction;
+    return a ? { ...a } : null;
+  }
+
+  syncLateJoinState(
+    actions: readonly (SeatActiveAction | null)[] | undefined,
+    emotes: readonly (EmoteEvent | null)[] | undefined,
+    nowMs: number,
+  ): void {
+    if (Array.isArray(actions)) {
+      for (let i = 0; i < actions.length; i++) {
+        const a = actions[i];
+        if (!a) continue;
+        const elapsedSec = Math.max(0, (nowMs - a.startedAtMs) / 1000);
+        if (elapsedSec < a.durationSec) {
+          this.triggerAction(i, a, elapsedSec, false);
+        }
+      }
+    }
+    if (Array.isArray(emotes)) {
+      for (let i = 0; i < emotes.length; i++) {
+        const em = emotes[i];
+        if (!em) continue;
+        const def = getEmoteDef(em.emote);
+        const elapsedSec = Math.max(0, (nowMs - em.ts) / 1000);
+        if (elapsedSec < def.durationSec) {
+          const state = this.ensureSeat(em.seat);
+          state.activeEmote = {
+            emote: def.id,
+            elapsed: elapsedSec,
+            duration: def.durationSec,
+          };
+        }
+      }
+    }
+  }
+
   pushPresence(seat: number, presence: SeatPresence, nowSec: number): void {
     const state = this.ensureSeat(seat);
     state.buffer.push(presence, nowSec);
@@ -643,6 +799,18 @@ export class AvatarMotionController {
   setOffTurnTarget(seat: number, target: OffTurnTargetOverride | null): void {
     const state = this.ensureSeat(seat);
     state.offTurnTarget = target;
+  }
+
+  stepActionsOnly(dt: number): void {
+    const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(0.1, dt) : 0;
+    if (safeDt <= 0) return;
+    for (const state of this.seats.values()) {
+      if (!state.activeAction) continue;
+      state.activeAction.elapsed += safeDt;
+      if (state.activeAction.elapsed >= state.activeAction.duration) {
+        state.activeAction = null;
+      }
+    }
   }
 
   step(params: AvatarMotionStepParams): readonly ResolvedSeatMotion[] {
@@ -701,12 +869,26 @@ export class AvatarMotionController {
         }
       }
 
+      let actionOut: ResolvedSeatAction | null = null;
+      if (state.activeAction) {
+        state.activeAction.elapsed += safeDt;
+        if (state.activeAction.elapsed >= state.activeAction.duration) {
+          state.activeAction = null;
+        } else {
+          const suppressedAction = muteOpponentEmotes && seat !== localSeat;
+          if (!suppressedAction) {
+            actionOut = { ...state.activeAction };
+          }
+        }
+      }
+
       const sampled = state.buffer.sample(nowSec);
       const hasRecentPresence = sampled !== null && (nowSec - state.lastRecvTimeSec) <= PRESENCE_STALE_SEC;
 
       let activity: AvatarActivity = 'standing';
       let slotKind: SmartSlotKind | null = null;
       let slotSeatY = 0;
+      let useRemotePos = false;
 
       if (seat === activeSeat) {
         let targetX = state.x;
@@ -745,10 +927,13 @@ export class AvatarMotionController {
           state.pull = sampled.pull;
           state.chalkPhase = sampled.ch ?? 0;
           state.usingRest = sampled.rest ?? false;
+          state.lookPitch = sampled.lp ?? 0;
+          if (sampled.hg) state.handGesture = sampled.hg;
 
           [targetX, targetZ] = clampOutsideTable(sampled.x, sampled.z, spec, 0.14);
           const aiming = activity === 'aiming' || activity === 'feathering' || activity === 'stroking';
           targetYaw = aiming ? Math.atan2(uz, ux) : sampled.yaw;
+          useRemotePos = true;
         } else {
           const [ux, uz] = normalizeXZ(activeSight.dirX, activeSight.dirZ, 1, 0);
           activity = activeSight.active ? 'aiming' : 'standing';
@@ -811,10 +996,20 @@ export class AvatarMotionController {
           && sampled !== null
           && (sampled.m === 'standing' || sampled.m === 'walking' || sampled.m === 'chalking');
 
-        let useRemotePos = false;
         let goalX = slot ? slot.x : 0;
         let goalZ = slot ? slot.z : 0;
         let goalYaw = slot ? slot.yaw : -Math.PI / 2;
+
+        if (hasRecentPresence && sampled) {
+          const [ux, uz] = normalizeXZ(sampled.dx, sampled.dz, Math.cos(sampled.yaw), Math.sin(sampled.yaw));
+          state.aimDirX = ux;
+          state.aimDirZ = uz;
+          state.lookPitch = sampled.lp ?? 0;
+          if (sampled.hg) state.handGesture = sampled.hg;
+          state.chalkPhase = sampled.m === 'chalking' ? (sampled.ch ?? 0) : 0;
+        } else {
+          state.chalkPhase = 0;
+        }
 
         if (state.offTurnTarget && nowSec < state.offTurnTarget.untilSec) {
           const [ox, oz] = clampOutsideTable(state.offTurnTarget.x, state.offTurnTarget.z, spec, 0.22);
@@ -831,7 +1026,7 @@ export class AvatarMotionController {
           for (const [ox, oz] of occupiedOffTurn) {
             const sep = Math.hypot(rx - ox, rz - oz);
             if (sep < MIN_AVATAR_SEPARATION) {
-              const ang = sep > 1e-4 ? Math.atan2(rz - oz, rx - ox) : (seat * 2.094 + 0.4);
+              const ang = sep > 1e-4 ? Math.atan2(rz - oz, rx - ox) : (seat * ((Math.PI * 2) / Math.max(1, playerCount)) + 0.4);
               [rx, rz] = clampOutsideTable(
                 ox + Math.cos(ang) * (MIN_AVATAR_SEPARATION + 0.04),
                 oz + Math.sin(ang) * (MIN_AVATAR_SEPARATION + 0.04),
@@ -845,12 +1040,7 @@ export class AvatarMotionController {
             goalX = rx;
             goalZ = rz;
             goalYaw = sampled.yaw;
-            state.chalkPhase = sampled.m === 'chalking' ? (sampled.ch ?? 0) : 0;
-          } else {
-            state.chalkPhase = 0;
           }
-        } else {
-          state.chalkPhase = 0;
         }
 
         state.pull = 0;
@@ -918,15 +1108,51 @@ export class AvatarMotionController {
         occupiedOffTurn.push([state.x, state.z]);
       }
 
-      if (activity === 'chalking' && state.activeEmote && getEmoteDef(state.activeEmote.emote).interruptible) {
-        state.activeEmote = null;
-        emoteOut = null;
+      const shootingNow =
+        activity === 'aiming'
+        || activity === 'feathering'
+        || activity === 'stroking'
+        || state.strokeOverride !== null;
+      if (activity === 'chalking') {
+        if (state.activeEmote && getEmoteDef(state.activeEmote.emote).interruptible) {
+          state.activeEmote = null;
+          emoteOut = null;
+        }
+      }
+      if (shootingNow || activity === 'chalking') {
+        if (
+          state.activeAction &&
+          (state.activeAction.kind === 'chalk_dust' ||
+            (state.activeAction.predicted && state.activeAction.elapsed < SMOKE_EXHALE_EVENT_SEC))
+        ) {
+          state.activeAction = null;
+          actionOut = null;
+        }
       }
 
-      const gazeTarget: readonly [number, number, number] =
-        emoteOut !== null && getEmoteDef(emoteOut.emote).gazeTarget === 'shooter'
-          ? shooterEye
-          : ballFocus;
+      if (actionOut?.kind === 'smoke' && evaluateSmokePhase(actionOut.elapsed).exhaleWeight > 0.05) {
+        const exYaw = Math.atan2(actionOut.targetZ - state.z, actionOut.targetX - state.x);
+        if (safeDt > 0 && seat !== activeSeat) {
+          state.yaw = lerpAngle(state.yaw, exYaw, 1 - Math.exp(-safeDt * 12));
+        }
+      }
+
+      let gazeTarget: readonly [number, number, number];
+      if (actionOut?.kind === 'smoke' && evaluateSmokePhase(actionOut.elapsed).exhaleWeight > 0.05) {
+        gazeTarget = [actionOut.targetX, 0.05, actionOut.targetZ];
+      } else if (emoteOut !== null && getEmoteDef(emoteOut.emote).gazeTarget === 'shooter') {
+        gazeTarget = shooterEye;
+      } else if (seat !== activeSeat && hasRecentPresence && useRemotePos && sampled) {
+        const headY = slotKind === 'armchair' ? 1.18 : 0.72;
+        const cosP = Math.cos(state.lookPitch);
+        gazeTarget = [
+          state.x + state.aimDirX * cosP * 2.2,
+          headY + Math.sin(state.lookPitch) * 2.2,
+          state.z + state.aimDirZ * cosP * 2.2,
+        ];
+      } else {
+        gazeTarget = ballFocus;
+      }
 
       resolved.push({
         seat,
@@ -949,6 +1175,9 @@ export class AvatarMotionController {
         slotKind,
         slotSeatY,
         activeEmote: emoteOut,
+        activeAction: actionOut,
+        lookPitch: state.lookPitch,
+        handGesture: state.handGesture,
         gazeTarget,
         idleClock: state.idleClock,
       });

@@ -21,6 +21,7 @@ import type { Materials } from './materials.ts';
 import { RefereeView } from './refereeMesh.ts';
 import { BED_RADIANCE, LAMP_H, buildRoom } from './roomMesh.ts';
 import type { Room, TrophyRoomState } from './roomMesh.ts';
+import { SmokeViewmodel } from './smokeViewmodel.ts';
 import { buildTable, disposeTable, setTableChalkColor } from './tableMesh.ts';
 import { labelTexture } from './textures.ts';
 
@@ -45,6 +46,7 @@ export class Stage {
   readonly referee: RefereeView;
   readonly effects: TableEffects;
   readonly disruption: DisruptionEffects;
+  readonly smokeViewmodel: SmokeViewmodel;
   readonly rivalTag: THREE.Sprite;
   private readonly engine: Engine;
   private variant: VariantSpec = VARIANTS.snooker;
@@ -64,6 +66,7 @@ export class Stage {
   private cuePreviewBaker: CuePreviewBaker | null = null;
   private viewmodelCueLayer = false;
   private viewmodelHandLayer = false;
+  private viewmodelSmokeLayer = false;
   private viewmodelActive = false;
 
   constructor(engine: Engine) {
@@ -76,6 +79,7 @@ export class Stage {
     this.balls = new BallsView(q.materialTier, this.variant, q.textureScale);
     this.effects = new TableEffects(this.variant);
     this.disruption = new DisruptionEffects();
+    this.smokeViewmodel = new SmokeViewmodel(this.materialTier);
     setLightLevel(BED_RADIANCE);
     this.room = buildRoom(this.materials, this.textureScale);
     this.tableGroup = buildTable(this.materials, this.activeTableSpec, getChalkBrand(this.chalkBrand).color);
@@ -94,7 +98,8 @@ export class Stage {
     this.scene.background = new THREE.Color(0x040404);
     this.scene.add(
       this.room.group, this.tableGroup, this.balls.group, this.cue.group, this.rivalCue.group,
-      this.bridgeHand.group, this.avatars.group, this.referee.group, this.effects.group, this.disruption.group, this.rivalTag,
+      this.bridgeHand.group, this.avatars.group, this.referee.group, this.effects.group, this.disruption.group,
+      this.smokeViewmodel.group, this.rivalTag,
     );
     this.collectEnvMaterials();
     this.applyQuality();
@@ -259,9 +264,11 @@ export class Stage {
     this.bridgeHand.setGesture(gestureId);
   }
 
-  setFirstPersonViewmodelMode(opts: { cue: boolean; hand: boolean; fovBlend?: number }): void {
+  setFirstPersonViewmodelMode(opts: { cue: boolean; hand: boolean; smoke?: boolean; fovBlend?: number }): void {
     const cueLayer = opts.cue ? VIEWMODEL_LAYER : 0;
     const handLayer = opts.hand ? VIEWMODEL_LAYER : 0;
+    const smokeActive = opts.smoke === true;
+    const smokeLayer = smokeActive ? VIEWMODEL_LAYER : 0;
     if (opts.cue !== this.viewmodelCueLayer) {
       this.viewmodelCueLayer = opts.cue;
       this.cue.group.traverse((obj) => {
@@ -277,7 +284,15 @@ export class Stage {
         }
       });
     }
-    this.viewmodelActive = opts.cue || opts.hand;
+    if (smokeActive !== this.viewmodelSmokeLayer || smokeActive) {
+      this.viewmodelSmokeLayer = smokeActive;
+      this.smokeViewmodel.group.traverse((obj) => {
+        if (obj.layers.mask !== (1 << smokeLayer)) {
+          obj.layers.set(smokeLayer);
+        }
+      });
+    }
+    this.viewmodelActive = opts.cue || opts.hand || smokeActive;
     this.engine.setViewmodelState(this.viewmodelActive, opts.fovBlend ?? 0);
   }
 
@@ -322,6 +337,7 @@ export class Stage {
     }
 
     this.disruption.applyQuality(q.materialTier);
+    this.smokeViewmodel.applyQuality(q.materialTier);
     this.avatars.applyQuality(q.materialTier, q.textureScale, inferQualityName(q));
     this.referee.applyQuality(q.materialTier, q.textureScale, inferQualityName(q));
     this.balls.setContactShadowsVisible(q.materialTier !== 'physical');
@@ -385,6 +401,7 @@ export class Stage {
       ...this.avatars.getEnvMaterials(),
       ...this.referee.getEnvMaterials(),
       ...this.disruption.getEnvMaterials(),
+      ...this.smokeViewmodel.getEnvMaterials(),
     ]) {
       if (m instanceof THREE.MeshStandardMaterial) list.push(m);
     }
@@ -530,6 +547,7 @@ export class Stage {
       this.referee.group,
       this.effects.group,
       this.disruption.group,
+      this.smokeViewmodel.group,
       this.rivalTag,
     ];
     const was = hidden.map((o) => o.visible);
@@ -568,6 +586,7 @@ export class Stage {
 
   dispose(): void {
     this.disruption.dispose();
+    this.smokeViewmodel.dispose();
     this.environment?.dispose();
     this.cuePreviewBaker?.dispose();
     this.rivalTag.material.map?.dispose();

@@ -3,16 +3,16 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 import type { CigaretteBrandId } from '../../shared/cigarettes.ts';
-import type { DisruptionKind, SeatDisruptionState } from '../../shared/disruption.ts';
+import type { SeatDisruptionState } from '../../shared/disruption.ts';
 import type { CueStyleId } from '../../shared/progression.ts';
 import type { PlayerInfo } from '../../shared/protocol.ts';
+import { MAX_PLAYERS } from '../../shared/variants.ts';
 import { isPointInSightlineCone } from '../game/smartZones.ts';
 import type { SightlineQuery } from '../game/smartZones.ts';
 import {
   AVATAR_DIMENSIONS,
   HUMANOID_BONES,
   REST_SHAFT_LEN,
-  solveArmQuaternions,
 } from './avatarKinematics.ts';
 import type { HumanoidBoneName, SolvedAvatarPose } from './avatarKinematics.ts';
 import { CueView } from './cueMesh.ts';
@@ -26,7 +26,7 @@ import type { CigarettePropHandles } from './disruptionEffects.ts';
 import type { MaterialTier, QualityName } from './engine.ts';
 import { labelTexture } from './textures.ts';
 
-export const MAX_AVATAR_SEATS = 3;
+export const MAX_AVATAR_SEATS = MAX_PLAYERS;
 
 const FADE_START_DIST = 0.68;
 const FADE_END_DIST = 0.28;
@@ -40,13 +40,6 @@ const _restY = new THREE.Vector3();
 const _restZ = new THREE.Vector3();
 const _restX = new THREE.Vector3();
 const _restMat = new THREE.Matrix4();
-const _ikFwd = new THREE.Vector3();
-const _ikUp = new THREE.Vector3();
-const _ikLeft = new THREE.Vector3();
-const _ikTarget = new THREE.Vector3();
-const _ikMouth = new THREE.Vector3();
-const _ikPole = new THREE.Vector3();
-const _ikChalkOff = new THREE.Vector3();
 
 export interface BayerFadeUniforms {
   uFade: { value: number };
@@ -213,6 +206,20 @@ const SEAT_PALETTES: readonly SeatPalette[] = [
     lip: 0x9c624e,
     hair: 0x342117,
     iris: 0x3d281a,
+  },
+  {
+    waistcoat: 0x3e1e4c,
+    waistcoatSheen: 0x75408c,
+    lapel: 0x251030,
+    shirt: 0xf5f0e6,
+    bowtie: 0xc9a65b,
+    trousers: 0x18191e,
+    shoe: 0x141215,
+    brass: 0xdab965,
+    skin: 0xcda080,
+    lip: 0xa66f5b,
+    hair: 0x1f1916,
+    iris: 0x362a24,
   },
 ];
 
@@ -638,9 +645,7 @@ export class AvatarWorldModel {
   private cigaretteStubbedOut = false;
   private hasAuthoritativeCigState = false;
   private emberClock = 0;
-  private disruptionAnimKind: DisruptionKind | null = null;
-  private disruptionAnimElapsed = 0;
-  private disruptionAnimDuration = 0;
+  private readonly lastMouthWorldPos = new THREE.Vector3(0, 0.75, 0);
   private disposed = false;
 
   constructor(
@@ -678,9 +683,7 @@ export class AvatarWorldModel {
     this.buildRestProp();
 
     this.cigaretteProp = buildBrandCigaretteGroup('hongtashan', tier);
-    this.cigaretteProp.root.position.set(-0.012, 0.072, 0.016);
-    this.cigaretteProp.root.rotation.set(Math.PI * 0.44, -0.18, 0.25);
-    this.boneNodes.leftHand.add(this.cigaretteProp.root);
+    this.bodyGroup.add(this.cigaretteProp.root);
     this.patchCigaretteMaterials();
 
     this.contactShadowTex = createContactShadowTexture();
@@ -1120,10 +1123,10 @@ export class AvatarWorldModel {
     const prev = this.cigaretteProp;
     const next = buildBrandCigaretteGroup(prev.brandId, tier);
     next.root.position.copy(prev.root.position);
-    next.root.rotation.copy(prev.root.rotation);
+    next.root.quaternion.copy(prev.root.quaternion);
     next.root.visible = prev.root.visible;
     prev.root.parent?.remove(prev.root);
-    this.boneNodes.leftHand.add(next.root);
+    this.bodyGroup.add(next.root);
     this.cigaretteProp = next;
     disposeCigaretteProp(prev);
     this.patchCigaretteMaterials();
@@ -1218,10 +1221,12 @@ export class AvatarWorldModel {
     }
   }
 
-  triggerDisruptionAnim(kind: DisruptionKind, durationSec: number): void {
-    this.disruptionAnimKind = kind;
-    this.disruptionAnimElapsed = 0;
-    this.disruptionAnimDuration = Math.max(0.8, durationSec);
+  getMouthWorldPosition(out = new THREE.Vector3()): THREE.Vector3 {
+    return out.copy(this.lastMouthWorldPos);
+  }
+
+  getCigaretteRoot(): THREE.Group {
+    return this.cigaretteProp.root;
   }
 
   getCueStyle(): CueStyleId {
@@ -1356,94 +1361,14 @@ export class AvatarWorldModel {
       node.quaternion.copy(pose.boneWorldQuat[name]);
     }
 
-    let chalkDustShowing = false;
-    if (this.disruptionAnimKind !== null) {
-      this.disruptionAnimElapsed += safeDt;
-      const u = this.disruptionAnimElapsed / Math.max(0.01, this.disruptionAnimDuration);
-      if (u >= 1) {
-        this.disruptionAnimKind = null;
-      } else if (this.disruptionAnimKind === 'smoke') {
-        const ramp = u < 0.25 ? u / 0.25 : u < 0.68 ? 1 : (1 - u) / 0.32;
-        const w = ramp * ramp * (3 - 2 * ramp);
-        const headQuat = this.boneNodes.head.quaternion;
-        _ikFwd.set(0, 0, 1).applyQuaternion(headQuat).normalize();
-        _ikUp.set(0, 1, 0).applyQuaternion(headQuat).normalize();
-        _ikLeft.set(1, 0, 0).applyQuaternion(headQuat).normalize();
-        _ikMouth
-          .copy(this.boneNodes.head.position)
-          .addScaledVector(_ikFwd, 0.145)
-          .addScaledVector(_ikUp, 0.008)
-          .addScaledVector(_ikLeft, 0.042);
-        _ikTarget.copy(pose.boneWorldPos.leftHand).lerp(_ikMouth, w);
-        _ikPole
-          .copy(_ikLeft)
-          .multiplyScalar(0.72)
-          .addScaledVector(_ikFwd, -0.38)
-          .addScaledVector(WORLD_UP, -0.42);
-        const leftArm = solveArmQuaternions(
-          this.boneNodes.leftUpperArm.position,
-          _ikTarget,
-          _ikPole,
-        );
-        this.boneNodes.leftUpperArm.quaternion.copy(leftArm.upperArmQuat);
-        this.boneNodes.leftLowerArm.position.copy(leftArm.lowerArmPos);
-        this.boneNodes.leftLowerArm.quaternion.copy(leftArm.lowerArmQuat);
-        this.boneNodes.leftHand.position.copy(leftArm.handPos);
-        this.boneNodes.leftHand.quaternion.copy(leftArm.handQuat);
-        this.boneNodes.head.rotateX(-0.14 * w);
-      } else {
-        const ramp = u < 0.18 ? u / 0.18 : u < 0.82 ? 1 : (1 - u) / 0.18;
-        const w = ramp * ramp * (3 - 2 * ramp);
-        const rub = Math.sin(u * Math.PI * 10);
-        const chestQuat = this.boneNodes.chest.quaternion;
-        _ikFwd.set(0, 0, 1).applyQuaternion(chestQuat).normalize();
-        _ikLeft.set(1, 0, 0).applyQuaternion(chestQuat).normalize();
-        _ikMouth
-          .copy(this.boneNodes.chest.position)
-          .addScaledVector(_ikFwd, 0.34)
-          .addScaledVector(_ikLeft, 0.10 + 0.018 * rub)
-          .addScaledVector(WORLD_UP, -0.08 + 0.052 * rub);
-        _ikTarget.copy(pose.boneWorldPos.leftHand).lerp(_ikMouth, w);
-        _ikPole
-          .copy(_ikLeft)
-          .multiplyScalar(0.75)
-          .addScaledVector(_ikFwd, -0.42)
-          .addScaledVector(WORLD_UP, -0.48);
-        const leftArm = solveArmQuaternions(
-          this.boneNodes.leftUpperArm.position,
-          _ikTarget,
-          _ikPole,
-        );
-        this.boneNodes.leftUpperArm.quaternion.copy(leftArm.upperArmQuat);
-        this.boneNodes.leftLowerArm.position.copy(leftArm.lowerArmPos);
-        this.boneNodes.leftLowerArm.quaternion.copy(leftArm.lowerArmQuat);
-        this.boneNodes.leftHand.position.copy(leftArm.handPos);
-        this.boneNodes.leftHand.quaternion.copy(leftArm.handQuat);
-
-        if (fade < 0.995) {
-          _ikChalkOff.set(0.012, 0.068, 0.022).applyQuaternion(leftArm.handQuat).add(leftArm.handPos);
-          this.chalkGroup.position.copy(_ikChalkOff);
-          this.chalkGroup.quaternion.copy(leftArm.handQuat);
-          this.chalkGroup.visible = true;
-          chalkDustShowing = true;
-        }
-      }
-    }
-
-    const isCueingPose = pose.cue.visible && pose.cue.dir.y <= 0.72;
-    this.cigaretteProp.root.visible =
-      !this.cigaretteStubbedOut &&
-      !pose.chalkCube.visible &&
-      !pose.restProp.visible &&
-      this.disruptionAnimKind !== 'chalk_dust' &&
-      !isCueingPose &&
-      fade < 0.96;
+    this.lastMouthWorldPos.copy(pose.mouthSocketPos);
+    this.cigaretteProp.root.position.copy(pose.cigarette.pos);
+    this.cigaretteProp.root.quaternion.copy(pose.cigarette.quat);
+    this.cigaretteProp.root.visible = !this.cigaretteStubbedOut && fade < 0.96;
     if (this.cigaretteProp.root.visible) {
-      const puffBoost = this.disruptionAnimKind === 'smoke' ? 0.35 : 0;
-      const emberPulse =
-        0.86 +
-        puffBoost +
-        0.22 * Math.sin((this.disruptionAnimKind === 'smoke' ? this.emberClock * 12 : this.emberClock * 4.2) + this.seat);
+      const boost = pose.cigarette.emberPulseBoost;
+      const freq = boost > 0.15 ? 12 : 4.2;
+      const emberPulse = 0.86 + boost + 0.22 * Math.sin(this.emberClock * freq + this.seat);
       applyCigaretteLength(this.cigaretteProp, this.cigaretteRemainingRatio, true, emberPulse);
     }
 
@@ -1458,7 +1383,7 @@ export class AvatarWorldModel {
       this.chalkGroup.position.copy(pose.chalkCube.pos);
       this.chalkGroup.quaternion.copy(pose.chalkCube.quat);
       this.chalkGroup.visible = true;
-    } else if (!chalkDustShowing) {
+    } else {
       this.chalkGroup.visible = false;
     }
 
@@ -1628,8 +1553,9 @@ export class AvatarPool {
     this.getSeat(seat)?.setCigaretteState(state);
   }
 
-  triggerDisruptionAnim(seat: number, kind: DisruptionKind, durationSec: number): void {
-    this.getSeat(seat)?.triggerDisruptionAnim(kind, durationSec);
+  getMouthWorldPosition(seat: number, out = new THREE.Vector3()): THREE.Vector3 | null {
+    const slot = this.getSeat(seat);
+    return slot ? slot.getMouthWorldPosition(out) : null;
   }
 
   setSeatVisible(seat: number, visible: boolean): void {

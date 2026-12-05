@@ -16,6 +16,7 @@ import {
   parseLeaderboardVariant,
   parseLoginPayload,
   parseProgressEvent,
+  parseRenamePayload,
 } from '../shared/progression.ts';
 import { WS_CLOSE_REPLACED } from '../shared/protocol.ts';
 import { Lobby } from './lobby.ts';
@@ -297,6 +298,7 @@ async function serveApi(
   res: ServerResponse,
   url: URL,
   store: ProfileStore,
+  lobby: Lobby,
   now: () => number,
   httpEtiquetteLimiter: Map<string, HttpEtiquetteWindow>,
 ): Promise<void> {
@@ -389,6 +391,46 @@ async function serveApi(
       return;
     }
     sendJson(res, 200, updated.view);
+    return;
+  }
+
+  if (parts.length === 4 && parts[1] === 'users' && parts[3] === 'name') {
+    if (method !== 'PUT') {
+      sendJson(res, 405, { error: 'method_not_allowed' });
+      return;
+    }
+    const username = decodeSegment(parts[2]);
+    if (username === null || !normalizeUsername(username)) {
+      sendJson(res, 400, { error: 'invalid_username' });
+      return;
+    }
+    const body = await readJsonBody(req);
+    if (!body.ok) {
+      sendJson(res, body.status, { error: body.error }, body.closeConnection);
+      return;
+    }
+    const nextNorm = parseRenamePayload(body.value);
+    if (!nextNorm) {
+      sendJson(res, 400, { error: 'invalid_username' });
+      return;
+    }
+    const renamed = store.renameUser(username, nextNorm.username);
+    if (!renamed.ok) {
+      sendJson(res, renamed.status, {
+        error: renamed.error,
+        ...(renamed.error === 'username_taken' ? { message: '该用户名已被占用，请换一个' } : {}),
+      });
+      return;
+    }
+    if (renamed.previousKey !== renamed.view.profile.key) {
+      const limiterEntry = httpEtiquetteLimiter.get(renamed.previousKey);
+      if (limiterEntry) {
+        httpEtiquetteLimiter.delete(renamed.previousKey);
+        httpEtiquetteLimiter.set(renamed.view.profile.key, limiterEntry);
+      }
+    }
+    lobby.renameUser(renamed.previousKey, renamed.view.profile.username);
+    sendJson(res, 200, renamed.view);
     return;
   }
 
@@ -494,7 +536,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
 
     if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
-      await serveApi(req, res, url, store, now, httpEtiquetteLimiter);
+      await serveApi(req, res, url, store, lobby, now, httpEtiquetteLimiter);
       return;
     }
 

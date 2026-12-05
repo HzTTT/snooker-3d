@@ -1,5 +1,5 @@
-import { EMOTE_COOLDOWN_MS } from '../../shared/avatar.ts';
-import type { AvatarActivity, EmoteEvent, EmoteId, SeatPresence } from '../../shared/avatar.ts';
+import { EMOTE_COOLDOWN_MS, parseSeatActiveAction } from '../../shared/avatar.ts';
+import type { AvatarActivity, EmoteEvent, EmoteId, SeatActiveAction, SeatPresence } from '../../shared/avatar.ts';
 import { canPlayCard } from '../../shared/cards.ts';
 import { CHALK_AI_THRESHOLD, CHALK_INITIAL } from '../../shared/chalk.ts';
 import { CIGARETTE_BRAND_IDS, DEFAULT_CIGARETTE_ID } from '../../shared/cigarettes.ts';
@@ -19,6 +19,7 @@ import type {
   DisruptionSightline,
   SeatDisruptionState,
   ShooterDrState,
+  SmokeAimTarget,
 } from '../../shared/disruption.ts';
 import {
   DEFAULT_CUE_BAG,
@@ -49,8 +50,8 @@ import type {
 } from '../../shared/etiquette.ts';
 import { Match } from '../../shared/match.ts';
 import type { ShotCmd, ShotResult } from '../../shared/match.ts';
-import { isCueStyleId } from '../../shared/progression.ts';
-import type { CueStyleId, HandicapPlan } from '../../shared/progression.ts';
+import { isCueStyleId, normalizeUsername } from '../../shared/progression.ts';
+import type { CueStyleId, HandicapPlan, UserKey } from '../../shared/progression.ts';
 import { PROTOCOL, WS_CLOSE_REPLACED } from '../../shared/protocol.ts';
 import type { ClientMsg, PlayerInfo, Pose, RoomError, RoomRole, ServerMsg, SpectatorInfo } from '../../shared/protocol.ts';
 import type { Call, GameState } from '../../shared/rules.ts';
@@ -86,6 +87,8 @@ export interface RoomSnapshot {
   spectators: SpectatorInfo[];
   state: GameState | null;
   presences?: (SeatPresence | null)[];
+  activeActions?: (SeatActiveAction | null)[];
+  activeEmotes?: (EmoteEvent | null)[];
   pendingFluke?: PendingFlukeAck | null;
   serverNow?: number;
   disruptionSeats?: SeatDisruptionState[];
@@ -147,9 +150,11 @@ export interface GameSession {
     sight?: DisruptionSightline,
     actorSeat?: number,
     shooterActivity?: string,
+    aim?: SmokeAimTarget,
   ): boolean;
   getDisruptionStates?(): readonly SeatDisruptionState[];
   sendLoadout?(cueStyle?: CueStyleId, cigaretteId?: CigaretteBrandId): void;
+  renameLocalPlayer?(name: string): void;
   triggerAiReaction?(calls: readonly Call[], shooterSeat: number): void;
   setSeatMaintenance?(seat: number, maintenance: CueMaintenanceState): void;
   syncSportsmanship?(sr: SportsmanshipState): void;
@@ -212,16 +217,16 @@ function cloneState(s: GameState): GameState {
   };
 }
 
-const AI_NAMES: Record<AiDifficulty, readonly [string, string]> = {
-  club: ['Club Rival', 'Club Ace'],
-  county: ['County Pro', 'Tour Pro'],
-  pro: ['Crucible Master', 'Grand Master'],
+const AI_NAMES: Record<AiDifficulty, readonly [string, string, string]> = {
+  club: ['Club Rival', 'Club Ace', 'Club Shark'],
+  county: ['County Pro', 'Tour Pro', 'Circuit Pro'],
+  pro: ['Crucible Master', 'Grand Master', 'Legend Master'],
 };
 
-const AI_CUE_STYLES: Record<AiDifficulty, readonly [CueStyleId, CueStyleId]> = {
-  club: ['maple', 'rosewood'],
-  county: ['rosewood', 'carbon'],
-  pro: ['ivory', 'imperial'],
+const AI_CUE_STYLES: Record<AiDifficulty, readonly [CueStyleId, CueStyleId, CueStyleId]> = {
+  club: ['maple', 'rosewood', 'classic'],
+  county: ['rosewood', 'carbon', 'maple'],
+  pro: ['ivory', 'imperial', 'carbon'],
 };
 
 export class LocalSession implements GameSession {
@@ -350,7 +355,7 @@ export class LocalSession implements GameSession {
           ? 'zhonghua'
           : difficulty === 'county'
             ? 'furongwang'
-            : CIGARETTE_BRAND_IDS[i % 3];
+            : CIGARETTE_BRAND_IDS[i % 4];
       if (customOpponent) {
         players.push({
           name: customOpponent,
@@ -609,6 +614,7 @@ export class LocalSession implements GameSession {
     sight?: DisruptionSightline,
     actorSeat: number = this.seat,
     shooterActivity?: string,
+    aim?: SmokeAimTarget,
   ): boolean {
     if (this.disposed) return false;
     const activeTurn = this.match.state.turn;
@@ -642,6 +648,7 @@ export class LocalSession implements GameSession {
       setupMode: this.setupMode,
       preferredBall: targetBall,
       preferredPocket: pocketId,
+      aim,
     });
     if (!validated.ok) {
       if (actorSeat === this.seat) {
@@ -688,6 +695,14 @@ export class LocalSession implements GameSession {
         };
       }
     }
+    this.cb.onPlayers(this.players);
+  }
+
+  renameLocalPlayer(name: string): void {
+    if (this.disposed || !this.players[0]) return;
+    const nextName = normalizeUsername(name)?.username ?? 'Player';
+    if (this.players[0].name === nextName) return;
+    this.players = this.players.map((p, i) => (i === 0 ? { ...p, name: nextName } : p));
     this.cb.onPlayers(this.players);
   }
 
@@ -1208,6 +1223,15 @@ function rebaseDisruptionStateToLocal(
   };
 }
 
+function rebaseServerTimestampToLocal(serverTs: number, serverNow?: number): number {
+  const localNow = Date.now();
+  if (typeof serverNow !== 'number' || !Number.isFinite(serverNow)) {
+    return Number.isFinite(serverTs) ? serverTs : localNow;
+  }
+  const ageMs = Math.max(0, Math.min(15_000, serverNow - serverTs));
+  return localNow - ageMs;
+}
+
 const SESSION_KEY = 'snooker_online_seat';
 
 interface StoredSeat {
@@ -1235,6 +1259,17 @@ export function loadSavedOnlineSeat(): StoredSeat | null {
 export function clearSavedOnlineSeat(): void {
   try {
     sessionStorage.removeItem(SESSION_KEY);
+  } catch {
+    return;
+  }
+}
+
+export function renameSavedOnlineSeat(previousKey: UserKey, nextUsername: string): void {
+  const saved = loadSavedOnlineSeat();
+  if (!saved) return;
+  if (normalizeUsername(saved.name)?.key !== previousKey) return;
+  try {
+    sessionStorage.setItem(SESSION_KEY, JSON.stringify({ ...saved, name: nextUsername }));
   } catch {
     return;
   }
@@ -1378,6 +1413,10 @@ export class OnlineSession implements GameSession {
     kind: DisruptionKind,
     targetBall?: number,
     pocketId?: number,
+    _sight?: DisruptionSightline,
+    _actorSeat?: number,
+    _shooterActivity?: string,
+    aim?: SmokeAimTarget,
   ): boolean {
     if (this.role !== 'player') return false;
     this.send({
@@ -1385,6 +1424,7 @@ export class OnlineSession implements GameSession {
       kind,
       ...(targetBall !== undefined ? { targetBall } : {}),
       ...(pocketId !== undefined ? { pocketId } : {}),
+      ...(aim !== undefined ? { aim } : {}),
     });
     return true;
   }
@@ -1401,6 +1441,28 @@ export class OnlineSession implements GameSession {
       ...(cueStyle !== undefined ? { cueStyle } : {}),
       ...(cigaretteId !== undefined ? { cigaretteId } : {}),
     });
+  }
+
+  renameLocalPlayer(name: string): void {
+    if (this.disposed) return;
+    const nextName = normalizeUsername(name)?.username ?? this.playerName;
+    this.playerName = nextName;
+    if (this.role === 'player' && this.code && this.token) {
+      try {
+        sessionStorage.setItem(
+          SESSION_KEY,
+          JSON.stringify({ code: this.code, token: this.token, name: nextName }),
+        );
+      } catch {
+        void 0;
+      }
+    }
+    if (this.role === 'player' && this.seat !== null && this.players[this.seat]) {
+      if (this.players[this.seat].name !== nextName) {
+        this.players = this.players.map((p, i) => (i === this.seat ? { ...p, name: nextName } : p));
+        this.cb.onPlayers(this.players);
+      }
+    }
   }
 
   dispose(): void {
@@ -1556,6 +1618,18 @@ export class OnlineSession implements GameSession {
         const roomServerNow = typeof msg.serverNow === 'number' && Number.isFinite(msg.serverNow) ? msg.serverNow : undefined;
         this.shotClockSec = parseShotClockSec(msg.shotClockSec, DEFAULT_SHOT_CLOCK_SEC);
         const roomClock = rebaseShotClockToLocal(parseShotClockState(msg.shotClock), roomServerNow);
+        const activeActions = Array.isArray(msg.activeActions)
+          ? msg.activeActions.map((raw) => {
+              const parsed = parseSeatActiveAction(raw);
+              if (!parsed) return null;
+              return { ...parsed, startedAtMs: rebaseServerTimestampToLocal(parsed.startedAtMs, roomServerNow) };
+            })
+          : undefined;
+        const activeEmotes = Array.isArray(msg.activeEmotes)
+          ? msg.activeEmotes.map((ev) =>
+              ev ? { ...ev, ts: rebaseServerTimestampToLocal(ev.ts, roomServerNow) } : null,
+            )
+          : undefined;
         this.cb.onRoom({
           code: msg.code,
           role: msg.role,
@@ -1573,6 +1647,8 @@ export class OnlineSession implements GameSession {
           spectators: msg.spectators,
           state: msg.state,
           ...(msg.presences !== undefined ? { presences: msg.presences } : {}),
+          ...(activeActions !== undefined ? { activeActions } : {}),
+          ...(activeEmotes !== undefined ? { activeEmotes } : {}),
           ...(roomFluke ? { pendingFluke: roomFluke } : msg.pendingFluke === null ? { pendingFluke: null } : {}),
           ...(roomServerNow !== undefined ? { serverNow: roomServerNow } : {}),
           disruptionSeats: this.disruptionSeats.slice(),
@@ -1666,13 +1742,17 @@ export class OnlineSession implements GameSession {
       }
       case 'disrupt': {
         const rebased = rebaseDisruptionStateToLocal(msg.seatState, msg.serverNow);
-        if (msg.event.seat >= 0 && msg.event.seat < this.disruptionSeats.length) {
-          this.disruptionSeats[msg.event.seat] = rebased;
+        const rebasedEvent: DisruptionEvent = {
+          ...msg.event,
+          startedAtMs: rebaseServerTimestampToLocal(msg.event.startedAtMs, msg.serverNow),
+        };
+        if (rebasedEvent.seat >= 0 && rebasedEvent.seat < this.disruptionSeats.length) {
+          this.disruptionSeats[rebasedEvent.seat] = rebased;
         }
         if (this.state && Array.isArray(msg.chalkStock)) {
           this.state = { ...this.state, chalkStock: msg.chalkStock.slice() };
         }
-        this.cb.onDisrupt?.(msg.event, rebased, msg.chalkStock?.slice());
+        this.cb.onDisrupt?.(rebasedEvent, rebased, msg.chalkStock?.slice());
         return;
       }
       case 'chalk':

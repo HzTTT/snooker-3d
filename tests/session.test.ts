@@ -665,3 +665,126 @@ test('OnlineSession sends extended create/join options and hydrates authoritativ
     }
   }
 });
+
+test('LocalSession.renameLocalPlayer updates seat 0 display name and emits onPlayers', () => {
+  const playerSnapshots: string[][] = [];
+  const session = new LocalSession('ai', 'OldPlayer', 1, 'club', 'standard', {
+    onRoom: () => {},
+    onPlayers: (players) => {
+      playerSnapshots.push(players.map((p) => p.name));
+    },
+    onFrame: () => {},
+    onShot: () => {},
+    onUpdate: () => {},
+    onPose: () => {},
+    onReject: () => {},
+    onError: () => {},
+  });
+
+  assert.equal(session.players[0].name, 'OldPlayer');
+  session.renameLocalPlayer('  NewPlayer  ');
+  assert.equal(session.players[0].name, 'NewPlayer');
+  assert.equal(playerSnapshots.length, 1);
+  assert.equal(playerSnapshots[0][0], 'NewPlayer');
+
+  // Unchanged normalized name should not re-emit onPlayers
+  session.renameLocalPlayer('NewPlayer');
+  assert.equal(playerSnapshots.length, 1);
+  session.dispose();
+});
+
+test('LocalSession supports 4-player chase9 AI mode with 4 distinct names, 3 distinct AI cue styles, and lawful turns from seats 1/2/3', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+
+  let roomSnap: RoomSnapshot | null = null;
+  let latest: GameState | null = null;
+  const shotSeats: number[] = [];
+
+  const session = new LocalSession(
+    'ai',
+    'Hero',
+    3,
+    'club',
+    'standard',
+    {
+      onRoom: (r) => {
+        roomSnap = r;
+        latest = r.state;
+      },
+      onPlayers: () => {},
+      onFrame: (s) => {
+        latest = s;
+      },
+      onShot: (seat, _cmd, res) => {
+        shotSeats.push(seat);
+        latest = res.state;
+      },
+      onUpdate: (s) => {
+        latest = s;
+      },
+      onPose: () => {},
+      onReject: () => assert.fail('valid 4P shot should not be rejected'),
+      onError: () => assert.fail('4P AI session should not error'),
+    },
+    { variant: 'chase9', playerCount: 4 },
+  );
+
+  assert.ok(roomSnap !== null);
+  assert.equal((roomSnap as RoomSnapshot).playerCount, 4);
+  assert.equal(session.players.length, 4);
+  assert.equal(new Set(session.players.map((p) => p.name)).size, 4, 'all 4 players have distinct names');
+  assert.equal(
+    new Set(session.players.slice(1).map((p) => p.cueStyle)).size,
+    3,
+    '3 AI seats have distinct cue styles',
+  );
+  assert.ok(latest !== null);
+  assert.equal((latest as GameState).scores.length, 4);
+
+  const s0: GameState = latest;
+  const cue = defaultCuePlacement(s0);
+  session.shoot({
+    shot: { dx: 0, dz: 1, ec: Math.cos(0.05), es: Math.sin(0.05), oa: 0, ob: 0, speed: 1.0 },
+    nominated: -1,
+    cue,
+  });
+  assert.equal(shotSeats[0], 0);
+  assert.equal((latest as GameState).turn, 1);
+
+  for (let guard = 0; guard < 28 && !(shotSeats.includes(1) && shotSeats.includes(2) && shotSeats.includes(3)); guard++) {
+    const cur = latest as GameState;
+    if (cur.phase === 'over') {
+      session.next();
+      if ((latest as GameState).turn === 0) {
+        const nextCue = defaultCuePlacement(latest as GameState);
+        session.shoot({
+          shot: { dx: 0, dz: 1, ec: Math.cos(0.05), es: Math.sin(0.05), oa: 0, ob: 0, speed: 1.0 },
+          nominated: -1,
+          cue: nextCue,
+        });
+      }
+    } else if (cur.turn === 0) {
+      session.shoot({
+        shot: { dx: 0, dz: 1, ec: Math.cos(0.05), es: Math.sin(0.05), oa: 0, ob: 0, speed: 1.0 },
+        nominated: -1,
+        cue: cur.inHand ? defaultCuePlacement(cur) : null,
+      });
+    }
+    session.onShotPlaybackDone();
+    t.mock.timers.tick(500);
+    for (let step = 0; step < 14; step++) {
+      t.mock.timers.tick(65);
+    }
+  }
+
+  assert.ok(shotSeats.includes(1), `AI seat 1 must play (shotSeats=${JSON.stringify(shotSeats)})`);
+  assert.ok(shotSeats.includes(2), `AI seat 2 must play (shotSeats=${JSON.stringify(shotSeats)})`);
+  assert.ok(shotSeats.includes(3), `AI seat 3 must play (shotSeats=${JSON.stringify(shotSeats)})`);
+  assert.equal((latest as GameState).scores.length, 4);
+  assert.equal(
+    (latest as GameState).scores.reduce((a, b) => a + b, 0),
+    0,
+    '4P chase9 scores must stay zero-sum',
+  );
+  session.dispose();
+});

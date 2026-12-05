@@ -387,25 +387,6 @@ export function solveChalkPinchSkeleton(
       .normalize(),
   };
 
-  const idxAnchor = new THREE.Vector3().lerpVectors(
-    positions['index-finger-phalanx-proximal'],
-    positions['index-finger-phalanx-intermediate'],
-    0.44,
-  );
-  const midAnchor = new THREE.Vector3().lerpVectors(
-    positions['middle-finger-phalanx-proximal'],
-    positions['middle-finger-phalanx-intermediate'],
-    0.44,
-  );
-  const cigPos = new THREE.Vector3().lerpVectors(idxAnchor, midAnchor, 0.52);
-  const cigaretteFrame: TransformFrame = {
-    position: cigPos,
-    quaternion: new THREE.Quaternion().setFromUnitVectors(
-      new THREE.Vector3(0, 1, 0),
-      new THREE.Vector3(0.68, 0.48, -0.55).normalize(),
-    ),
-  };
-
   const nailFrames = {} as Record<FingerId, TransformFrame>;
   for (const fingerId of FINGER_IDS) {
     if (fingerId === 'thumb') {
@@ -443,7 +424,6 @@ export function solveChalkPinchSkeleton(
     arm,
     wristFrame,
     ringFrame,
-    cigaretteFrame,
     nailFrames,
   };
 

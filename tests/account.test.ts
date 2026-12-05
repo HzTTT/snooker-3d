@@ -6,6 +6,7 @@ import {
   FREE_CLUB_STIPEND_FLOOR,
   INITIAL_CHIPS,
   INITIAL_RATING,
+  MEME_USERNAMES,
   SHOP_PRICES,
   TIP_RESHAPE_COST,
   applyLoadoutPatch,
@@ -22,6 +23,7 @@ import {
   parseLoadoutPatch,
   parseLoginPayload,
   parseProgressEvent,
+  parseRenamePayload,
   tryApplyProgressEvent,
 } from '../shared/progression.ts';
 import type { NewlyUnlocked, UserKey, UserProfile } from '../shared/progression.ts';
@@ -110,6 +112,34 @@ function createMockApiBackend(now: () => number = () => 1_700_000_000_000): {
       }
       profiles.set(applied.profile.key, applied.profile);
       return jsonResponse(200, { profile: applied.profile, unlocks: applied.unlocks });
+    }
+
+    if (method === 'PUT' && parts.length === 4 && parts[1] === 'users' && parts[3] === 'name') {
+      const normalized = normalizeUsername(decodeURIComponent(parts[2]));
+      const existing = normalized ? profiles.get(normalized.key) : undefined;
+      if (!existing) return jsonResponse(404, { error: 'not_found' });
+      const nextNorm = parseRenamePayload(parsedBody);
+      if (!nextNorm) return jsonResponse(400, { error: 'invalid_username' });
+      if (nextNorm.key === existing.key) {
+        const updated: UserProfile =
+          nextNorm.username === existing.username
+            ? existing
+            : { ...existing, username: nextNorm.username, updatedAt: now() };
+        profiles.set(updated.key, updated);
+        return jsonResponse(200, { profile: updated, unlocks: computeUnlockSnapshot(updated) });
+      }
+      if (profiles.has(nextNorm.key)) {
+        return jsonResponse(409, { error: 'username_taken', message: '该用户名已被占用，请换一个' });
+      }
+      const updated: UserProfile = {
+        ...existing,
+        key: nextNorm.key,
+        username: nextNorm.username,
+        updatedAt: now(),
+      };
+      profiles.delete(existing.key);
+      profiles.set(updated.key, updated);
+      return jsonResponse(200, { profile: updated, unlocks: computeUnlockSnapshot(updated) });
     }
 
     if (method === 'POST' && parts.length === 4 && parts[1] === 'users' && parts[3] === 'progress') {
@@ -363,7 +393,7 @@ test('refreshProfile diffs server unlocks and ratingDelta after online match win
   assert.ok(refreshed.newlyUnlocked.achievements.includes('first_win'));
   assert.ok(refreshed.newlyUnlocked.cues.includes('rosewood'));
   assert.ok(refreshed.newlyUnlocked.accessories.includes('glove'));
-  assert.ok(refreshed.newlyUnlocked.accessories.includes('cigarette'));
+  assert.ok(refreshed.newlyUnlocked.cigarettes?.includes('liqun'));
   assert.equal(unlockEvents.length, 1);
   assert.deepEqual(unlockEvents[0], refreshed.newlyUnlocked);
 });
@@ -386,7 +416,7 @@ test('unauthenticated initialization, reroll, restoreSession, and corrupt storag
 
   const initialState = manager.getAuthState();
   assert.equal(initialState.status, 'unauthenticated');
-  assert.match(initialState.suggestedUsername, /^球手\d{6}$/);
+  assert.ok(MEME_USERNAMES.includes(initialState.suggestedUsername));
   assert.equal(manager.isLoggedIn(), false);
   assert.equal(manager.getUser(), null);
   assert.equal(manager.isOnlineMode(), false);
@@ -401,7 +431,7 @@ test('unauthenticated initialization, reroll, restoreSession, and corrupt storag
   assert.equal(afterRestoreState.suggestedUsername, initialState.suggestedUsername);
 
   const rerolled = manager.rerollSuggestedUsername();
-  assert.match(rerolled, /^球手\d{6}$/);
+  assert.ok(MEME_USERNAMES.includes(rerolled));
   assert.notEqual(rerolled, initialState.suggestedUsername);
   assert.equal(changes, 1);
   const afterReroll = manager.getAuthState();
@@ -414,7 +444,7 @@ test('unauthenticated initialization, reroll, restoreSession, and corrupt storag
   assert.equal(corruptStorage.getItem(ACTIVE_USER_STORAGE_KEY), null);
   const cleanState = cleanManager.getAuthState();
   assert.equal(cleanState.status, 'unauthenticated');
-  assert.match(cleanState.suggestedUsername, /^球手\d{6}$/);
+  assert.ok(MEME_USERNAMES.includes(cleanState.suggestedUsername));
 
   const validStorage = new MemoryStorage();
   validStorage.setItem(ACTIVE_USER_STORAGE_KEY, '  Mark Williams  ');
@@ -454,7 +484,7 @@ test('logout clears active session, ignores unauthenticated actions, and re-ente
   const initialState = manager.getAuthState();
   assert.equal(initialState.status, 'unauthenticated');
   const chosenName = initialState.suggestedUsername;
-  assert.match(chosenName, /^球手\d{6}$/);
+  assert.ok(MEME_USERNAMES.includes(chosenName));
 
   const firstLogin = await manager.login(chosenName);
   assert.equal(firstLogin.ok, true);
@@ -476,7 +506,7 @@ test('logout clears active session, ignores unauthenticated actions, and re-ente
 
   const loggedOutState = manager.getAuthState();
   assert.equal(loggedOutState.status, 'unauthenticated');
-  assert.match(loggedOutState.suggestedUsername, /^球手\d{6}$/);
+  assert.ok(MEME_USERNAMES.includes(loggedOutState.suggestedUsername));
   assert.notEqual(loggedOutState.suggestedUsername, chosenName);
   assert.equal(manager.isLoggedIn(), false);
   assert.equal(manager.getUser(), null);
@@ -777,4 +807,155 @@ test('AccountManager blocks guest/unfunded tour buy-in without offline bypass an
   assert.equal(entered.profile.economy.chips, 0);
   assert.equal(entered.profile.economy.activeTour?.eventId, 'club_open');
   assert.equal(entered.profile.economy.activeTour?.nextRound, 0);
+});
+
+test('AccountManager renameUsername preserves progress online, replaces recent/local state, and enforces validation & conflicts', async () => {
+  const storage = new MemoryStorage();
+  const api = createMockApiBackend();
+  const manager = new AccountManager({ fetchImpl: api.fetchImpl, storage });
+
+  const guestRename = await manager.renameUsername('NewName');
+  assert.equal(guestRename.ok, false);
+  if (!guestRename.ok) assert.equal(guestRename.error, 'unauthenticated');
+
+  await manager.login('OtherPlayer');
+  await manager.login('OldName');
+  await manager.recordLocalProgress({
+    kind: 'shot',
+    recordId: 'ren:s1',
+    variant: 'snooker',
+    mode: 'ai',
+    pots: 4,
+    snookerBreak: 18,
+    potStreak: 4,
+  });
+  await manager.updateLoadout({ cueStyle: 'maple' });
+
+  const invalidRes = await manager.renameUsername('   ');
+  assert.equal(invalidRes.ok, false);
+  if (!invalidRes.ok) assert.equal(invalidRes.error, 'invalid');
+
+  const unchangedRes = await manager.renameUsername('OldName');
+  assert.equal(unchangedRes.ok, false);
+  if (!unchangedRes.ok) assert.equal(unchangedRes.error, 'unchanged');
+
+  const takenRes = await manager.renameUsername('otherplayer');
+  assert.equal(takenRes.ok, false);
+  if (!takenRes.ok) assert.equal(takenRes.error, 'taken');
+
+  // Case-only rename updates display casing while keeping same profile key
+  const caseRes = await manager.renameUsername('oldname');
+  assert.equal(caseRes.ok, true);
+  if (caseRes.ok) {
+    assert.equal(caseRes.view.profile.username, 'oldname');
+    assert.equal(caseRes.view.profile.stats.totalPots, 4);
+  }
+
+  // Queue a shot right before rename to verify progressChain ordering
+  const queuedShot = manager.recordLocalProgress({
+    kind: 'shot',
+    recordId: 'ren:s2',
+    variant: 'snooker',
+    mode: 'ai',
+    pots: 2,
+    snookerBreak: 8,
+    potStreak: 2,
+  });
+  const chipsBefore = manager.getUser()!.economy.chips;
+  const renameRes = await manager.renameUsername('  星辰球手  ');
+  await queuedShot;
+  assert.equal(renameRes.ok, true);
+  if (renameRes.ok) {
+    assert.equal(renameRes.previousUsername, 'oldname');
+    assert.equal(renameRes.view.profile.username, '星辰球手');
+    assert.equal(renameRes.view.profile.stats.totalPots, 6);
+    assert.equal(renameRes.view.profile.loadout.cueStyle, 'maple');
+    assert.equal(renameRes.view.profile.economy.chips, chipsBefore);
+  }
+
+  assert.equal(storage.getItem(ACTIVE_USER_STORAGE_KEY), '星辰球手');
+  assert.equal(manager.getRecentUsers()[0], '星辰球手');
+  assert.equal(
+    manager.getRecentUsers().some((u) => u.toLowerCase() === 'oldname'),
+    false,
+  );
+  assert.equal(api.profiles.has(normalizeUsername('oldname')!.key), false);
+  assert.equal(api.profiles.get(normalizeUsername('星辰球手')!.key)?.stats.totalPots, 6);
+
+  const restored = new AccountManager({ fetchImpl: api.fetchImpl, storage });
+  const view = await restored.restoreSession();
+  assert.ok(view);
+  assert.equal(view.profile.username, '星辰球手');
+  assert.equal(view.profile.stats.totalPots, 6);
+});
+
+test('AccountManager renameUsername works offline without leaving duplicate local leaderboard entries', async () => {
+  const storage = new MemoryStorage();
+  const failingFetch: FetchLike = async () => {
+    throw new Error('network unreachable');
+  };
+  const manager = new AccountManager({ fetchImpl: failingFetch, storage });
+
+  await manager.login('LocalA');
+  await manager.recordLocalProgress({
+    kind: 'match',
+    recordId: 'off-ren:ma1',
+    variant: 'snooker',
+    mode: 'ai',
+    won: false,
+    aiDifficulty: 'club',
+  });
+  await manager.login('LocalB');
+  await manager.recordLocalProgress({
+    kind: 'match',
+    recordId: 'off-ren:m1',
+    variant: 'snooker',
+    mode: 'ai',
+    won: true,
+    aiDifficulty: 'club',
+  });
+
+  const conflictRes = await manager.renameUsername('locala');
+  assert.equal(conflictRes.ok, false);
+  if (!conflictRes.ok) assert.equal(conflictRes.error, 'taken');
+
+  const renameRes = await manager.renameUsername('LocalRenamed');
+  assert.equal(renameRes.ok, true);
+  assert.equal(manager.getUser()?.username, 'LocalRenamed');
+  assert.equal(storage.getItem(ACTIVE_USER_STORAGE_KEY), 'LocalRenamed');
+
+  const lb = await manager.fetchLeaderboard('all');
+  assert.deepEqual(
+    lb.entries.map((e) => e.username).sort(),
+    ['LocalA', 'LocalRenamed'],
+  );
+  assert.equal(lb.viewer?.username, 'LocalRenamed');
+  assert.equal(lb.viewer?.wins, 1);
+});
+
+test('AccountManager rerollSuggestedUsername while authenticated excludes profile name and current draft without mutating authState', async () => {
+  const storage = new MemoryStorage();
+  const api = createMockApiBackend();
+  let changes = 0;
+  const manager = new AccountManager({
+    fetchImpl: api.fetchImpl,
+    storage,
+    rng: () => 0,
+    onChange: () => {
+      changes += 1;
+    },
+  });
+
+  await manager.login(MEME_USERNAMES[0]);
+  const authBefore = manager.getAuthState();
+  const changesBefore = changes;
+
+  const draft = MEME_USERNAMES[1];
+  const rolled = manager.rerollSuggestedUsername(draft);
+  assert.ok(MEME_USERNAMES.includes(rolled));
+  assert.equal(rolled, MEME_USERNAMES[2]);
+  assert.notEqual(rolled, MEME_USERNAMES[0]);
+  assert.notEqual(rolled, draft);
+  assert.equal(manager.getAuthState(), authBefore);
+  assert.equal(changes, changesBefore);
 });

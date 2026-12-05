@@ -93,12 +93,12 @@ import type {
   UnlockSnapshot,
   UserProfile,
 } from '../../shared/progression.ts';
-import { BEST_OF } from '../../shared/protocol.ts';
+import { BEST_OF, NAME_MAX } from '../../shared/protocol.ts';
 import type { PlayerInfo, RoomRole, SpectatorInfo } from '../../shared/protocol.ts';
 import { ballsOn, pointsRemaining } from '../../shared/rules.ts';
 import type { ChaseOutcomeKind, GameState, Suit } from '../../shared/rules.ts';
 import { SHOT_TAG_LABELS_ZH, computeTpa } from '../../shared/telemetry.ts';
-import { getVariant } from '../../shared/variants.ts';
+import { MAX_PLAYERS, getVariant } from '../../shared/variants.ts';
 import type { GameVariant, VariantSpec } from '../../shared/variants.ts';
 import type { QualityName } from '../render/engine.ts';
 import { formatUnlockNotices } from '../game/account.ts';
@@ -397,6 +397,12 @@ function drillsForVariant(variant: GameVariant): readonly (readonly [PracticeDri
   ];
 }
 
+function chasePlayersLabelZh(players: number): string {
+  if (players === 4) return '四人';
+  if (players === 3) return '三人';
+  return '';
+}
+
 function brandMeta(variant: GameVariant, players: number): { eyebrow: string; title: string } {
   if (variant === 'snooker') {
     return { eyebrow: 'JOY GOLD LEG · 12FT', title: 'SNOOKER · 斯诺克' };
@@ -407,16 +413,23 @@ function brandMeta(variant: GameVariant, players: number): { eyebrow: string; ti
   if (variant === 'cards') {
     return { eyebrow: 'JOY GOLD LEG Q8 · 9FT · CARDS', title: 'CARDS 8-BALL · 卡牌八球' };
   }
+  const labelZh = chasePlayersLabelZh(players);
   if (variant === 'chase9') {
     return {
       eyebrow: `JOY GOLD LEG Q8 · 9FT · ${players}P`,
-      title: players === 3 ? '3P CHASE · 三人九球追分' : '9-BALL CHASE · 九球追分',
+      title: players >= 3 ? `${players}P CHASE · ${labelZh}九球追分` : '9-BALL CHASE · 九球追分',
     };
   }
   if (variant === 'chase6') {
-    return { eyebrow: `JOY GOLD LEG Q8 · 9FT · ${players}P`, title: '6-BALL CHASE · 六球追分' };
+    return {
+      eyebrow: `JOY GOLD LEG Q8 · 9FT · ${players}P`,
+      title: players >= 3 ? `${players}P CHASE · ${labelZh}六球追分` : '6-BALL CHASE · 六球追分',
+    };
   }
-  return { eyebrow: `JOY GOLD LEG Q8 · 9FT · ${players}P`, title: '4-BALL CHASE · 四球追分' };
+  return {
+    eyebrow: `JOY GOLD LEG Q8 · 9FT · ${players}P`,
+    title: players >= 3 ? `${players}P CHASE · ${labelZh}四球追分` : '4-BALL CHASE · 四球追分',
+  };
 }
 
 const CARD_CATEGORY_LABEL: Record<CardCategory, string> = {
@@ -530,7 +543,8 @@ function updateMiniBall(
 export interface HudActions {
   onSelectVariant(variant: GameVariant, playerCount: number): void;
   onLogin(username: string): Promise<{ ok: true } | { ok: false; error: string }>;
-  onRerollUsername(): string;
+  onRerollUsername(exclude?: string | readonly string[]): string;
+  onRenameUsername(newUsername: string): Promise<{ ok: true; username: string } | { ok: false; error: string }>;
   onLogout(): void;
   onSelectCueStyle(id: CueStyleId): void;
   onSelectBreakCue(id: BreakCueId): void;
@@ -722,6 +736,10 @@ export class Hud {
   private loginDraft = '';
   private loginError = '';
   private loginPending = false;
+  private renameOpen = false;
+  private renameDraft = '';
+  private renameError = '';
+  private renamePending = false;
   private lastState: HudState | null = null;
 
   private calloutTimer: ReturnType<typeof setTimeout> | null = null;
@@ -758,7 +776,7 @@ export class Hud {
       `<span class="mini-ball hidden" data-c8-slot="${i}"><span></span></span>`,
     ).join('');
 
-    const chaseCellSlotsHtml = Array.from({ length: 3 }, (_, i) => `
+    const chaseCellSlotsHtml = Array.from({ length: MAX_PLAYERS }, (_, i) => `
       <div class="chase-cell" data-chase-cell="${i}">
         <span class="turn-pip"></span>
         <span class="chase-name"></span>
@@ -897,7 +915,7 @@ export class Hud {
         </div>
 
         <div class="disrupt-bar interactive hidden" data-role="disrupt-bar">
-          <button class="ui-seg disrupt-smoke-btn" data-act="trigger-smoke" data-tip="走到目标球旁吐口薄烟轻微遮挡视线 ([)" data-tip-pos="top">
+          <button class="ui-seg disrupt-smoke-btn" data-act="trigger-smoke" data-tip="点击进入吐烟选向，再用鼠标选定方向后吐烟 ([)" data-tip-pos="top">
             <span class="cig-stick" aria-hidden="true">
               <span class="cig-filter" data-role="smoke-filter"></span>
               <span class="cig-band" data-role="smoke-band"></span>
@@ -1007,7 +1025,7 @@ export class Hud {
     }
 
     const sbChaseCells: ChaseCellSlot[] = [];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < MAX_PLAYERS; i++) {
       const rootEl = this.q(`[data-chase-cell="${i}"]`);
       const name = rootEl.querySelector<HTMLElement>('.chase-name');
       const wins = rootEl.querySelector<HTMLElement>('.chase-wins');
@@ -1249,6 +1267,9 @@ export class Hud {
       this.hubTab = null;
       this.lastRenderedHubTab = null;
       this.lastHubBodyKey = '';
+      this.renameOpen = false;
+      this.renameDraft = '';
+      this.renameError = '';
       this.hubEl.classList.add('hidden');
       this.setHtml(this.hubEl, '');
     }
@@ -1291,6 +1312,11 @@ export class Hud {
 
   private openHub(tab: DrawerTab): void {
     this.closeHelp();
+    if (tab !== 'account') {
+      this.renameOpen = false;
+      this.renameDraft = '';
+      this.renameError = '';
+    }
     this.hubTab = tab;
     if (tab === 'leaderboard') {
       void this.loadLeaderboard(this.leaderboardScope, this.leaderboardVariant);
@@ -1358,6 +1384,77 @@ export class Hud {
       if (btn) {
         btn.disabled = false;
         btn.textContent = '登录进入球厅';
+      }
+    }
+  }
+
+  private openRenameEditor(): void {
+    if (this.renamePending) return;
+    this.renameOpen = true;
+    this.renameDraft = this.lastState?.user?.username ?? '';
+    this.renameError = '';
+    if (this.lastState && this.hubTab === 'account') {
+      this.renderHubModal(this.lastState);
+      const input = this.hubEl.querySelector<HTMLInputElement>('input[data-input="rename-username"]');
+      if (input) {
+        input.value = this.renameDraft;
+        input.focus();
+        input.select();
+      }
+    }
+  }
+
+  private closeRenameEditor(): void {
+    if (this.renamePending) return;
+    this.renameOpen = false;
+    this.renameDraft = '';
+    this.renameError = '';
+    if (this.lastState && this.hubTab === 'account') {
+      this.renderHubModal(this.lastState);
+    }
+  }
+
+  private async submitRename(rawUsername: string): Promise<void> {
+    if (this.renamePending) return;
+    this.renamePending = true;
+    this.renameDraft = rawUsername;
+    this.renameError = '';
+    if (this.lastState && this.hubTab === 'account') {
+      this.renderHubModal(this.lastState);
+    }
+    try {
+      const res = await this.actions.onRenameUsername(rawUsername);
+      if (res.ok) {
+        this.renameOpen = false;
+        this.renameDraft = '';
+        this.renameError = '';
+        this.leaderboardData = null;
+        this.showToast(`游戏名已修改为 ${res.username}`, 2200);
+      } else {
+        this.renameOpen = true;
+        this.renameError = res.error;
+        const errEl = this.hubEl.querySelector<HTMLElement>('[data-role="rename-error"]');
+        if (errEl) {
+          errEl.textContent = res.error;
+          errEl.classList.remove('hidden');
+        }
+      }
+    } finally {
+      this.renamePending = false;
+      if (this.lastState && this.hubTab === 'account') {
+        this.renderHubModal(this.lastState);
+        if (this.renameOpen) {
+          const input = this.hubEl.querySelector<HTMLInputElement>('input[data-input="rename-username"]');
+          if (input) {
+            input.value = this.renameDraft;
+            input.focus();
+          }
+          const errEl = this.hubEl.querySelector<HTMLElement>('[data-role="rename-error"]');
+          if (errEl && this.renameError) {
+            errEl.textContent = this.renameError;
+            errEl.classList.remove('hidden');
+          }
+        }
       }
     }
   }
@@ -1725,7 +1822,7 @@ export class Hud {
     const brand = brandMeta(this.selectedVariant, this.selectedPlayers);
     const drills = drillsForVariant(this.selectedVariant);
     const isChase = spec.carryScores;
-    const isThreePlayer = this.selectedPlayers === 3;
+    const isMultiPlayer = this.selectedPlayers > 2;
     const trophyCount = user?.economy.trophies.length ?? 0;
 
     const accountCornerHtml = user
@@ -1753,15 +1850,22 @@ export class Hud {
     const aiStartLabel =
       this.selectedVariant === 'snooker'
         ? '开始斯诺克对局'
-        : isThreePlayer
-          ? `开始三人${spec.nameZh}`
+        : isMultiPlayer
+          ? `开始${chasePlayersLabelZh(this.selectedPlayers)}${spec.nameZh}`
           : `开始${spec.nameZh}`;
 
-    const createOnlineLabel = isThreePlayer
-      ? '创建 3 人追分房间'
+    const createOnlineLabel = isMultiPlayer
+      ? `创建 ${this.selectedPlayers} 人追分房间`
       : this.selectedVariant === 'snooker'
         ? '创建联机房间'
         : `创建${spec.nameZh}房间`;
+
+    const chasePlayerButtons = (isChase ? spec.supportedPlayers : getVariant(this.lastChaseVariant).supportedPlayers)
+      .map(
+        (count) =>
+          `<button class="ui-seg ${this.selectedPlayers === count ? 'is-active' : ''}" data-players="${count}">${count}人</button>`,
+      )
+      .join('');
 
     let controlsHtml = '';
     if (this.menuTab === 'ai') {
@@ -1991,8 +2095,7 @@ export class Hud {
                    <button class="ui-seg ${this.selectedVariant === 'chase4' ? 'is-active' : ''}" data-preset="chase4">4球</button>
                  </div>
                  <div class="ui-seg-group">
-                   <button class="ui-seg ${this.selectedPlayers === 2 ? 'is-active' : ''}" data-players="2">2人</button>
-                   <button class="ui-seg ${this.selectedPlayers === 3 ? 'is-active' : ''}" data-players="3">3人</button>
+                   ${chasePlayerButtons}
                  </div>
                </div>`
             : ''
@@ -2000,7 +2103,7 @@ export class Hud {
         <div class="ui-seg-group">
           <button class="ui-seg ${this.menuTab === 'ai' ? 'is-active' : ''}" data-tab="ai">对战 AI</button>
           <button class="ui-seg ${this.menuTab === 'practice' ? 'is-active' : ''}" data-tab="practice">练习</button>
-          <button class="ui-seg ${this.menuTab === 'online' ? 'is-active' : ''}" data-tab="online">${isThreePlayer ? '三人联机' : '联机'}</button>
+          <button class="ui-seg ${this.menuTab === 'online' ? 'is-active' : ''}" data-tab="online">${isMultiPlayer ? `${chasePlayersLabelZh(this.selectedPlayers)}联机` : '联机'}</button>
           <button class="ui-seg ${this.menuTab === 'tour' ? 'is-active' : ''}" data-tab="tour">巡回赛</button>
           <button class="ui-seg ${this.menuTab === 'challenge' ? 'is-active' : ''}" data-tab="challenge">考级挑战</button>
         </div>
@@ -2346,9 +2449,10 @@ export class Hud {
       }
     } else {
       const cfg = spec.chase!;
+      n.sbChase.dataset.players = String(g.playerCount);
       n.sbChaseTag.textContent = `追分 R${g.frameNo}/${st.bestOf}`;
 
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < MAX_PLAYERS; i++) {
         const cell = n.sbChaseCells[i];
         if (i >= g.playerCount) {
           cell.root.classList.add('hidden');
@@ -2488,9 +2592,14 @@ export class Hud {
       n.smokeStickPaper.style.width = d.stubbedOut ? '2px' : `${Math.round(frac * 24)}px`;
       n.smokeStickEmber.classList.toggle('is-out', d.stubbedOut);
       n.btnSmokeDisrupt.classList.toggle('is-stubbed', d.stubbedOut);
-      n.btnSmokeDisrupt.disabled = !d.canSmoke;
-      n.smokeLabel.textContent = d.stubbedOut ? `${d.brandShortLabel}·已掐灭` : d.brandShortLabel;
-      n.smokeCount.textContent = `${d.puffsRemaining}/${d.puffsTotal}`;
+      n.btnSmokeDisrupt.classList.toggle('is-active', Boolean(d.smokeAiming));
+      n.btnSmokeDisrupt.disabled = !d.canSmoke && !d.smokeAiming;
+      n.smokeLabel.textContent = d.smokeAiming
+        ? '点击确认吐烟'
+        : d.stubbedOut
+          ? `${d.brandShortLabel}·已掐灭`
+          : d.brandShortLabel;
+      n.smokeCount.textContent = d.smokeAiming ? 'Esc取消' : `${d.puffsRemaining}/${d.puffsTotal}`;
 
       const stockPct = Math.round(d.chalkStock * 100);
       n.btnChalkDust.disabled = !d.canDustChalk;
@@ -2772,7 +2881,7 @@ export class Hud {
           <li>连续 3 次犯规直接判负本盘。</li>
         </ul>
         <div class="rules-payout">
-          赔率：普胜 +${cfg.winPts} · 小金接清 +${cfg.smallGoldPts} · 大金清台 +${cfg.bigGoldPts} · 犯规 -${cfg.foulPts}
+          赔率：普胜收上家 +${cfg.winPts} · 小金接清每人 +${cfg.smallGoldPts} · 大金清台每人 +${cfg.bigGoldPts} · 犯规付下家 -${cfg.foulPts}
         </div>
       `;
     }
@@ -3205,6 +3314,8 @@ export class Hud {
         user?.economy.trophies.length ?? 0,
         unlocks.unlockedAchievementCount,
         st.accountOnline ? '1' : '0',
+        this.renameOpen ? '1' : '0',
+        this.renamePending ? '1' : '0',
       ].join('|');
       if (tabChanged || bodyKey !== this.lastHubBodyKey) {
         this.lastHubBodyKey = bodyKey;
@@ -3253,6 +3364,39 @@ export class Hud {
     if (!user) return '';
     const unlocks = st.unlocks;
 
+    const renameBoxHtml = this.renameOpen
+      ? `
+        <div class="account-rename-box">
+          <div class="account-rename-row">
+            <input
+              class="text-input"
+              data-input="rename-username"
+              maxlength="${NAME_MAX}"
+              autocomplete="off"
+              value="${escapeAttr(this.renameDraft)}"
+              placeholder="输入 1-${NAME_MAX} 位新游戏名"
+              ${this.renamePending ? 'disabled' : ''}
+            />
+            <button
+              type="button"
+              class="ui-ghost account-rename-reroll-btn"
+              data-act="reroll-rename"
+              title="随机一个有梗游戏名"
+              ${this.renamePending ? 'disabled' : ''}
+            >
+              ${ICONS.replay}<span>随机</span>
+            </button>
+            <button type="button" class="ui-btn ui-btn--primary ui-btn--sm" data-act="submit-rename" ${this.renamePending ? 'disabled' : ''}>
+              ${this.renamePending ? '保存中...' : '保存'}
+            </button>
+            <button type="button" class="ui-ghost ui-btn--sm" data-act="cancel-rename" ${this.renamePending ? 'disabled' : ''}>取消</button>
+          </div>
+          <div class="account-rename-hint">改名后保留全部战绩、筹码、装备与成就；下次登录请使用新游戏名</div>
+          <div class="login-error ${this.renameError ? '' : 'hidden'}" data-role="rename-error">${escapeHtml(this.renameError)}</div>
+        </div>
+      `
+      : '';
+
     return `
       <div class="account-card">
         <div class="account-profile">
@@ -3261,9 +3405,11 @@ export class Hud {
             <div class="account-name-line">
               <span class="account-name">${escapeHtml(user.username)}</span>
               <span class="account-tag">${st.accountOnline ? '云端同步' : '本地缓存'}</span>
+              <button type="button" class="ui-ghost account-rename-toggle" data-act="toggle-rename">${this.renameOpen ? '收起' : '改名'}</button>
             </div>
           </div>
         </div>
+        ${renameBoxHtml}
         <div class="account-stats-grid">
           <div class="stat-tile"><span>对战积分</span><strong>${user.stats.rating}</strong></div>
           <div class="stat-tile"><span>体育精神</span><strong>${user.sportsmanship.tier} · ${user.sportsmanship.rating}${isHonorBadgeVisible(user.sportsmanship) ? ' ★' : ''}</strong></div>
@@ -4269,6 +4415,12 @@ export class Hud {
         if (this.lastState && this.lastState.authState.status !== 'authenticated') {
           return;
         }
+        if (this.renameOpen && !this.renamePending) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.closeRenameEditor();
+          return;
+        }
         if (this.isHubOpen()) {
           ev.preventDefault();
           ev.stopPropagation();
@@ -4280,6 +4432,10 @@ export class Hud {
         ev.preventDefault();
         this.loginDraft = target.value;
         void this.submitLogin(this.loginDraft);
+      } else if (target?.dataset.input === 'rename-username' && ev.key === 'Enter') {
+        ev.preventDefault();
+        this.renameDraft = target.value;
+        void this.submitRename(this.renameDraft);
       }
     });
 
@@ -4291,6 +4447,16 @@ export class Hud {
         if (this.loginError) {
           this.loginError = '';
           const errEl = this.authGateEl.querySelector<HTMLElement>('[data-role="login-error"]');
+          if (errEl) {
+            errEl.textContent = '';
+            errEl.classList.add('hidden');
+          }
+        }
+      } else if (target.dataset.input === 'rename-username') {
+        this.renameDraft = target.value;
+        if (this.renameError) {
+          this.renameError = '';
+          const errEl = this.hubEl.querySelector<HTMLElement>('[data-role="rename-error"]');
           if (errEl) {
             errEl.textContent = '';
             errEl.classList.add('hidden');
@@ -4582,13 +4748,32 @@ export class Hud {
           break;
         }
         case 'reroll-username': {
-          const next = this.actions.onRerollUsername();
+          const input = this.authGateEl.querySelector<HTMLInputElement>('input[data-input="login-username"]');
+          const currentDraft = input ? input.value : this.loginDraft;
+          const next = this.actions.onRerollUsername(currentDraft);
           this.lastSuggestedUsername = next;
           this.loginDraft = next;
           this.loginError = '';
-          const input = this.authGateEl.querySelector<HTMLInputElement>('input[data-input="login-username"]');
           if (input) input.value = next;
           const errEl = this.authGateEl.querySelector<HTMLElement>('[data-role="login-error"]');
+          if (errEl) {
+            errEl.textContent = '';
+            errEl.classList.add('hidden');
+          }
+          break;
+        }
+        case 'reroll-rename': {
+          if (this.renamePending) break;
+          const input = this.hubEl.querySelector<HTMLInputElement>('input[data-input="rename-username"]');
+          const currentDraft = input ? input.value : this.renameDraft;
+          const next = this.actions.onRerollUsername(currentDraft);
+          this.renameDraft = next;
+          this.renameError = '';
+          if (input) {
+            input.value = next;
+            input.focus();
+          }
+          const errEl = this.hubEl.querySelector<HTMLElement>('[data-role="rename-error"]');
           if (errEl) {
             errEl.textContent = '';
             errEl.classList.add('hidden');
@@ -4606,10 +4791,31 @@ export class Hud {
           this.copyTextWithFallback(username, username, '用户名');
           break;
         }
+        case 'toggle-rename':
+          if (this.renameOpen) {
+            this.closeRenameEditor();
+          } else {
+            this.openRenameEditor();
+          }
+          break;
+        case 'submit-rename': {
+          const input = this.hubEl.querySelector<HTMLInputElement>('input[data-input="rename-username"]');
+          const raw = input ? input.value : this.renameDraft;
+          this.renameDraft = raw;
+          void this.submitRename(raw);
+          break;
+        }
+        case 'cancel-rename':
+          this.closeRenameEditor();
+          break;
         case 'logout':
           this.lastSuggestedUsername = '';
           this.loginDraft = '';
           this.loginError = '';
+          this.renameOpen = false;
+          this.renameDraft = '';
+          this.renameError = '';
+          this.renamePending = false;
           this.actions.onLogout();
           break;
         case 'open-drawer': {

@@ -2,7 +2,7 @@ import { CUE_BUTT_R, CUE_LENGTH, CUE_TIP_R } from '../../shared/cue.ts';
 import { TABLE_SPECS } from '../../shared/variants.ts';
 import type { TableSpec } from '../../shared/variants.ts';
 
-export type BridgeAccessoryId = 'none' | 'cigarette' | 'glove' | 'watch' | 'beads';
+export type BridgeAccessoryId = 'none' | 'glove' | 'watch' | 'beads';
 
 export interface BridgeAccessoryMeta {
   readonly id: BridgeAccessoryId;
@@ -12,7 +12,6 @@ export interface BridgeAccessoryMeta {
 
 export const BRIDGE_ACCESSORIES: readonly BridgeAccessoryMeta[] = [
   { id: 'none', label: '经典原手', shortLabel: '原手' },
-  { id: 'cigarette', label: '指间香烟', shortLabel: '香烟' },
   { id: 'glove', label: '职业手套', shortLabel: '手套' },
   { id: 'watch', label: '金表钻戒', shortLabel: '金表' },
   { id: 'beads', label: '沉香手串', shortLabel: '手串' },
@@ -122,7 +121,7 @@ export function isBridgeAccessoryId(value: unknown): value is BridgeAccessoryId 
 
 export function parseBridgeAccessory(
   value: unknown,
-  fallback: BridgeAccessoryId = 'cigarette',
+  fallback: BridgeAccessoryId = 'none',
 ): BridgeAccessoryId {
   return isBridgeAccessoryId(value) ? value : fallback;
 }

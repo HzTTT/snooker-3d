@@ -677,9 +677,9 @@ export function resolveHandPostureKey(
   posture: BridgePosture,
   railSide: -1 | 0 | 1,
   gesture: HandGestureId = 'classic-open',
-  accessory: BridgeAccessoryId = 'none',
+  _accessory: BridgeAccessoryId = 'none',
 ): HandPostureKey {
-  if (posture === 'open' && gesture === 'closed-loop' && accessory !== 'cigarette') {
+  if (posture === 'open' && gesture === 'closed-loop') {
     return 'closed-loop';
   }
   switch (posture) {
@@ -938,7 +938,7 @@ export class FingerTapMotion {
     const postureKey = resolveHandPostureKey(input.posture, input.railSide ?? 0, gesture, input.accessory);
     const prior = CANONICAL_POSTURES[postureKey];
     const isClosedLoop = postureKey === 'closed-loop';
-    const isRestricted = input.posture === 'rail-frozen' || input.accessory === 'cigarette' || isClosedLoop;
+    const isRestricted = input.posture === 'rail-frozen' || isClosedLoop;
     const allowedPatterns = isRestricted ? SAFE_RESTRICTED_PATTERNS : prior.allowedTapPatterns;
 
     if (!this.hasStepped || gesture !== this.lastGesture) {
@@ -1009,10 +1009,6 @@ export class FingerTapMotion {
     if (input.posture === 'rail-frozen' || isClosedLoop) {
       this.clearFingerTarget(this.target.index);
     }
-    if (input.accessory === 'cigarette') {
-      this.clearFingerTarget(this.target.index);
-      this.clearFingerTarget(this.target.middle);
-    }
 
     const halfLife = braced ? 0.042 : 0.055;
     let maxMag = 0;
@@ -1048,10 +1044,6 @@ export class FingerTapMotion {
 
     if (input.posture === 'rail-frozen' || isClosedLoop) {
       this.zeroSpring(this.springs.index);
-    }
-    if (input.accessory === 'cigarette') {
-      this.zeroSpring(this.springs.index);
-      this.zeroSpring(this.springs.middle);
     }
 
     const breathScale = braced ? 0 : 1 - clamp(input.tension / 0.06, 0, 1);
@@ -1277,7 +1269,6 @@ export interface SolvedHandPose {
   readonly arm: ArmChainPose;
   readonly wristFrame: TransformFrame;
   readonly ringFrame: TransformFrame;
-  readonly cigaretteFrame: TransformFrame;
   readonly nailFrames: Readonly<Record<FingerId, TransformFrame>>;
 }
 
@@ -2196,13 +2187,10 @@ function deriveAccessoryAndArmFrames(
   positions: Readonly<Record<HandJointName, THREE.Vector3>>,
   quaternions: Readonly<Record<HandJointName, THREE.Quaternion>>,
   input: HandSolveInput,
-  indexLoopsOverCue: boolean,
-  isLeftRail: boolean,
 ): {
   arm: ArmChainPose;
   wristFrame: TransformFrame;
   ringFrame: TransformFrame;
-  cigaretteFrame: TransformFrame;
   nailFrames: Record<FingerId, TransformFrame>;
 } {
   const wristPos = positions['wrist'];
@@ -2253,27 +2241,6 @@ function deriveAccessoryAndArmFrames(
       .normalize(),
   };
 
-  const idxProx = positions['index-finger-phalanx-proximal'];
-  const idxInter = positions['index-finger-phalanx-intermediate'];
-  const midProx = positions['middle-finger-phalanx-proximal'];
-  const midInter = positions['middle-finger-phalanx-intermediate'];
-
-  const cigBlend = indexLoopsOverCue ? 0.26 : 0.44;
-  const idxAnchor = new THREE.Vector3().lerpVectors(idxProx, idxInter, cigBlend);
-  const midAnchor = new THREE.Vector3().lerpVectors(midProx, midInter, cigBlend);
-  const cigPos = new THREE.Vector3().lerpVectors(idxAnchor, midAnchor, 0.52);
-  cigPos.y += indexLoopsOverCue ? 0.006 : 0.0045;
-
-  const cigDir = indexLoopsOverCue
-    ? new THREE.Vector3(0.32, 0.64, -0.70).normalize()
-    : isLeftRail
-      ? new THREE.Vector3(0.64, 0.66, -0.39).normalize()
-      : new THREE.Vector3(0.68, 0.48, -0.55).normalize();
-  const cigaretteFrame: TransformFrame = {
-    position: cigPos,
-    quaternion: new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), cigDir),
-  };
-
   const nailFrames: Record<FingerId, TransformFrame> = {
     thumb: buildNailFrame(positions['thumb-phalanx-distal'], quaternions['thumb-phalanx-distal'], THUMB_NAIL_LOCAL),
     index: buildNailFrame(positions['index-finger-phalanx-distal'], quaternions['index-finger-phalanx-distal'], FINGER_CHAINS.index.nailLocal),
@@ -2282,7 +2249,7 @@ function deriveAccessoryAndArmFrames(
     pinky: buildNailFrame(positions['pinky-finger-phalanx-distal'], quaternions['pinky-finger-phalanx-distal'], FINGER_CHAINS.pinky.nailLocal),
   };
 
-  return { arm, wristFrame, ringFrame, cigaretteFrame, nailFrames };
+  return { arm, wristFrame, ringFrame, nailFrames };
 }
 
 function computePsdWeights(dof: AnatomicalHandDOF, tension: number): readonly [number, number, number] {
@@ -2355,7 +2322,7 @@ function applyTapAndFloorGuard(
   }
 
   const tension = clamp(input.tension, 0, 1);
-  const derived = deriveAccessoryAndArmFrames(positions, quaternions, input, isLoop, isLeftRail);
+  const derived = deriveAccessoryAndArmFrames(positions, quaternions, input);
   const psdWeights = computePsdWeights(dof, tension);
 
   return {
@@ -2681,9 +2648,7 @@ export class HandPoseInertializer {
       positions[name] = this.joints[name].curPos.clone();
       quaternions[name] = this.joints[name].curQuat.clone();
     }
-    const isLoop = target.postureKey === 'closed-loop' || target.postureKey === 'rail-frozen';
-    const isLeftRail = target.postureKey === 'rail-side-left';
-    const derived = deriveAccessoryAndArmFrames(positions, quaternions, input, isLoop, isLeftRail);
+    const derived = deriveAccessoryAndArmFrames(positions, quaternions, input);
     void _qAxis;
     return {
       postureKey: target.postureKey,

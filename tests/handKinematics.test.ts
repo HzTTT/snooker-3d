@@ -211,7 +211,7 @@ test('FingerTapMotion triggers expressive tap within 2s, settles back to rest, a
   );
 });
 
-test('FingerTapMotion keeps index locked on rail-frozen and index+middle locked on cigarette while animating outer fingers', () => {
+test('FingerTapMotion keeps index locked on rail-frozen while animating outer fingers', () => {
   const dt = 1 / 60;
 
   const frozenMotion = new FingerTapMotion();
@@ -231,24 +231,6 @@ test('FingerTapMotion keeps index locked on rail-frozen and index+middle locked 
   assert.ok(
     frozenOuterPeak > 0.10,
     `expected outer fingers to animate on rail-frozen, got peak ${frozenOuterPeak.toFixed(4)}`,
-  );
-
-  const cigMotion = new FingerTapMotion();
-  let cigOuterPeak = 0;
-  for (let i = 0; i < 240; i++) {
-    const sample = cigMotion.step(dt, {
-      active: true,
-      posture: 'open',
-      accessory: 'cigarette',
-      tension: 0,
-    });
-    assert.equal(sample.fingers.index.mcpFlex, 0, 'cigarette index mcpFlex must stay strictly 0');
-    assert.equal(sample.fingers.middle.mcpFlex, 0, 'cigarette middle mcpFlex must stay strictly 0');
-    cigOuterPeak = Math.max(cigOuterPeak, sample.fingers.ring.mcpFlex, sample.fingers.pinky.mcpFlex);
-  }
-  assert.ok(
-    cigOuterPeak > 0.10,
-    `expected outer fingers to animate with cigarette accessory, got peak ${cigOuterPeak.toFixed(4)}`,
   );
 });
 
@@ -291,8 +273,6 @@ test('solveHandSkeleton outputs valid 25-joint transforms across all postures, f
     assertUnitQuat(solved.wristFrame.quaternion, `${cfg.label}.wristFrame`);
     assertFiniteVec3(solved.ringFrame.position, `${cfg.label}.ringFrame`);
     assertUnitQuat(solved.ringFrame.quaternion, `${cfg.label}.ringFrame`);
-    assertFiniteVec3(solved.cigaretteFrame.position, `${cfg.label}.cigaretteFrame`);
-    assertUnitQuat(solved.cigaretteFrame.quaternion, `${cfg.label}.cigaretteFrame`);
     for (const fingerId of FINGER_IDS) {
       assertFiniteVec3(solved.nailFrames[fingerId].position, `${cfg.label}.nail.${fingerId}`);
       assertUnitQuat(solved.nailFrames[fingerId].quaternion, `${cfg.label}.nail.${fingerId}`);
@@ -455,9 +435,9 @@ test('solveHandSkeleton handles all HandGestureId values with closed-loop curl a
     { ...baseInput, gesture: 'closed-loop' },
     EMPTY_FINGER_TAP_SAMPLE,
   );
-  const closedLoopWithCig = solveHandSkeleton(
+  const closedLoopWithGlove = solveHandSkeleton(
     DEFAULT_LEFT_HAND_REST_RIG,
-    { ...baseInput, gesture: 'closed-loop', accessory: 'cigarette' },
+    { ...baseInput, gesture: 'closed-loop', accessory: 'glove' },
     EMPTY_FINGER_TAP_SAMPLE,
   );
   const masterArchOpen = solveHandSkeleton(
@@ -479,8 +459,8 @@ test('solveHandSkeleton handles all HandGestureId values with closed-loop curl a
     `closed-loop index tip must lift over cue compared to classic-open`,
   );
   assert.ok(
-    closedLoopWithCig.positions['index-finger-tip'].z < 0,
-    `closed-loop with cigarette must stay in open-bridge non-looping pose, got z=${closedLoopWithCig.positions['index-finger-tip'].z}`,
+    closedLoopWithGlove.positions['index-finger-tip'].z > 0,
+    `closed-loop with glove must keep closed-loop finger posture, got z=${closedLoopWithGlove.positions['index-finger-tip'].z}`,
   );
 
   const wristLift = masterArchOpen.positions['wrist'].y - classicOpen.positions['wrist'].y;

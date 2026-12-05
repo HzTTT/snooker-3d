@@ -1,4 +1,9 @@
+import { isCigaretteBrandId } from './cigarettes.ts';
+import type { CigaretteBrandId } from './cigarettes.ts';
 import { ROOM_HX, ROOM_HZ } from './constants.ts';
+import type { DisruptionEvent, DisruptionKind } from './disruption.ts';
+import { isHandGestureId } from './progression.ts';
+import type { HandGestureId } from './progression.ts';
 import type { Pose } from './protocol.ts';
 
 export type EmoteId = 'hurry' | 'taunt' | 'applaud' | 'shrug' | 'apologize';
@@ -116,8 +121,108 @@ export interface SeatPresence {
   readonly pull: number;
   readonly ch?: number;
   readonly rest?: boolean;
+  readonly lp?: number;
+  readonly hg?: HandGestureId;
   readonly slot?: string;
   readonly seq?: number;
+}
+
+export interface SeatActiveAction {
+  readonly kind: DisruptionKind;
+  readonly startedAtMs: number;
+  readonly durationSec: number;
+  readonly originX: number;
+  readonly originY: number;
+  readonly originZ: number;
+  readonly dirX: number;
+  readonly dirY: number;
+  readonly dirZ: number;
+  readonly targetX: number;
+  readonly targetZ: number;
+  readonly standX: number;
+  readonly standZ: number;
+  readonly standYaw: number;
+  readonly playerDirected: boolean;
+  readonly cigaretteId: CigaretteBrandId;
+  readonly chalkColorHex: number;
+  readonly seed: number;
+}
+
+export function disruptionEventToSeatAction(ev: DisruptionEvent): SeatActiveAction {
+  return {
+    kind: ev.kind,
+    startedAtMs: ev.startedAtMs,
+    durationSec: ev.animDurationSec,
+    originX: ev.originX,
+    originY: ev.originY,
+    originZ: ev.originZ,
+    dirX: ev.dirX,
+    dirY: ev.dirY,
+    dirZ: ev.dirZ,
+    targetX: ev.targetX,
+    targetZ: ev.targetZ,
+    standX: ev.standX,
+    standZ: ev.standZ,
+    standYaw: ev.standYaw,
+    playerDirected: ev.playerDirected,
+    cigaretteId: ev.cigaretteId,
+    chalkColorHex: ev.chalkColorHex,
+    seed: ev.seed,
+  };
+}
+
+export function parseSeatActiveAction(raw: unknown): SeatActiveAction | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const src = raw as Record<string, unknown>;
+  if (src.kind !== 'smoke' && src.kind !== 'chalk_dust') return null;
+  if (!isCigaretteBrandId(src.cigaretteId)) return null;
+  if (typeof src.playerDirected !== 'boolean') return null;
+  const numKeys = [
+    'startedAtMs',
+    'durationSec',
+    'originX',
+    'originY',
+    'originZ',
+    'dirX',
+    'dirY',
+    'dirZ',
+    'targetX',
+    'targetZ',
+    'standX',
+    'standZ',
+    'standYaw',
+    'chalkColorHex',
+    'seed',
+  ] as const;
+  const nums = {} as Record<(typeof numKeys)[number], number>;
+  for (const k of numKeys) {
+    const v = src[k];
+    if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+    nums[k] = v;
+  }
+  if (nums.durationSec <= 0 || nums.durationSec > 10) return null;
+  const dLen = Math.hypot(nums.dirX, nums.dirY, nums.dirZ);
+  if (dLen < 1e-5) return null;
+  return {
+    kind: src.kind,
+    startedAtMs: nums.startedAtMs,
+    durationSec: nums.durationSec,
+    originX: nums.originX,
+    originY: nums.originY,
+    originZ: nums.originZ,
+    dirX: nums.dirX / dLen,
+    dirY: nums.dirY / dLen,
+    dirZ: nums.dirZ / dLen,
+    targetX: nums.targetX,
+    targetZ: nums.targetZ,
+    standX: nums.standX,
+    standZ: nums.standZ,
+    standYaw: nums.standYaw,
+    playerDirected: src.playerDirected,
+    cigaretteId: src.cigaretteId,
+    chalkColorHex: nums.chalkColorHex,
+    seed: nums.seed,
+  };
 }
 
 export interface EmoteEvent {
@@ -176,6 +281,18 @@ export function parseSeatPresence(raw: unknown): SeatPresence | null {
     rest = src.rest;
   }
 
+  let lp: number | undefined;
+  if (src.lp !== undefined) {
+    if (typeof src.lp !== 'number' || !Number.isFinite(src.lp) || src.lp < -1.25 || src.lp > 1.25) return null;
+    lp = src.lp;
+  }
+
+  let hg: HandGestureId | undefined;
+  if (src.hg !== undefined) {
+    if (!isHandGestureId(src.hg)) return null;
+    hg = src.hg;
+  }
+
   let slot: string | undefined;
   if (src.slot !== undefined) {
     if (typeof src.slot !== 'string' || src.slot.length < 1 || src.slot.length > 32 || !SLOT_PATTERN.test(src.slot)) {
@@ -203,6 +320,8 @@ export function parseSeatPresence(raw: unknown): SeatPresence | null {
     ...nums,
     ...(ch !== undefined ? { ch } : {}),
     ...(rest !== undefined ? { rest } : {}),
+    ...(lp !== undefined ? { lp } : {}),
+    ...(hg !== undefined ? { hg } : {}),
     ...(slot !== undefined ? { slot } : {}),
     ...(seq !== undefined ? { seq } : {}),
   };

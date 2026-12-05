@@ -2,8 +2,6 @@ import * as THREE from 'three';
 
 import { getRestStyle } from '../../shared/equipment.ts';
 import type { RestStyleId } from '../../shared/equipment.ts';
-import { getCigaretteBrand } from '../../shared/cigarettes.ts';
-import type { CigaretteBrandId } from '../../shared/cigarettes.ts';
 import type { HandGestureId } from '../../shared/progression.ts';
 import { TABLE_SPECS } from '../../shared/variants.ts';
 import type { TableSpec } from '../../shared/variants.ts';
@@ -37,9 +35,6 @@ import type {
 } from './handKinematics.ts';
 import { loadRiggedLeftHand } from './handSkinAssets.ts';
 import type { HandSkinTextures, RiggedLeftHandAsset } from './handSkinAssets.ts';
-
-const SMOKE_POOL_SIZE = 36;
-const SMOKE_SPAWN_INTERVAL = 0.056;
 
 const CROSS_REST_REF_H = 0.0322;
 const SPIDER_REST_REF_H = 0.0550;
@@ -81,13 +76,6 @@ interface HandMaterials {
   crimsonBead: THREE.Material;
   beadCord: THREE.Material;
   jade: THREE.Material;
-  cigFilter: THREE.Material;
-  cigBand: THREE.Material;
-  cigPaper: THREE.Material;
-  cigChar: THREE.Material;
-  cigAsh: THREE.Material;
-  cigEmberOuter: THREE.MeshBasicMaterial;
-  cigEmberCore: THREE.MeshBasicMaterial;
   restBrass: THREE.Material;
   restFoot: THREE.Material;
   restWood: THREE.Material;
@@ -116,25 +104,6 @@ interface MaterialBinding {
   readonly mesh: THREE.Mesh;
   readonly baseSlot: MaterialSlot;
   readonly gloveSlot?: MaterialSlot;
-}
-
-interface SmokePuff {
-  readonly sprite: THREE.Sprite;
-  readonly material: THREE.SpriteMaterial;
-  active: boolean;
-  age: number;
-  maxLife: number;
-  vx: number;
-  vy: number;
-  vz: number;
-  phase1: number;
-  phase2: number;
-  freq1: number;
-  freq2: number;
-  startScale: number;
-  endScale: number;
-  rotSpeed: number;
-  maxOpacity: number;
 }
 
 const NAIL_SCALES: Readonly<Record<FingerId, readonly [number, number, number]>> = {
@@ -245,63 +214,6 @@ function createRestWoodTexture(): THREE.Texture | null {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
-  return tex;
-}
-
-function createSmokeTexture(): THREE.Texture {
-  if (typeof document === 'undefined') {
-    const data = new Uint8Array([220, 224, 232, 0]);
-    const fallback = new THREE.DataTexture(data, 1, 1);
-    fallback.needsUpdate = true;
-    return fallback;
-  }
-  const size = 128;
-  const half = size * 0.5;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    const drawWispyLobe = (
-      cx: number,
-      cy: number,
-      radius: number,
-      peakAlpha: number,
-      scaleX: number,
-      scaleY: number,
-      angle: number,
-    ): void => {
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(angle);
-      ctx.scale(scaleX, scaleY);
-      const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, radius);
-      grad.addColorStop(0, `rgba(228, 232, 240, ${peakAlpha})`);
-      grad.addColorStop(0.32, `rgba(214, 220, 230, ${peakAlpha * 0.52})`);
-      grad.addColorStop(0.64, `rgba(198, 206, 218, ${peakAlpha * 0.14})`);
-      grad.addColorStop(0.88, `rgba(188, 196, 208, ${peakAlpha * 0.02})`);
-      grad.addColorStop(1, 'rgba(185, 192, 204, 0)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(-radius, -radius, radius * 2, radius * 2);
-      ctx.restore();
-    };
-    drawWispyLobe(53, 52, 29, 0.34, 1.15, 0.78, -0.45);
-    drawWispyLobe(75, 70, 28, 0.30, 1.18, 0.74, 0.55);
-    drawWispyLobe(72, 54, 24, 0.24, 1.12, 0.72, -0.70);
-    drawWispyLobe(55, 73, 25, 0.22, 1.08, 0.80, -0.35);
-
-    ctx.globalCompositeOperation = 'destination-in';
-    const mask = ctx.createRadialGradient(half, half, 0, half, half, half * 0.85);
-    mask.addColorStop(0, 'rgba(255, 255, 255, 1)');
-    mask.addColorStop(0.58, 'rgba(255, 255, 255, 0.92)');
-    mask.addColorStop(0.82, 'rgba(255, 255, 255, 0.22)');
-    mask.addColorStop(1, 'rgba(255, 255, 255, 0)');
-    ctx.fillStyle = mask;
-    ctx.fillRect(0, 0, size, size);
-    ctx.globalCompositeOperation = 'source-over';
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
@@ -802,12 +714,6 @@ function createHandMaterials(
 ): HandMaterials {
   const chalkWellColor = new THREE.Color(chalkColorHex).multiplyScalar(0.70);
   const chalkPaperColor = chalkLabelTex ? 0xffffff : 0xe8e2d4;
-  const cigEmberOuter = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(1.85, 0.42, 0.08),
-  });
-  const cigEmberCore = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(2.25, 0.72, 0.16),
-  });
 
   const handSkinColor = skinTex.map ? 0xffffff : 0xd5a082;
   const wristSkinColor = 0xcfa083;
@@ -856,13 +762,6 @@ function createHandMaterials(
       crimsonBead: new THREE.MeshPhongMaterial({ color: 0x941b23, specular: 0xe08080, shininess: 85 }),
       beadCord: new THREE.MeshLambertMaterial({ color: 0x1a120e }),
       jade: new THREE.MeshPhongMaterial({ color: 0x1c9b5e, specular: 0xb6f8d4, shininess: 125 }),
-      cigFilter: new THREE.MeshLambertMaterial({ color: 0xc98a4b }),
-      cigBand: new THREE.MeshLambertMaterial({ color: 0xc9a24b }),
-      cigPaper: new THREE.MeshLambertMaterial({ color: 0xf0ebe2 }),
-      cigChar: new THREE.MeshLambertMaterial({ color: 0x242120 }),
-      cigAsh: new THREE.MeshLambertMaterial({ color: 0x5c5a57 }),
-      cigEmberOuter,
-      cigEmberCore,
       restBrass: new THREE.MeshPhongMaterial({ color: 0xd5ae54, specular: 0xfff3cc, shininess: 124 }),
       restFoot: new THREE.MeshLambertMaterial({ color: 0x151619 }),
       restWood: new THREE.MeshPhongMaterial({ color: woodColor, map: restWoodTex, specular: 0x564230, shininess: 58 }),
@@ -978,13 +877,6 @@ function createHandMaterials(
         metalness: 0.02,
         envMapIntensity: 0.65,
       }),
-      cigFilter: new THREE.MeshStandardMaterial({ color: 0xc98a4b, roughness: 0.88, metalness: 0 }),
-      cigBand: new THREE.MeshStandardMaterial({ color: 0xc9a24b, roughness: 0.32, metalness: 0.76 }),
-      cigPaper: new THREE.MeshStandardMaterial({ color: 0xf0ebe2, roughness: 0.94, metalness: 0 }),
-      cigChar: new THREE.MeshStandardMaterial({ color: 0x242120, roughness: 0.96, metalness: 0 }),
-      cigAsh: new THREE.MeshStandardMaterial({ color: 0x5c5a57, roughness: 0.96, metalness: 0 }),
-      cigEmberOuter,
-      cigEmberCore,
       restBrass: new THREE.MeshStandardMaterial({
         color: 0xd6b058,
         metalness: 0.94,
@@ -1165,13 +1057,6 @@ function createHandMaterials(
       clearcoatRoughness: 0.1,
       envMapIntensity: 0.65,
     }),
-    cigFilter: new THREE.MeshStandardMaterial({ color: 0xc98a4b, roughness: 0.88, metalness: 0 }),
-    cigBand: new THREE.MeshStandardMaterial({ color: 0xc9a24b, roughness: 0.32, metalness: 0.76 }),
-    cigPaper: new THREE.MeshStandardMaterial({ color: 0xf0ebe2, roughness: 0.94, metalness: 0 }),
-    cigChar: new THREE.MeshStandardMaterial({ color: 0x242120, roughness: 0.96, metalness: 0 }),
-    cigAsh: new THREE.MeshStandardMaterial({ color: 0x5c5a57, roughness: 0.96, metalness: 0 }),
-    cigEmberOuter,
-    cigEmberCore,
     restBrass: new THREE.MeshPhysicalMaterial({
       color: 0xd8b25a,
       metalness: 0.95,
@@ -1963,25 +1848,13 @@ export class BridgeHandView {
   private readonly handRoot = new THREE.Group();
   private readonly handVisualGroup = new THREE.Group();
   private readonly restRoot = new THREE.Group();
-  private readonly smokeGroup = new THREE.Group();
   private readonly wristAttachGroup = new THREE.Group();
   private readonly gloveStrapGroup = new THREE.Group();
   private readonly watchGroup = new THREE.Group();
   private readonly beadsGroup = new THREE.Group();
   private readonly signetRingGroup = new THREE.Group();
   private readonly jadeRingGroup = new THREE.Group();
-  private readonly cigaretteGroup = new THREE.Group();
   private readonly chalkCubeGroup = new THREE.Group();
-  private readonly emberTip = new THREE.Object3D();
-  private cigFilterMesh: THREE.Mesh | null = null;
-  private cigPaperMesh: THREE.Mesh | null = null;
-  private cigCharMesh: THREE.Mesh | null = null;
-  private cigAshMesh: THREE.Mesh | null = null;
-  private cigEmberOuter: THREE.Mesh | null = null;
-  private cigEmberCore: THREE.Mesh | null = null;
-  private cigRemainingRatio = 1;
-  private cigStubbedOut = false;
-  private cigBrandId: CigaretteBrandId = 'hongtashan';
 
   private readonly crossRestGroup = new THREE.Group();
   private readonly crossHeadGroup = new THREE.Group();
@@ -2001,8 +1874,6 @@ export class BridgeHandView {
   private readonly nailTextures: NailTextures;
   private readonly cuffTextures: WoolClothTextures;
   private readonly chalkLabelTexture: THREE.Texture | null;
-  private readonly smokeTexture: THREE.Texture;
-  private readonly smokePool: SmokePuff[] = [];
   private readonly tapMotion = new FingerTapMotion();
   private readonly inertializer = new HandPoseInertializer();
   private readonly dqsDepthMaterial = applyDualQuaternionSkinning(
@@ -2021,9 +1892,6 @@ export class BridgeHandView {
   private disposed = false;
 
   private clock = 0;
-  private smokeSpawnAccum = 0;
-  private smokeCursor = 0;
-  private hasPlacedEmber = false;
   private lastPoseKey = '';
   private lastSurfaceY = 0;
   private lastPlacement: BridgePlacement | null = null;
@@ -2041,7 +1909,6 @@ export class BridgeHandView {
   private lastChalkShadowKey = '';
   private lastChalkInput: ChalkHandPoseInput | null = null;
 
-  private readonly tmpEmberWorld = new THREE.Vector3();
   private readonly tmpChalkX = new THREE.Vector3();
   private readonly tmpChalkY = new THREE.Vector3();
   private readonly tmpChalkZ = new THREE.Vector3();
@@ -2066,20 +1933,18 @@ export class BridgeHandView {
       this.chalkLabelTexture,
       this.chalkColorHex,
     );
-    this.smokeTexture = createSmokeTexture();
 
     this.handRoot.visible = false;
     this.handVisualGroup.visible = false;
     this.restRoot.visible = false;
     this.chalkCubeGroup.visible = false;
 
-    this.group.add(this.handRoot, this.restRoot, this.smokeGroup);
+    this.group.add(this.handRoot, this.restRoot);
     this.handRoot.add(this.handVisualGroup);
     this.handVisualGroup.add(
       this.wristAttachGroup,
       this.signetRingGroup,
       this.jadeRingGroup,
-      this.cigaretteGroup,
       this.chalkCubeGroup,
     );
 
@@ -2117,10 +1982,8 @@ export class BridgeHandView {
 
     this.buildWristCuffAndAccessories();
     this.buildRingAccessories();
-    this.buildCigarette();
     this.buildChalkCube();
     this.buildMechanicalRests();
-    this.buildSmokePool();
     this.applyAccessoryVisuals();
 
     this.beginLoadRiggedHand();
@@ -2129,9 +1992,6 @@ export class BridgeHandView {
   setAccessory(id: BridgeAccessoryId): void {
     if (this.accessory === id) return;
     this.accessory = id;
-    if (id !== 'cigarette') {
-      this.clearSmoke();
-    }
     this.applyAccessoryVisuals();
     this.lastPoseKey = '';
     this.cachedBasePose = null;
@@ -2142,49 +2002,6 @@ export class BridgeHandView {
 
   getAccessory(): BridgeAccessoryId {
     return this.accessory;
-  }
-
-  setCigaretteState(
-    brandId: CigaretteBrandId,
-    remainingRatio: number,
-    stubbedOut: boolean,
-  ): void {
-    this.cigBrandId = brandId;
-    const brand = getCigaretteBrand(brandId);
-    const filterMat = this.materials.cigFilter;
-    if (filterMat instanceof THREE.MeshStandardMaterial || filterMat instanceof THREE.MeshLambertMaterial) {
-      filterMat.color.setHex(brand.filterColor);
-    }
-    const bandMat = this.materials.cigBand;
-    if (bandMat instanceof THREE.MeshStandardMaterial || bandMat instanceof THREE.MeshLambertMaterial) {
-      bandMat.color.setHex(brand.bandColor);
-    }
-    const paperMat = this.materials.cigPaper;
-    if (paperMat instanceof THREE.MeshStandardMaterial || paperMat instanceof THREE.MeshLambertMaterial) {
-      paperMat.color.setHex(brand.paperColor);
-    }
-    this.cigRemainingRatio = Math.max(0.08, Math.min(1, Number.isFinite(remainingRatio) ? remainingRatio : 1));
-    this.cigStubbedOut = stubbedOut;
-
-    if (this.cigPaperMesh) {
-      const baseLen = 0.044;
-      const len = baseLen * this.cigRemainingRatio;
-      this.cigPaperMesh.scale.y = this.cigRemainingRatio;
-      this.cigPaperMesh.position.y = 0.0057 + len * 0.5;
-      const tipBase = 0.0057 + len;
-      if (this.cigCharMesh) this.cigCharMesh.position.y = tipBase + 0.0011;
-      if (this.cigAshMesh) this.cigAshMesh.position.y = tipBase + 0.0064;
-      if (this.cigEmberOuter) this.cigEmberOuter.position.y = tipBase + 0.0126;
-      if (this.cigEmberCore) this.cigEmberCore.position.y = tipBase + 0.014;
-      this.emberTip.position.set(0, tipBase + 0.0152, 0);
-    }
-    this.cigaretteGroup.scale.set(brand.radiusScale, 1, brand.radiusScale);
-    if (stubbedOut) {
-      this.cigaretteGroup.visible = false;
-      this.smokeSpawnAccum = 0;
-    } else if (!this.chalkingMode && this.accessory === 'cigarette') {
-      this.cigaretteGroup.visible = true;
-    }
   }
 
   setGesture(id: HandGestureId): void {
@@ -2229,7 +2046,6 @@ export class BridgeHandView {
     );
     this.applyRestStyleVisuals();
     this.applyAccessoryVisuals();
-    this.setCigaretteState(this.cigBrandId, this.cigRemainingRatio, this.cigStubbedOut);
     disposeHandMaterials(prev);
   }
 
@@ -2263,7 +2079,6 @@ export class BridgeHandView {
     this.chalkingMode = false;
     this.chalkCubeGroup.visible = false;
     this.lastChalkShadowKey = '';
-    this.cigaretteGroup.visible = this.accessory === 'cigarette' && !this.cigStubbedOut;
     if (spec) {
       this.tableSpec = spec;
     }
@@ -2284,7 +2099,6 @@ export class BridgeHandView {
     if (placement.usingRest) {
       this.handRoot.visible = false;
       this.restRoot.visible = true;
-      this.smokeSpawnAccum = 0;
       this.inertializer.reset();
       this.lastPoseKey = '';
       this.cachedBasePose = null;
@@ -2320,12 +2134,6 @@ export class BridgeHandView {
       this.lastPoseKey = poseKey;
       this.solveAndApply(this.lastPlacement, t, this.lastTapSample, !wasHandVisible);
     }
-
-    if (this.accessory === 'cigarette') {
-      this.handRoot.updateMatrixWorld(true);
-      this.emberTip.getWorldPosition(this.tmpEmberWorld);
-      this.hasPlacedEmber = true;
-    }
   }
 
   addressChalking(input: ChalkHandPoseInput): void {
@@ -2333,8 +2141,6 @@ export class BridgeHandView {
     this.restRoot.visible = false;
     this.handRoot.visible = true;
     this.chalkCubeGroup.visible = true;
-    this.cigaretteGroup.visible = false;
-    this.smokeSpawnAccum = 0;
 
     this.handRoot.position.copy(input.tipWorld);
 
@@ -2455,64 +2261,6 @@ export class BridgeHandView {
         this.inertialShadowBucket = nextInertialBucket;
       }
     }
-
-    const cigActive =
-      handActive &&
-      this.handVisualGroup.visible &&
-      this.accessory === 'cigarette' &&
-      !this.cigStubbedOut;
-    if (cigActive) {
-      const pulse = 0.92 + 0.15 * Math.sin(this.clock * 4.3) + 0.09 * Math.sin(this.clock * 11.7 + 0.8);
-      this.materials.cigEmberOuter.color.setRGB(1.85 * pulse, 0.42 * pulse, 0.08 * pulse);
-      this.materials.cigEmberCore.color.setRGB(2.25 * pulse, 0.72 * pulse, 0.16 * pulse);
-
-      this.handRoot.updateMatrixWorld(true);
-      this.emberTip.getWorldPosition(this.tmpEmberWorld);
-      this.hasPlacedEmber = true;
-
-      this.smokeSpawnAccum += step;
-      while (this.smokeSpawnAccum >= SMOKE_SPAWN_INTERVAL) {
-        this.smokeSpawnAccum -= SMOKE_SPAWN_INTERVAL;
-        this.spawnSmokePuff();
-      }
-    } else {
-      this.smokeSpawnAccum = 0;
-    }
-
-    const ageScale = cigActive ? 1 : 1.85;
-    for (const puff of this.smokePool) {
-      if (!puff.active) continue;
-      puff.age += step * ageScale;
-      const u = puff.age / puff.maxLife;
-      if (u >= 1) {
-        puff.active = false;
-        puff.sprite.visible = false;
-        puff.material.opacity = 0;
-        continue;
-      }
-
-      const curlAmp = 0.022 + 0.044 * u;
-      const pos = puff.sprite.position;
-      pos.x += (
-        puff.vx
-        + Math.sin(puff.age * puff.freq1 + puff.phase1) * curlAmp
-        + Math.cos(puff.age * puff.freq2 + puff.phase2) * curlAmp * 0.45
-      ) * step;
-      pos.y += puff.vy * (1 - 0.24 * u) * step;
-      pos.z += (
-        puff.vz
-        + Math.cos(puff.age * puff.freq1 * 0.86 + puff.phase2) * curlAmp
-        + Math.sin(puff.age * puff.freq2 * 0.92 + puff.phase1) * curlAmp * 0.45
-      ) * step;
-
-      const scale = THREE.MathUtils.lerp(puff.startScale, puff.endScale, Math.pow(u, 0.74));
-      puff.sprite.scale.set(scale, scale, 1);
-      puff.material.rotation += puff.rotSpeed * step;
-
-      const fadeIn = Math.min(1, u / 0.18);
-      const fadeOut = Math.pow(1 - u, 1.55);
-      puff.material.opacity = puff.maxOpacity * fadeIn * fadeOut;
-    }
   }
 
   hide(): void {
@@ -2522,7 +2270,6 @@ export class BridgeHandView {
     this.lastPoseKey = '';
     this.handRoot.visible = false;
     this.restRoot.visible = false;
-    this.smokeSpawnAccum = 0;
     this.inertializer.reset();
     this.cachedBasePose = null;
     this.cachedSolveInput = null;
@@ -2534,7 +2281,6 @@ export class BridgeHandView {
 
   dispose(): void {
     this.disposed = true;
-    this.clearSmoke();
     if (this.riggedAsset) {
       this.handVisualGroup.remove(this.riggedAsset.armature);
       this.riggedAsset.dispose();
@@ -2544,10 +2290,6 @@ export class BridgeHandView {
     this.geometries.length = 0;
     disposeHandMaterials(this.materials);
     this.dqsDepthMaterial.dispose();
-    for (const puff of this.smokePool) {
-      puff.material.dispose();
-    }
-    this.smokeTexture.dispose();
     this.restWoodTexture?.dispose();
     this.woolTextures.bumpMap?.dispose();
     this.woolTextures.roughnessMap?.dispose();
@@ -2681,9 +2423,6 @@ export class BridgeHandView {
     this.signetRingGroup.quaternion.copy(solved.ringFrame.quaternion);
     this.jadeRingGroup.position.copy(solved.ringFrame.position);
     this.jadeRingGroup.quaternion.copy(solved.ringFrame.quaternion);
-
-    this.cigaretteGroup.position.copy(solved.cigaretteFrame.position);
-    this.cigaretteGroup.quaternion.copy(solved.cigaretteFrame.quaternion);
   }
 
   private applyChalkColor(hex: number): void {
@@ -2731,7 +2470,6 @@ export class BridgeHandView {
     this.signetRingGroup.visible = this.accessory === 'watch';
     this.beadsGroup.visible = this.accessory === 'beads';
     this.jadeRingGroup.visible = this.accessory === 'beads';
-    this.cigaretteGroup.visible = !this.chalkingMode && this.accessory === 'cigarette' && !this.cigStubbedOut;
   }
 
   private buildChalkCube(): void {
@@ -2994,56 +2732,6 @@ export class BridgeHandView {
     this.jadeRingGroup.add(jadeBand);
   }
 
-  private buildCigarette(): void {
-    const r = 0.00385;
-    const filterGeo = this.trackGeo(new THREE.CylinderGeometry(r, r * 0.98, 0.024, 16));
-    const filterMesh = this.makeMesh(filterGeo, 'cigFilter');
-    filterMesh.position.y = -0.008;
-    this.cigFilterMesh = filterMesh;
-
-    const seamGeo = this.trackGeo(new THREE.CylinderGeometry(r * 1.015, r * 1.015, 0.0018, 16));
-    const seamMesh = this.makeMesh(seamGeo, 'cigBand');
-    seamMesh.position.y = 0.0048;
-
-    const paperGeo = this.trackGeo(new THREE.CylinderGeometry(r * 0.99, r, 0.044, 16));
-    const paperMesh = this.makeMesh(paperGeo, 'cigPaper');
-    paperMesh.position.y = 0.0277;
-    this.cigPaperMesh = paperMesh;
-
-    const charGeo = this.trackGeo(new THREE.CylinderGeometry(r * 0.96, r * 0.985, 0.0022, 16));
-    const charMesh = this.makeMesh(charGeo, 'cigChar');
-    charMesh.position.y = 0.0507;
-    this.cigCharMesh = charMesh;
-
-    const ashGeo = this.trackGeo(new THREE.CylinderGeometry(r * 0.88, r * 0.96, 0.0085, 16));
-    const ashMesh = this.makeMesh(ashGeo, 'cigAsh');
-    ashMesh.position.y = 0.056;
-    this.cigAshMesh = ashMesh;
-
-    const emberOuterGeo = this.trackGeo(new THREE.CylinderGeometry(r * 0.42, r * 0.86, 0.0046, 16));
-    const emberOuter = this.makeMesh(emberOuterGeo, 'cigEmberOuter', undefined, false);
-    emberOuter.position.y = 0.0622;
-    this.cigEmberOuter = emberOuter;
-
-    const emberCoreGeo = this.trackGeo(new THREE.SphereGeometry(r * 0.56, 12, 10));
-    const emberCore = this.makeMesh(emberCoreGeo, 'cigEmberCore', undefined, false);
-    emberCore.position.y = 0.0636;
-    emberCore.scale.set(1, 0.72, 1);
-    this.cigEmberCore = emberCore;
-
-    this.emberTip.position.set(0, 0.0648, 0);
-    this.cigaretteGroup.add(
-      filterMesh,
-      seamMesh,
-      paperMesh,
-      charMesh,
-      ashMesh,
-      emberOuter,
-      emberCore,
-      this.emberTip,
-    );
-  }
-
   private buildMechanicalRests(): void {
     const crossHeadGeo = this.trackGeo(createCrossRestHeadGeometry());
     const spiderHeadGeo = this.trackGeo(createSpiderRestHeadGeometry());
@@ -3108,80 +2796,5 @@ export class BridgeHandView {
     const targetButtY = Math.max(0.058, socketY * 0.88);
     const pitch = THREE.MathUtils.clamp((targetButtY - socketY) / REST_SHAFT_LEN, -0.012, 0.028);
     this.spiderShaftPivot.rotation.set(0, -0.175, -pitch);
-  }
-
-  private buildSmokePool(): void {
-    for (let i = 0; i < SMOKE_POOL_SIZE; i++) {
-      const material = new THREE.SpriteMaterial({
-        map: this.smokeTexture,
-        color: 0xd9dfe7,
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-      });
-      const sprite = new THREE.Sprite(material);
-      sprite.visible = false;
-      sprite.renderOrder = 6;
-      this.smokeGroup.add(sprite);
-      this.smokePool.push({
-        sprite,
-        material,
-        active: false,
-        age: 0,
-        maxLife: 1.9,
-        vx: 0,
-        vy: 0.1,
-        vz: 0,
-        phase1: 0,
-        phase2: 0,
-        freq1: 2.1,
-        freq2: 3.9,
-        startScale: 0.008,
-        endScale: 0.055,
-        rotSpeed: 0,
-        maxOpacity: 0.14,
-      });
-    }
-  }
-
-  private spawnSmokePuff(): void {
-    if (!this.hasPlacedEmber) return;
-    const puff = this.smokePool[this.smokeCursor];
-    this.smokeCursor = (this.smokeCursor + 1) % SMOKE_POOL_SIZE;
-
-    puff.active = true;
-    puff.age = 0;
-    puff.maxLife = 1.75 + Math.random() * 0.45;
-    puff.vx = (Math.random() - 0.5) * 0.014;
-    puff.vy = 0.085 + Math.random() * 0.04;
-    puff.vz = (Math.random() - 0.5) * 0.014;
-    puff.phase1 = Math.random() * Math.PI * 2;
-    puff.phase2 = Math.random() * Math.PI * 2;
-    puff.freq1 = 1.8 + Math.random() * 0.9;
-    puff.freq2 = 3.4 + Math.random() * 1.4;
-    puff.startScale = 0.007 + Math.random() * 0.004;
-    puff.endScale = 0.044 + Math.random() * 0.024;
-    puff.rotSpeed = (Math.random() - 0.5) * 0.85;
-    puff.maxOpacity = 0.11 + Math.random() * 0.055;
-
-    puff.sprite.position.set(
-      this.tmpEmberWorld.x + (Math.random() - 0.5) * 0.0018,
-      this.tmpEmberWorld.y + 0.0008 + Math.random() * 0.0014,
-      this.tmpEmberWorld.z + (Math.random() - 0.5) * 0.0018,
-    );
-    puff.sprite.scale.set(puff.startScale, puff.startScale, 1);
-    puff.material.rotation = Math.random() * Math.PI * 2;
-    puff.material.opacity = 0;
-    puff.sprite.visible = true;
-  }
-
-  private clearSmoke(): void {
-    this.smokeSpawnAccum = 0;
-    for (const puff of this.smokePool) {
-      puff.active = false;
-      puff.age = 0;
-      puff.material.opacity = 0;
-      puff.sprite.visible = false;
-    }
   }
 }

@@ -14,9 +14,36 @@ export const CHALK_STOCK_INITIAL = 1;
 export const CHALK_TIP_RUB_STOCK_COST = 0.1;
 export const CHALK_DUST_STOCK_COST = 0.25;
 export const DISRUPTION_DR_WINDOW_MS = 22_000;
-export const DISRUPTION_ACTION_LOCK_MS = 2200;
+export const DISRUPTION_ACTION_LOCK_MS = 2400;
+export const SMOKE_ANIM_DURATION_SEC = 2.35;
+export const CHALK_DUST_ANIM_DURATION_SEC = 1.50;
+export const SMOKE_INHALE_EVENT_SEC = 0.28;
+export const SMOKE_EXHALE_EVENT_SEC = 1.05;
 
 export type DisruptionKind = 'smoke' | 'chalk_dust';
+
+export type SmokePhaseName = 'reach' | 'inhale' | 'exhale' | 'recover' | 'done';
+
+export interface SmokePhaseEval {
+  readonly phase: SmokePhaseName;
+  readonly totalT: number;
+  readonly handToMouthWeight: number;
+  readonly handLowerHoldWeight: number;
+  readonly cigInHandWeight: number;
+  readonly inhaleGlow: number;
+  readonly exhaleWeight: number;
+}
+
+export interface SmokeAimTarget {
+  readonly originX: number;
+  readonly originY: number;
+  readonly originZ: number;
+  readonly dirX: number;
+  readonly dirY: number;
+  readonly dirZ: number;
+  readonly targetX: number;
+  readonly targetZ: number;
+}
 
 export interface SeatDisruptionState {
   readonly cigaretteId: CigaretteBrandId;
@@ -51,6 +78,15 @@ export interface DisruptionEvent {
   readonly standX: number;
   readonly standZ: number;
   readonly standYaw: number;
+  readonly originX: number;
+  readonly originY: number;
+  readonly originZ: number;
+  readonly dirX: number;
+  readonly dirY: number;
+  readonly dirZ: number;
+  readonly playerDirected: boolean;
+  readonly startedAtMs: number;
+  readonly animDurationSec: number;
   readonly cigaretteId: CigaretteBrandId;
   readonly chalkColorHex: number;
   readonly puffIndex: number;
@@ -107,6 +143,102 @@ function clamp(v: number, lo: number, hi: number): number {
 function clamp01(v: number): number {
   if (!Number.isFinite(v) || v <= 0) return 0;
   return v >= 1 ? 1 : v;
+}
+
+function smoothstepRange(t: number, start: number, end: number): number {
+  if (end <= start) return t >= end ? 1 : 0;
+  const u = clamp01((t - start) / (end - start));
+  return u * u * (3 - 2 * u);
+}
+
+export function evaluateSmokePhase(elapsedSec: number): SmokePhaseEval {
+  if (!Number.isFinite(elapsedSec) || elapsedSec <= 0) {
+    return {
+      phase: 'reach',
+      totalT: 0,
+      handToMouthWeight: 0,
+      handLowerHoldWeight: 0,
+      cigInHandWeight: 0,
+      inhaleGlow: 0,
+      exhaleWeight: 0,
+    };
+  }
+  if (elapsedSec >= SMOKE_ANIM_DURATION_SEC) {
+    return {
+      phase: 'done',
+      totalT: 1,
+      handToMouthWeight: 0,
+      handLowerHoldWeight: 0,
+      cigInHandWeight: 0,
+      inhaleGlow: 0,
+      exhaleWeight: 0,
+    };
+  }
+
+  const t = elapsedSec;
+  const totalT = clamp01(t / SMOKE_ANIM_DURATION_SEC);
+  const phase: SmokePhaseName =
+    t < 0.28
+      ? 'reach'
+      : t < 0.98
+        ? 'inhale'
+        : t < 1.82
+          ? 'exhale'
+          : 'recover';
+
+  const reachIn = smoothstepRange(t, 0.0, 0.28);
+  const pullDown = smoothstepRange(t, 0.94, 1.12);
+  const returnUp = smoothstepRange(t, 1.76, 2.06);
+  const lowerIdle = smoothstepRange(t, 2.08, SMOKE_ANIM_DURATION_SEC);
+
+  const handToMouthWeight = clamp01(reachIn * (1 - pullDown) + returnUp * (1 - lowerIdle));
+  const handLowerHoldWeight = clamp01(pullDown * (1 - returnUp));
+
+  const cigTakeOut = smoothstepRange(t, 0.90, 1.04);
+  const cigPutBack = smoothstepRange(t, 1.82, 2.08);
+  const cigInHandWeight = clamp01(cigTakeOut * (1 - cigPutBack));
+
+  const glowUp = smoothstepRange(t, 0.28, 0.52);
+  const glowDown = smoothstepRange(t, 0.96, 1.24);
+  const inhaleGlow = clamp01(glowUp * (1 - glowDown));
+
+  const exhaleIn = smoothstepRange(t, 1.00, 1.18);
+  const exhaleOut = smoothstepRange(t, 1.74, 1.98);
+  const exhaleWeight = clamp01(exhaleIn * (1 - exhaleOut));
+
+  return {
+    phase,
+    totalT,
+    handToMouthWeight,
+    handLowerHoldWeight,
+    cigInHandWeight,
+    inhaleGlow,
+    exhaleWeight,
+  };
+}
+
+export function parseSmokeAimTarget(raw: unknown): SmokeAimTarget | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const src = raw as Record<string, unknown>;
+  const keys = ['originX', 'originY', 'originZ', 'dirX', 'dirY', 'dirZ', 'targetX', 'targetZ'] as const;
+  const vals = {} as Record<(typeof keys)[number], number>;
+  for (const k of keys) {
+    const v = src[k];
+    if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+    vals[k] = v;
+  }
+  const len = Math.hypot(vals.dirX, vals.dirY, vals.dirZ);
+  if (len < 1e-4 || len > 10) return null;
+  return {
+    originX: vals.originX,
+    originY: vals.originY,
+    originZ: vals.originZ,
+    dirX: vals.dirX / len,
+    dirY: vals.dirY / len,
+    dirZ: vals.dirZ / len,
+    targetX: vals.targetX,
+    targetZ: vals.targetZ,
+  };
 }
 
 export function quantizeChalkStock(v: number): number {
@@ -498,6 +630,8 @@ export interface ValidateDisruptionParams {
   readonly setupMode?: SetupMode;
   readonly preferredBall?: number;
   readonly preferredPocket?: number;
+  readonly aim?: SmokeAimTarget;
+  readonly actorPos?: readonly [number, number];
 }
 
 export function validateAndConsumeDisruption(
@@ -522,6 +656,8 @@ export function validateAndConsumeDisruption(
     setupMode = 'open',
     preferredBall,
     preferredPocket,
+    aim,
+    actorPos,
   } = params;
 
   const nowMs = Number.isFinite(rawNowMs) ? rawNowMs : 0;
@@ -586,6 +722,88 @@ export function validateAndConsumeDisruption(
   const seed = ((nowMs | 0) ^ ((seat + 1) * 0x9e3779b9) ^ (puffIndex * 0x85ebca6b)) >>> 0;
 
   if (kind === 'smoke') {
+    const opticalDepthCap = Math.min(
+      MAX_SMOKE_OPTICAL_DEPTH,
+      effSpec.opticalDepth * drScale,
+    );
+    const durationSec = effSpec.durationSec * (drScale < 1 ? 0.78 : 1);
+
+    if (aim) {
+      let [originX, originZ] = clampStandOutsideTable(aim.originX, aim.originZ, spec, 0.16);
+      if (actorPos && Number.isFinite(actorPos[0]) && Number.isFinite(actorPos[1])) {
+        const [ax, az] = clampStandOutsideTable(actorPos[0], actorPos[1], spec, 0.16);
+        const dActor = Math.hypot(originX - ax, originZ - az);
+        if (dActor > 0.45 && dActor > 1e-6) {
+          const s = 0.45 / dActor;
+          [originX, originZ] = clampStandOutsideTable(
+            ax + (originX - ax) * s,
+            az + (originZ - az) * s,
+            spec,
+            0.16,
+          );
+        }
+      }
+      const originY = clamp(aim.originY, 0.18, 1.35);
+      const horizLen = Math.hypot(aim.dirX, aim.dirZ);
+      const ux = horizLen > 1e-5 ? aim.dirX / horizLen : 1;
+      const uz = horizLen > 1e-5 ? aim.dirZ / horizLen : 0;
+      const rawHoriz = Math.sqrt(Math.max(1e-6, aim.dirX * aim.dirX + aim.dirZ * aim.dirZ));
+      const clampedPitchSin = clamp(aim.dirY, -0.82, 0.25);
+      const horizScale = Math.sqrt(Math.max(1e-6, 1 - clampedPitchSin * clampedPitchSin)) / rawHoriz;
+      const dirX = aim.dirX * horizScale;
+      const dirY = clampedPitchSin;
+      const dirZ = aim.dirZ * horizScale;
+      const dLen = Math.hypot(dirX, dirY, dirZ) || 1;
+      const nDirX = dirX / dLen;
+      const nDirY = dirY / dLen;
+      const nDirZ = dirZ / dLen;
+
+      const projDist = (aim.targetX - originX) * ux + (aim.targetZ - originZ) * uz;
+      const reach = clamp(Number.isFinite(projDist) ? projDist : 1.5, 0.45, 4.80);
+      const maxTblX = Math.min(ROOM_HX - 0.2, spec.hl + 0.08);
+      const maxTblZ = Math.min(ROOM_HZ - 0.2, spec.hw + 0.08);
+      const targetX = clamp(originX + ux * reach, -maxTblX, maxTblX);
+      const targetZ = clamp(originZ + uz * reach, -maxTblZ, maxTblZ);
+      const standYaw = Math.atan2(uz, ux);
+
+      return {
+        ok: true,
+        nextSeatState,
+        nextDrState,
+        event: {
+          seat,
+          kind: 'smoke',
+          targetBall: -1,
+          pocketId: -1,
+          targetX,
+          targetZ,
+          standX: originX,
+          standZ: originZ,
+          standYaw,
+          originX,
+          originY,
+          originZ,
+          dirX: nDirX,
+          dirY: nDirY,
+          dirZ: nDirZ,
+          playerDirected: true,
+          startedAtMs: nowMs,
+          animDurationSec: SMOKE_ANIM_DURATION_SEC,
+          cigaretteId: brand.id,
+          chalkColorHex,
+          puffIndex,
+          puffsRemaining: nextSeatState.puffsRemaining,
+          puffsTotal: nextSeatState.puffsTotal,
+          stubbedOut: nextSeatState.stubbedOut,
+          durationSec,
+          opticalDepthCap,
+          drScale,
+          seed,
+          ts: nowMs,
+        },
+      };
+    }
+
     const spatial = pickSmokeTargetAndStand({
       xz,
       on,
@@ -596,11 +814,11 @@ export function validateAndConsumeDisruption(
     if (!spatial) {
       return { ok: false, reason: 'no_target' };
     }
-    const opticalDepthCap = Math.min(
-      MAX_SMOKE_OPTICAL_DEPTH,
-      effSpec.opticalDepth * drScale,
-    );
-    const durationSec = effSpec.durationSec * (drScale < 1 ? 0.78 : 1);
+    const originY = 0.75;
+    const rawDx = spatial.targetX - spatial.standX;
+    const rawDz = spatial.targetZ - spatial.standZ;
+    const rawDy = -0.24 * Math.max(0.45, Math.hypot(rawDx, rawDz));
+    const dLen = Math.hypot(rawDx, rawDy, rawDz) || 1;
     return {
       ok: true,
       nextSeatState,
@@ -615,6 +833,15 @@ export function validateAndConsumeDisruption(
         standX: spatial.standX,
         standZ: spatial.standZ,
         standYaw: spatial.standYaw,
+        originX: spatial.standX,
+        originY,
+        originZ: spatial.standZ,
+        dirX: rawDx / dLen,
+        dirY: rawDy / dLen,
+        dirZ: rawDz / dLen,
+        playerDirected: false,
+        startedAtMs: nowMs,
+        animDurationSec: SMOKE_ANIM_DURATION_SEC,
         cigaretteId: brand.id,
         chalkColorHex,
         puffIndex,
@@ -635,6 +862,11 @@ export function validateAndConsumeDisruption(
     sight,
     preferredPocket,
   });
+  const cdOriginY = 0.65;
+  const cdDx = pocketSpatial.targetX - pocketSpatial.standX;
+  const cdDz = pocketSpatial.targetZ - pocketSpatial.standZ;
+  const cdDy = -0.35 * Math.max(0.35, Math.hypot(cdDx, cdDz));
+  const cdLen = Math.hypot(cdDx, cdDy, cdDz) || 1;
 
   return {
     ok: true,
@@ -650,6 +882,15 @@ export function validateAndConsumeDisruption(
       standX: pocketSpatial.standX,
       standZ: pocketSpatial.standZ,
       standYaw: pocketSpatial.standYaw,
+      originX: pocketSpatial.standX,
+      originY: cdOriginY,
+      originZ: pocketSpatial.standZ,
+      dirX: cdDx / cdLen,
+      dirY: cdDy / cdLen,
+      dirZ: cdDz / cdLen,
+      playerDirected: false,
+      startedAtMs: nowMs,
+      animDurationSec: CHALK_DUST_ANIM_DURATION_SEC,
       cigaretteId: brand.id,
       chalkColorHex,
       puffIndex: 0,

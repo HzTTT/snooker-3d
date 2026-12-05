@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1193,6 +1193,182 @@ test('WebSocket spectators watch a full online match without creating profiles o
     assert.deepEqual(
       board.entries.map((e) => e.username),
       ['Alice', 'Bob'],
+    );
+  } finally {
+    for (const c of clients) c.close();
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ProfileStore.renameUser migrates disk files, preserves case-only rename, and rejects conflicts', () => {
+  const dir = makeTempDir();
+  try {
+    const store1 = new ProfileStore(dir);
+    store1.login('Alice');
+    store1.login('Bob');
+    store1.recordProgress('Alice', {
+      kind: 'shot',
+      recordId: 'store-ren:s1',
+      variant: 'snooker',
+      mode: 'ai',
+      pots: 5,
+      snookerBreak: 22,
+      potStreak: 5,
+    });
+    store1.updateLoadout('Alice', { cueStyle: 'maple' });
+
+    const invalid = store1.renameUser('Alice', '   ');
+    assert.equal(invalid.ok, false);
+    if (!invalid.ok) assert.equal(invalid.status, 400);
+
+    const missing = store1.renameUser('Ghost', 'NewGhost');
+    assert.equal(missing.ok, false);
+    if (!missing.ok) assert.equal(missing.status, 404);
+
+    const conflict = store1.renameUser('Alice', 'bob');
+    assert.equal(conflict.ok, false);
+    if (!conflict.ok) assert.equal(conflict.status, 409);
+
+    const caseOnly = store1.renameUser('Alice', 'ALICE');
+    assert.equal(caseOnly.ok, true);
+    if (caseOnly.ok) {
+      assert.equal(caseOnly.view.profile.username, 'ALICE');
+    }
+    const aliceSlug = `${userKeyToFileSlug(normalizeUsername('Alice')!.key)}.json`;
+    assert.equal(existsSync(join(dir, aliceSlug)), true);
+
+    const renamed = store1.renameUser('ALICE', '奥沙利文');
+    assert.equal(renamed.ok, true);
+    if (renamed.ok) {
+      assert.equal(renamed.view.profile.username, '奥沙利文');
+      assert.equal(renamed.view.profile.stats.totalPots, 5);
+      assert.equal(renamed.view.profile.loadout.cueStyle, 'maple');
+    }
+
+    const newSlug = `${userKeyToFileSlug(normalizeUsername('奥沙利文')!.key)}.json`;
+    assert.equal(existsSync(join(dir, aliceSlug)), false);
+    assert.equal(existsSync(join(dir, newSlug)), true);
+
+    const store2 = new ProfileStore(dir);
+    assert.equal(store2.getUser('Alice'), null);
+    const reloaded = store2.getUser('奥沙利文');
+    assert.ok(reloaded);
+    assert.equal(reloaded.profile.username, '奥沙利文');
+    assert.equal(reloaded.profile.stats.totalPots, 5);
+    assert.equal(reloaded.profile.loadout.cueStyle, 'maple');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('PUT /api/users/:username/name renames user over HTTP and syncs live WebSocket rooms', async () => {
+  const dir = makeTempDir();
+  const { app, baseUrl, wsUrl } = await startServer(dir);
+  const clients: WsClient[] = [];
+  try {
+    await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'Alice' }),
+    });
+    await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'Bob' }),
+    });
+    await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'Watcher' }),
+    });
+
+    const p1 = await WsClient.connect(wsUrl);
+    const p2 = await WsClient.connect(wsUrl);
+    const spec = await WsClient.connect(wsUrl);
+    clients.push(p1, p2, spec);
+
+    p1.send({ t: 'create', v: PROTOCOL, name: 'Alice', bestOf: 1, variant: 'snooker' });
+    const created = await p1.waitFor('room');
+
+    spec.send({ t: 'spectate', v: PROTOCOL, name: 'Watcher', code: created.code });
+    await spec.waitFor('room');
+
+    p2.send({ t: 'join', v: PROTOCOL, name: 'Bob', code: created.code });
+    const p1Start = await p1.waitFor('room');
+    await p2.waitFor('room');
+    await spec.waitFor('room');
+
+    // Method not allowed & conflict checks
+    const badMethod = await fetch(`${baseUrl}/api/users/Alice/name`, { method: 'GET' });
+    assert.equal(badMethod.status, 405);
+
+    const conflictRes = await fetch(`${baseUrl}/api/users/Alice/name`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ newUsername: 'bob' }),
+    });
+    assert.equal(conflictRes.status, 409);
+
+    // Rename seated player Alice -> AceAlice while match is active
+    const renamePlayerRes = await fetch(`${baseUrl}/api/users/Alice/name`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ newUsername: 'AceAlice' }),
+    });
+    assert.equal(renamePlayerRes.status, 200);
+    const renamedView = (await renamePlayerRes.json()) as UserProfileView;
+    assert.equal(renamedView.profile.username, 'AceAlice');
+
+    const p1Players = await p1.waitFor('players');
+    const p2Players = await p2.waitFor('players');
+    const specPlayers = await spec.waitFor('players');
+    assert.deepEqual(
+      p1Players.players.map((p) => p.name),
+      ['AceAlice', 'Bob'],
+    );
+    assert.deepEqual(
+      p2Players.players.map((p) => p.name),
+      ['AceAlice', 'Bob'],
+    );
+    assert.deepEqual(
+      specPlayers.players.map((p) => p.name),
+      ['AceAlice', 'Bob'],
+    );
+
+    // Rename spectator Watcher -> ProWatcher while watching
+    const renameSpecRes = await fetch(`${baseUrl}/api/users/Watcher/name`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ newUsername: 'ProWatcher' }),
+    });
+    assert.equal(renameSpecRes.status, 200);
+    const p1Specs = await p1.waitFor('spectators');
+    assert.deepEqual(p1Specs.spectators, [{ name: 'ProWatcher' }]);
+
+    // Subsequent shot and match finish must credit AceAlice, not recreate Alice
+    const strikerSeat = p1Start.state!.turn;
+    const strikerClient = strikerSeat === 0 ? p1 : p2;
+    strikerClient.send({ t: 'shoot', cmd: makeBreakShot(p1Start.state!) });
+    await p1.waitFor('shot');
+    await p2.waitFor('shot');
+
+    p2.send({ t: 'concede' });
+    await p1.waitFor('update');
+    await p2.waitFor('update');
+
+    const oldLookup = await fetch(`${baseUrl}/api/users/Alice`);
+    assert.equal(oldLookup.status, 404);
+
+    const newLookup = await fetch(`${baseUrl}/api/users/AceAlice`);
+    assert.equal(newLookup.status, 200);
+    const aceAfter = (await newLookup.json()) as UserProfileView;
+    assert.equal(aceAfter.profile.stats.wins, 1);
+
+    const board = (await (await fetch(`${baseUrl}/api/leaderboard?scope=online`)).json()) as LeaderboardResponse;
+    assert.deepEqual(
+      board.entries.map((e) => e.username),
+      ['AceAlice', 'Bob'],
     );
   } finally {
     for (const c of clients) c.close();

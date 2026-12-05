@@ -526,7 +526,7 @@ input {
 
 .chase-subrow {
   display: grid;
-  grid-template-columns: 1.5fr 1fr;
+  grid-template-columns: 1fr 1fr;
   gap: var(--sp-2);
 }
 
@@ -1009,6 +1009,22 @@ input {
   line-height: 1.1;
 }
 
+.sb-chase[data-players="4"] {
+  gap: var(--sp-1);
+}
+
+.sb-chase[data-players="4"] .chase-cell {
+  padding: var(--sp-1) 6px;
+}
+
+.sb-chase[data-players="4"] .chase-name {
+  max-width: 56px;
+}
+
+.sb-chase[data-players="4"] .chase-score {
+  font-size: 16px;
+}
+
 .chase-score.pos {
   color: var(--emerald-bright);
 }
@@ -1369,6 +1385,12 @@ input {
 .disrupt-bar .ui-seg:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.disrupt-bar .ui-seg.is-active {
+  background: rgba(191, 231, 220, 0.22);
+  border-color: rgba(191, 231, 220, 0.72);
+  color: #e6fff7;
 }
 
 .cig-stick,
@@ -2357,6 +2379,7 @@ input {
 .account-name-line {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--sp-2);
 }
 
@@ -2364,6 +2387,50 @@ input {
   font-size: var(--fs-md);
   font-weight: 700;
   color: var(--ivory);
+}
+
+.account-rename-toggle {
+  min-height: 26px;
+  padding: 2px var(--sp-2);
+  font-size: var(--fs-xs);
+}
+
+.account-rename-box {
+  margin-bottom: var(--sp-4);
+  padding: var(--sp-3);
+  border-radius: var(--r-sm);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-subtle);
+}
+
+.account-rename-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.account-rename-row .text-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.account-rename-row button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.account-rename-reroll-btn {
+  min-height: 32px;
+  padding: 2px var(--sp-2);
+  font-size: var(--fs-xs);
+  border-color: var(--border-default);
+  color: var(--brass-bright);
+}
+
+.account-rename-hint {
+  margin-top: var(--sp-2);
+  font-size: var(--fs-xs);
+  color: var(--muted);
 }
 
 .account-stats-grid {
@@ -2940,7 +3007,8 @@ input {
   min-height: 44px;
 }
 
-#ui[data-input="touch"] .auth-reroll-btn {
+#ui[data-input="touch"] .auth-reroll-btn,
+#ui[data-input="touch"] .account-rename-reroll-btn {
   min-height: 44px;
 }
 
@@ -3011,6 +3079,11 @@ input {
 
 #ui[data-layout="tablet"] .sb-duel,
 #ui[data-layout="tablet"] .sb-chase {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+#ui[data-layout="tablet"] .sb-chase[data-players="4"] .sb-chase-cells {
   flex-wrap: wrap;
   justify-content: center;
 }
@@ -3203,6 +3276,12 @@ input {
   justify-content: space-between;
 }
 
+#ui[data-layout="phone-portrait"] .sb-chase[data-players="4"] .sb-chase-cells {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+}
+
 #ui[data-layout="phone-portrait"] .chase-cell {
   flex: 1 1 0;
   min-width: 0;
@@ -3211,7 +3290,7 @@ input {
   padding: 2px 4px;
 }
 
-#ui[data-layout="phone-portrait"] .chase-cell .sb-name {
+#ui[data-layout="phone-portrait"] .chase-cell .chase-name {
   max-width: 58px;
 }
 
@@ -3264,6 +3343,14 @@ input {
 
 #ui[data-layout="phone-portrait"] .account-remember-row {
   flex-wrap: wrap;
+}
+
+#ui[data-layout="phone-portrait"] .account-rename-row {
+  flex-wrap: wrap;
+}
+
+#ui[data-layout="phone-portrait"] .account-rename-row .text-input {
+  flex-basis: 100%;
 }
 
 #ui[data-layout="phone-portrait"] .drawer-header,
@@ -3424,6 +3511,16 @@ input {
 
 #ui[data-layout="phone-landscape"] .hud-topright .rest-toggle-text {
   display: none;
+}
+
+#ui[data-layout="phone-landscape"] .sb-chase {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+#ui[data-layout="phone-landscape"] .sb-chase[data-players="4"] .sb-chase-cells {
+  flex-wrap: wrap;
+  justify-content: center;
 }
 
 #ui[data-layout="phone-landscape"] .toast {

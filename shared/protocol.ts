@@ -1,6 +1,6 @@
-import type { AvatarActivity, EmoteEvent, EmoteId, SeatPresence } from './avatar.ts';
+import type { AvatarActivity, EmoteEvent, EmoteId, SeatActiveAction, SeatPresence } from './avatar.ts';
 import type { CigaretteBrandId } from './cigarettes.ts';
-import type { DisruptionEvent, DisruptionKind, SeatDisruptionState } from './disruption.ts';
+import type { DisruptionEvent, DisruptionKind, SeatDisruptionState, SmokeAimTarget } from './disruption.ts';
 import type { CueBagSpec, CueMaintenanceState, SetupMode, TableTierId } from './equipment.ts';
 import type { EtiquetteResolutionEvent, PendingFlukeAck } from './etiquette.ts';
 import type { ShotCmd, ShotResult } from './match.ts';
@@ -9,7 +9,7 @@ import type { Call, GameState } from './rules.ts';
 import type { ShotClockSec, ShotClockState } from './shotClock.ts';
 import type { GameVariant } from './variants.ts';
 
-export type { AvatarActivity, EmoteEvent, EmoteId, EtiquetteResolutionEvent, PendingFlukeAck, SeatPresence, ShotClockSec, ShotClockState };
+export type { AvatarActivity, EmoteEvent, EmoteId, EtiquetteResolutionEvent, PendingFlukeAck, SeatActiveAction, SeatPresence, ShotClockSec, ShotClockState, SmokeAimTarget };
 
 export const PROTOCOL = 1;
 export const BEST_OF = [1, 3, 5, 7, 9] as const;
@@ -75,7 +75,7 @@ export type ClientMsg =
   | { t: 'pose'; p: Pose }
   | { t: 'presence'; p: SeatPresence }
   | { t: 'emote'; emote: EmoteId }
-  | { t: 'disrupt'; kind: DisruptionKind; targetBall?: number; pocketId?: number }
+  | { t: 'disrupt'; kind: DisruptionKind; targetBall?: number; pocketId?: number; aim?: SmokeAimTarget }
   | { t: 'loadout'; cueStyle?: CueStyleId; cigaretteId?: CigaretteBrandId }
   | { t: 'chalk'; amount: number }
   | { t: 'play_card'; cardId: string }
@@ -97,6 +97,8 @@ export type RoomMsg = {
   spectators: SpectatorInfo[];
   state: GameState | null;
   presences?: (SeatPresence | null)[];
+  activeActions?: (SeatActiveAction | null)[];
+  activeEmotes?: (EmoteEvent | null)[];
   pendingFluke?: PendingFlukeAck | null;
   disruptionSeats?: SeatDisruptionState[];
   shotClockSec?: ShotClockSec;

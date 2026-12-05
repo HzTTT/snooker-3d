@@ -119,7 +119,7 @@ async function openClient(
   return page;
 }
 
-async function selectChase(page: Page, preset: 'chase9' | 'chase6' | 'chase4', players?: 2 | 3): Promise<void> {
+async function selectChase(page: Page, preset: 'chase9' | 'chase6' | 'chase4', players?: 2 | 3 | 4): Promise<void> {
   const optionsHidden = await page.$eval('[data-role="chase-options"]', (el) => el.classList.contains('hidden'));
   if (optionsHidden) {
     await page.click('button[data-family="chase"]');

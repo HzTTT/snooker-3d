@@ -478,4 +478,45 @@ test('QA regressions: zero knee clip, zero pull foot slide, rest shaft/feet boun
     walkA.boneWorldPos.leftFoot.x - walkA.boneWorldPos.rightFoot.x,
   );
   assert.ok(strideSpan >= 0.36, `walking stride span ${strideSpan.toFixed(3)}m must not collapse to mincing steps`);
+
+  const walkSmoke = solveAvatarKinematics(
+    makeMotion({
+      activity: 'walking',
+      x: -2.85,
+      z: 0,
+      yaw: Math.PI / 2,
+      speed: 1.8,
+      walkPhase: Math.PI / 2,
+      activeAction: {
+        kind: 'smoke',
+        elapsed: 1.30,
+        duration: 2.35,
+        originX: -2.85,
+        originY: 0.75,
+        originZ: 0,
+        dirX: 0.8,
+        dirY: -0.35,
+        dirZ: 0.2,
+        targetX: 0.1,
+        targetZ: 0.1,
+        playerDirected: true,
+        seed: 5,
+      },
+    }),
+    spec,
+  );
+  assert.ok(
+    walkSmoke.boneWorldPos.leftFoot.distanceTo(walkA.boneWorldPos.leftFoot) < 1e-4,
+    'layered smoking action must preserve lower-body walking stride',
+  );
+  assert.ok(walkSmoke.cigarette.spaceWeightHand > 0.9, 'smoking exhale transfers cigarette to hand while walking');
+
+  for (const useRest of [false, true]) {
+    const aimPose = solveAvatarKinematics(
+      makeMotion({ activity: 'aiming', aimCueX: 0.2, aimCueZ: 0.1, aimDirX: 1, aimDirZ: 0, usingRest: useRest }),
+      spec,
+    );
+    assert.equal(aimPose.cigarette.spaceWeightHand, 0);
+    assert.ok(aimPose.cigarette.pos.distanceTo(aimPose.mouthSocketPos) < 1e-5, 'mouth cigarette stays mounted while aiming/bridging');
+  }
 });

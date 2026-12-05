@@ -124,6 +124,10 @@ export type UpdateLoadoutResult =
   | { ok: true; view: UserProfileView }
   | { ok: false; error: 'locked' | 'invalid' | 'unauthenticated'; message: string };
 
+export type RenameUsernameResult =
+  | { ok: true; view: UserProfileView; previousKey: UserKey; previousUsername: string }
+  | { ok: false; error: 'invalid' | 'unchanged' | 'taken' | 'unauthenticated'; message: string };
+
 export interface RefreshProfileResult {
   view: UserProfileView | null;
   newlyUnlocked: NewlyUnlocked;
@@ -432,13 +436,19 @@ export class AccountManager {
     return this.authState;
   }
 
-  rerollSuggestedUsername(): string {
-    const exclude =
+  rerollSuggestedUsername(extraExclude?: string | readonly string[]): string {
+    const baseExclude =
       this.authState.status === 'unauthenticated'
         ? this.authState.suggestedUsername
         : this.authState.status === 'authenticated'
           ? this.authState.profile.username
           : this.authState.username;
+    const exclude: string[] = [baseExclude];
+    if (typeof extraExclude === 'string') {
+      exclude.push(extraExclude);
+    } else if (extraExclude) {
+      exclude.push(...extraExclude);
+    }
     const next = generateRandomUsername({ rng: this.rng, exclude });
     if (this.authState.status === 'unauthenticated') {
       this.authState = { status: 'unauthenticated', suggestedUsername: next };
@@ -723,6 +733,113 @@ export class AccountManager {
     return { ok: true, view: fallbackView };
   }
 
+  renameUsername(rawNewUsername: string): Promise<RenameUsernameResult> {
+    const normalized = normalizeUsername(rawNewUsername);
+    if (!normalized) {
+      return Promise.resolve({
+        ok: false,
+        error: 'invalid',
+        message: describeUsernameError(rawNewUsername),
+      });
+    }
+
+    const epoch = this.sessionEpoch;
+    const run = async (): Promise<RenameUsernameResult> => {
+      if (epoch !== this.sessionEpoch || this.authState.status !== 'authenticated') {
+        return { ok: false, error: 'unauthenticated', message: '请先登录账号' };
+      }
+
+      const prevProfile = this.authState.profile;
+      if (normalized.username === prevProfile.username) {
+        return { ok: false, error: 'unchanged', message: '新游戏名与当前相同' };
+      }
+
+      const url = `/api/users/${encodeURIComponent(prevProfile.username)}/name`;
+      const init: RequestInit = {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ newUsername: normalized.username }),
+      };
+
+      let apiResult = await this.requestJson(url, init);
+      if (apiResult.kind === 'http' && apiResult.status === 404) {
+        const relogin = await this.requestJson('/api/auth/login', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ username: prevProfile.username }),
+        });
+        if (relogin.kind === 'ok') {
+          apiResult = await this.requestJson(url, init);
+        }
+      }
+
+      if (apiResult.kind === 'ok') {
+        const view = parseProfileViewResponse(apiResult.data);
+        if (view) {
+          if (epoch !== this.sessionEpoch) {
+            return { ok: false, error: 'unauthenticated', message: '账号状态已变更，请重试' };
+          }
+          this.commitRenamedProfile(prevProfile.key, view.profile, view.unlocks, true);
+          return {
+            ok: true,
+            view,
+            previousKey: prevProfile.key,
+            previousUsername: prevProfile.username,
+          };
+        }
+      } else if (apiResult.kind === 'http') {
+        if (apiResult.status === 409) {
+          return {
+            ok: false,
+            error: 'taken',
+            message: apiResult.message ?? '该用户名已被占用，请换一个',
+          };
+        }
+        if (apiResult.status === 400) {
+          return {
+            ok: false,
+            error: 'invalid',
+            message: `用户名无效，请控制在 1-${NAME_MAX} 个字符以内`,
+          };
+        }
+        if (apiResult.status < 500) {
+          return {
+            ok: false,
+            error: 'invalid',
+            message: apiResult.message ?? '改名失败，请稍后重试',
+          };
+        }
+      }
+
+      if (epoch !== this.sessionEpoch || this.authState.status !== 'authenticated') {
+        return { ok: false, error: 'unauthenticated', message: '账号状态已变更，请重试' };
+      }
+      const localProfiles = this.readLocalProfiles();
+      if (normalized.key !== prevProfile.key && localProfiles.has(normalized.key)) {
+        return { ok: false, error: 'taken', message: '该用户名已被占用，请换一个' };
+      }
+
+      const updated: UserProfile = {
+        ...prevProfile,
+        key: normalized.key,
+        username: normalized.username,
+        updatedAt: this.now(),
+      };
+      const unlocks = computeUnlockSnapshot(updated);
+      this.commitRenamedProfile(prevProfile.key, updated, unlocks, false);
+      return {
+        ok: true,
+        view: { profile: updated, unlocks },
+        previousKey: prevProfile.key,
+        previousUsername: prevProfile.username,
+      };
+    };
+
+    const next = this.progressChain.then(run, run);
+    this.progressChain = next.catch(() => null);
+    return next;
+  }
+
   recordLocalProgress(event: ProgressEvent): Promise<ProgressApplyResult | null> {
     const run = async (): Promise<ProgressApplyResult | null> => {
       this.lastProgressError = null;
@@ -902,6 +1019,44 @@ export class AccountManager {
     this.safeSetItem(ACTIVE_USER_STORAGE_KEY, profile.username);
     this.recordRecentUser(profile.username);
     this.saveLocalProfile(profile);
+    this.onChangeCb?.();
+  }
+
+  private commitRenamedProfile(
+    previousKey: UserKey,
+    profile: UserProfile,
+    unlocks: UnlockSnapshot,
+    online: boolean,
+  ): void {
+    this.authState = {
+      status: 'authenticated',
+      profile,
+      unlocks,
+      online,
+    };
+    this.safeSetItem(ACTIVE_USER_STORAGE_KEY, profile.username);
+
+    const nextRecent: string[] = [profile.username];
+    for (const existing of this.recentUsers) {
+      const norm = normalizeUsername(existing);
+      if (!norm || norm.key === previousKey || norm.key === profile.key) continue;
+      nextRecent.push(norm.username);
+      if (nextRecent.length >= MAX_RECENT_USERS) break;
+    }
+    this.recentUsers = nextRecent;
+    this.safeSetItem(RECENT_USERS_STORAGE_KEY, JSON.stringify(nextRecent));
+
+    const map = this.readLocalProfiles();
+    if (previousKey !== profile.key) {
+      map.delete(previousKey);
+    }
+    map.set(profile.key, profile);
+    const serialized: Record<string, UserProfile> = {};
+    for (const [key, value] of map.entries()) {
+      serialized[key] = value;
+    }
+    this.safeSetItem(LOCAL_PROFILES_STORAGE_KEY, JSON.stringify(serialized));
+
     this.onChangeCb?.();
   }
 

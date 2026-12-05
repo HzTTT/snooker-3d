@@ -56,6 +56,7 @@ const CHAIR_ORDER_BY_SEAT: readonly (readonly number[])[] = [
   [0, 2, 1],
   [2, 0, 1],
   [1, 0, 2],
+  [1, 2, 0],
 ];
 
 function clamp(v: number, lo: number, hi: number): number {

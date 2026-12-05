@@ -29,7 +29,7 @@ function makeEmptyLayout(): { xz: number[]; on: boolean[] } {
 }
 
 test('bridge accessory registry lookup, cycling, and safe fallback parsing', () => {
-  const expectedOrder: BridgeAccessoryId[] = ['none', 'cigarette', 'glove', 'watch', 'beads'];
+  const expectedOrder: BridgeAccessoryId[] = ['none', 'glove', 'watch', 'beads'];
   assert.deepEqual(
     BRIDGE_ACCESSORIES.map((item) => item.id),
     expectedOrder,
@@ -46,9 +46,9 @@ test('bridge accessory registry lookup, cycling, and safe fallback parsing', () 
     assert.equal(parseBridgeAccessory(id, 'none'), id);
   }
 
-  for (const invalid of [undefined, null, '', 'ring', 'CIGARETTE', 42, {}, []]) {
+  for (const invalid of [undefined, null, '', 'ring', 'cigarette', 'CIGARETTE', 42, {}, []]) {
     assert.equal(isBridgeAccessoryId(invalid), false);
-    assert.equal(parseBridgeAccessory(invalid), 'cigarette');
+    assert.equal(parseBridgeAccessory(invalid), 'none');
     assert.equal(parseBridgeAccessory(invalid, 'none'), 'none');
   }
 });

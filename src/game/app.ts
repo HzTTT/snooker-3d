@@ -14,6 +14,7 @@ import type {
   DisruptionKind,
   DisruptionSightline,
   SeatDisruptionState,
+  SmokeAimTarget,
 } from '../../shared/disruption.ts';
 import {
   DEFAULT_CUE_BAG,
@@ -162,7 +163,7 @@ import { RefereeController } from './refereeController.ts';
 import type { RefereeMotionState, RefereePhase } from './refereeController.ts';
 import { buildPostShotTask, buildReplaceTask, buildRerackTask } from './refereeQueue.ts';
 import {
-  LocalSession, OnlineSession, clearSavedOnlineSeat, loadSavedOnlineSeat,
+  LocalSession, OnlineSession, clearSavedOnlineSeat, loadSavedOnlineSeat, renameSavedOnlineSeat,
 } from './session.ts';
 import type { GameSession, OnlineConnectAction, RoomSnapshot } from './session.ts';
 import type { SightlineQuery } from './smartZones.ts';
@@ -437,14 +438,26 @@ export class SnookerApp {
 
   private readonly avatarMotion = new AvatarMotionController();
   private readonly disruption = new DisruptionController();
-  private readonly avatarInertializers: SkeletonInertializer[] = [
-    new SkeletonInertializer(),
-    new SkeletonInertializer(),
-    new SkeletonInertializer(),
-  ];
-  private readonly avatarPropWeights: (PropSpaceWeights | undefined)[] = [undefined, undefined, undefined];
-  private readonly lastAvatarActivity: (AvatarActivity | null)[] = [null, null, null];
-  private readonly lastAvatarEmote: (EmoteId | null)[] = [null, null, null];
+  private smokeAimActive = false;
+  private smokeAimPointer: { x: number; y: number } | null = null;
+  private readonly smokeOriginVec = new THREE.Vector3();
+  private readonly smokeDirVec = new THREE.Vector3();
+  private readonly avatarInertializers: SkeletonInertializer[] = Array.from(
+    { length: MAX_AVATAR_SEATS },
+    () => new SkeletonInertializer(),
+  );
+  private readonly avatarPropWeights: (PropSpaceWeights | undefined)[] = Array.from(
+    { length: MAX_AVATAR_SEATS },
+    () => undefined,
+  );
+  private readonly lastAvatarActivity: (AvatarActivity | null)[] = Array.from(
+    { length: MAX_AVATAR_SEATS },
+    () => null,
+  );
+  private readonly lastAvatarEmote: (EmoteId | null)[] = Array.from(
+    { length: MAX_AVATAR_SEATS },
+    () => null,
+  );
   private readonly seatHasNativePresence = new Set<number>();
   private lastResolvedAvatars: readonly ResolvedSeatMotion[] = [];
   private lastAvatarFades: number[] = [];
@@ -579,7 +592,19 @@ export class SnookerApp {
           }
           return { ok: false, error: res.error };
         },
-        onRerollUsername: () => this.account.rerollSuggestedUsername(),
+        onRerollUsername: (exclude) => this.account.rerollSuggestedUsername(exclude),
+        onRenameUsername: async (newUsername) => {
+          const res = await this.account.renameUsername(newUsername);
+          if (res.ok) {
+            this.sound.playUiTick();
+            renameSavedOnlineSeat(res.previousKey, res.view.profile.username);
+            this.session?.renameLocalPlayer?.(res.view.profile.username);
+            this.updateWallScoreboard();
+            this.syncHud();
+            return { ok: true, username: res.view.profile.username };
+          }
+          return { ok: false, error: res.message };
+        },
         onLogout: () => {
           this.sound.playUiTick();
           clearSavedOnlineSeat();
@@ -828,6 +853,16 @@ export class SnookerApp {
       activeEmotes: this.lastResolvedAvatars
         .filter((r) => r.activeEmote !== null && (r.seat === this.seat || !this.settings.muteOpponentEmotes))
         .map((r) => ({ seat: r.seat, emote: r.activeEmote!.emote })),
+      activeActions: this.lastResolvedAvatars
+        .filter((r) => r.activeAction !== null && (r.seat === this.seat || !this.settings.muteOpponentEmotes))
+        .map((r) => ({
+          seat: r.seat,
+          kind: r.activeAction!.kind,
+          elapsed: Number(r.activeAction!.elapsed.toFixed(3)),
+          playerDirected: r.activeAction!.playerDirected,
+        })),
+      smokeViewmodelVisible: this.stage.smokeViewmodel.group.visible,
+      smokeParticleCount: this.stage.disruption.getActiveParticleCount(),
       muteOpponentEmotes: this.settings.muteOpponentEmotes,
       featherActive: this.feather.active,
       chalk: this.myChalkLevel(),
@@ -842,6 +877,7 @@ export class SnookerApp {
         phaseKind: this.phase.kind,
         equippedCigaretteId: this.settings.cigaretteId,
         nowMs: Date.now(),
+        smokeAiming: this.smokeAimActive,
       }),
       chalkActive: this.chalkMotion.active,
       chalkStage: this.chalkMotion.stage,
@@ -1087,7 +1123,7 @@ export class SnookerApp {
     return { cueX: cx, cueZ: cz, dirX: 1, dirZ: 0, active: false };
   }
 
-  triggerDisruption(kind: DisruptionKind): boolean {
+  private canStartSmokeAim(allowAlreadyAiming = false): boolean {
     if (
       !this.account.isLoggedIn() ||
       this.paused ||
@@ -1109,6 +1145,168 @@ export class SnookerApp {
     if (this.mode !== 'practice' && this.seat !== null && this.game.turn === this.seat) {
       return false;
     }
+    const hud = this.disruption.getHudState({
+      mode: this.mode,
+      setupMode: this.activeSetupMode,
+      screen: this.screen,
+      role: this.role,
+      seat: this.seat,
+      game: this.game,
+      phaseKind: this.phase.kind,
+      equippedCigaretteId: this.settings.cigaretteId,
+      nowMs: Date.now(),
+      smokeAiming: allowAlreadyAiming && this.smokeAimActive,
+    });
+    return hud.canSmoke;
+  }
+
+  private computeSmokeAimTarget(clientX?: number, clientY?: number): SmokeAimTarget {
+    const spec = this.currentTableSpec();
+    const camMode = this.cameraRig.mode;
+    const isFirstPersonCam = camMode === 'walk' || camMode === 'down';
+    if (isFirstPersonCam && this.role === 'player') {
+      this.stage.smokeViewmodel.getMouthEmitterWorldPos(this.stage.camera, this.smokeOriginVec);
+    } else if (this.seat !== null && this.stage.avatars.getMouthWorldPosition(this.seat, this.smokeOriginVec)) {
+      this.smokeOriginVec.y = Math.max(0.18, this.smokeOriginVec.y);
+    } else {
+      this.smokeOriginVec.copy(this.stage.camera.position);
+      this.smokeOriginVec.y = Math.max(0.25, this.smokeOriginVec.y - 0.12);
+    }
+
+    const rect = this.canvas.getBoundingClientRect();
+    let ndcX = 0;
+    let ndcY = 0;
+    if (
+      typeof clientX === 'number' &&
+      typeof clientY === 'number' &&
+      rect.width > 1 &&
+      rect.height > 1
+    ) {
+      ndcX = THREE.MathUtils.clamp(((clientX - rect.left) / rect.width) * 2 - 1, -1, 1);
+      ndcY = THREE.MathUtils.clamp(-((clientY - rect.top) / rect.height) * 2 + 1, -1, 1);
+    }
+    this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.stage.camera);
+    const ray = this.raycaster.ray;
+    const hit = ray.intersectPlane(this.bedPlane, this.tmpVec);
+    let tx: number;
+    let tz: number;
+    if (hit && ray.origin.distanceTo(hit) <= 9.0) {
+      tx = hit.x;
+      tz = hit.z;
+    } else {
+      tx = this.smokeOriginVec.x + ray.direction.x * 2.2;
+      tz = this.smokeOriginVec.z + ray.direction.z * 2.2;
+    }
+
+    const maxX = spec.hl + 0.05;
+    const maxZ = spec.hw + 0.05;
+    tx = THREE.MathUtils.clamp(tx, -maxX, maxX);
+    tz = THREE.MathUtils.clamp(tz, -maxZ, maxZ);
+
+    this.smokeDirVec.set(
+      tx - this.smokeOriginVec.x,
+      0.04 - this.smokeOriginVec.y,
+      tz - this.smokeOriginVec.z,
+    );
+    if (this.smokeDirVec.lengthSq() < 1e-5) {
+      this.smokeDirVec.set(Math.cos(this.cameraRig.walkYaw), -0.35, Math.sin(this.cameraRig.walkYaw));
+    }
+    this.smokeDirVec.normalize();
+
+    return {
+      originX: Number(this.smokeOriginVec.x.toFixed(4)),
+      originY: Number(this.smokeOriginVec.y.toFixed(4)),
+      originZ: Number(this.smokeOriginVec.z.toFixed(4)),
+      dirX: Number(this.smokeDirVec.x.toFixed(4)),
+      dirY: Number(this.smokeDirVec.y.toFixed(4)),
+      dirZ: Number(this.smokeDirVec.z.toFixed(4)),
+      targetX: Number(tx.toFixed(4)),
+      targetZ: Number(tz.toFixed(4)),
+    };
+  }
+
+  private enterSmokeAim(): boolean {
+    if (!this.canStartSmokeAim(false)) return false;
+    this.sound.unlock();
+    this.sound.playUiTick();
+    this.smokeAimActive = true;
+    this.stage.disruption.setSmokeReticle(
+      this.computeSmokeAimTarget(this.smokeAimPointer?.x, this.smokeAimPointer?.y),
+    );
+    this.syncHud();
+    return true;
+  }
+
+  private cancelSmokeAim(silent = false): void {
+    if (!this.smokeAimActive) return;
+    this.smokeAimActive = false;
+    this.stage.disruption.setSmokeReticle(null);
+    if (!silent) {
+      this.syncHud();
+    }
+  }
+
+  private confirmSmokeAim(): boolean {
+    if (!this.smokeAimActive) return false;
+    if (!this.canStartSmokeAim(true) || !this.game || !this.session?.disrupt) {
+      this.cancelSmokeAim(false);
+      return false;
+    }
+    const aim = this.computeSmokeAimTarget(this.smokeAimPointer?.x, this.smokeAimPointer?.y);
+    const sight = this.currentDisruptionSightline();
+    const shooterSeat = this.game.turn;
+    const shooterMotion = this.lastResolvedAvatars.find((r) => r.seat === shooterSeat);
+    const shooterActivity =
+      shooterSeat === this.seat && this.feather.active
+        ? 'feathering'
+        : shooterMotion?.activity;
+    const actorSeat = this.seat ?? 0;
+
+    this.smokeAimActive = false;
+    this.stage.disruption.setSmokeReticle(null);
+    this.disruption.startPredictedSmoke(actorSeat, performance.now() / 1000, this.avatarMotion, aim);
+    const ok = this.session.disrupt(
+      'smoke',
+      undefined,
+      undefined,
+      sight,
+      actorSeat,
+      shooterActivity,
+      aim,
+    );
+    if (!ok) {
+      this.disruption.cancelPredictedSmoke(actorSeat, this.avatarMotion);
+    }
+    this.syncHud();
+    return ok;
+  }
+
+  triggerDisruption(kind: DisruptionKind): boolean {
+    if (kind === 'smoke') {
+      return this.smokeAimActive ? this.confirmSmokeAim() : this.enterSmokeAim();
+    }
+    if (
+      !this.account.isLoggedIn() ||
+      this.paused ||
+      this.screen !== 'table' ||
+      this.hud.isHubOpen() ||
+      this.role !== 'player' ||
+      this.mode === 'exam' ||
+      this.mode === 'ghost' ||
+      this.mode === 'daily' ||
+      !this.game ||
+      !this.session?.disrupt ||
+      this.game.phase === 'over' ||
+      this.phase.kind === 'stroke' ||
+      this.phase.kind === 'frameOver' ||
+      this.phase.kind === 'decide'
+    ) {
+      return false;
+    }
+    if (this.mode !== 'practice' && this.seat !== null && this.game.turn === this.seat) {
+      return false;
+    }
+    this.cancelSmokeAim(true);
     this.sound.unlock();
     const sight = this.currentDisruptionSightline();
     const shooterSeat = this.game.turn;
@@ -1676,6 +1874,8 @@ export class SnookerApp {
       clearTimeout(this.emoteCooldownTimer);
       this.emoteCooldownTimer = null;
     }
+    this.smokeAimActive = false;
+    this.smokeAimPointer = null;
     this.resetAvatars(this.playerCount);
     this.disruption.clearTransient(this.stage);
     this.stage.effects.clearChalkPool();
@@ -2288,6 +2488,7 @@ export class SnookerApp {
         this.activeShotClock = room.shotClock ?? null;
         this.localClockPausedAt = null;
         this.lastShotClockTickKey = '';
+        this.smokeAimActive = false;
         this.disruption.clearTransient(this.stage);
         this.stage.effects.clearChalkPool();
         this.disruption.syncStates(
@@ -2308,6 +2509,8 @@ export class SnookerApp {
             }
           }
         }
+        this.avatarMotion.clearAllActions();
+        this.avatarMotion.syncLateJoinState(room.activeActions, room.activeEmotes, Date.now());
         const rivalName = this.pickRivalName(room.players, room.seat);
         if (rivalName) this.stage.setRivalName(rivalName);
         if (!room.state) {
@@ -2356,8 +2559,10 @@ export class SnookerApp {
         this.screen = 'table';
         this.rivalPose = null;
         this.clearAllStrokeOverrides();
+        this.smokeAimActive = false;
         this.avatarMotion.clearAllBuffers();
         this.avatarMotion.clearAllEmotes();
+        this.avatarMotion.clearAllActions();
         this.flukeApology.clear();
         this.seatHasNativePresence.clear();
         this.stage.effects.clearChalkPool();
@@ -2520,6 +2725,7 @@ export class SnookerApp {
         this.syncHud();
       },
       onDisruptRejected: (reason: string) => {
+        this.disruption.cancelPredictedSmoke(this.seat, this.avatarMotion);
         const msg =
           reason === 'cigarette_finished'
             ? '本局香烟已抽完掐灭，下局再点一根'
@@ -2533,6 +2739,7 @@ export class SnookerApp {
                     ? '对手短时间内已吃过烟雾，稍后再试'
                     : '当前无法执行干扰动作';
         this.hud.showToast(msg, 2200);
+        this.syncHud();
       },
       onChalk: (seat: number, chalk: number, chalkStock?: number) => {
         if (this.game && seat >= 0 && seat < this.game.chalk.length) {
@@ -3668,7 +3875,7 @@ export class SnookerApp {
   private addressBridgeHand(placement: BridgePlacement, liftOffset: number, tension: number): void {
     this.stage.bridgeHand.address(placement, liftOffset, tension, this.currentSpec().table);
     const acc = this.stage.bridgeHand.getAccessory();
-    const accCode = acc === 'none' ? 0 : acc === 'cigarette' ? 1 : acc === 'glove' ? 2 : acc === 'watch' ? 3 : 4;
+    const accCode = acc === 'none' ? 0 : acc === 'glove' ? 1 : acc === 'watch' ? 2 : 3;
     const postureCode = BRIDGE_POSTURE_CODE.get(placement.posture) ?? 0;
     const restBit = placement.usingRest ? 1 : 0;
     this.bridgeShadowSalt =
@@ -4304,6 +4511,7 @@ export class SnookerApp {
         phaseKind: this.phase.kind,
         equippedCigaretteId: this.settings.cigaretteId,
         nowMs: Date.now(),
+        smokeAiming: this.smokeAimActive,
       }),
     });
     this.syncChalkHud();
@@ -4443,6 +4651,11 @@ export class SnookerApp {
           }
           break;
         case 'tap':
+          if (this.smokeAimActive) {
+            this.smokeAimPointer = { x: action.x, y: action.y };
+            this.confirmSmokeAim();
+            break;
+          }
           if (this.chalkMotion.rubbing) {
             if (this.chalkMotion.triggerRhythm()) {
               this.sound.playUiTick();
@@ -4512,6 +4725,10 @@ export class SnookerApp {
         }
         if (this.chalkMotion.cancelable) {
           this.cancelChalk();
+          return;
+        }
+        if (this.smokeAimActive) {
+          this.cancelSmokeAim();
           return;
         }
         if (this.screen === 'table') {
@@ -4664,6 +4881,10 @@ export class SnookerApp {
     this.canvas.addEventListener('pointerdown', (ev) => {
       this.sound.unlock();
       if (!this.account.isLoggedIn() || this.paused || this.screen !== 'table' || this.hud.isHubOpen()) return;
+      if (ev.button === 2 && this.smokeAimActive) {
+        this.cancelSmokeAim();
+        return;
+      }
       const isTouch = ev.pointerType !== 'mouse';
       if (isTouch) this.hoveredBall = -1;
       const actions = this.gestures.onDown(toPointerSample(ev), this.pointerContext());
@@ -4678,6 +4899,9 @@ export class SnookerApp {
 
     this.canvas.addEventListener('pointermove', (ev) => {
       if (!this.account.isLoggedIn() || this.paused || this.screen !== 'table' || this.hud.isHubOpen()) return;
+      if (this.smokeAimActive) {
+        this.smokeAimPointer = { x: ev.clientX, y: ev.clientY };
+      }
       const isTouch = ev.pointerType !== 'mouse';
       if (isTouch) this.hoveredBall = -1;
       this.applyGestureActions(this.gestures.onMove(toPointerSample(ev), this.pointerContext()), isTouch);
@@ -4831,6 +5055,17 @@ export class SnookerApp {
     this.cameraRig.update(dt, cx, cz, this.aim, this.world, this.currentInHandZone());
 
     this.stepVisuals(dt);
+    let localSmokeEmitterPos: { x: number; y: number; z: number } | null = null;
+    if (this.screen === 'table' && this.role === 'player') {
+      const camMode = this.cameraRig.mode;
+      if (camMode === 'walk' || camMode === 'down') {
+        const p = this.stage.smokeViewmodel.getMouthEmitterWorldPos(this.stage.camera, this.smokeOriginVec);
+        localSmokeEmitterPos = { x: p.x, y: p.y, z: p.z };
+      } else if (this.seat !== null) {
+        const p = this.stage.avatars.getMouthWorldPosition(this.seat, this.smokeOriginVec);
+        if (p) localSmokeEmitterPos = { x: p.x, y: p.y, z: p.z };
+      }
+    }
     this.disruption.update({
       dt,
       nowSec: now / 1000,
@@ -4845,7 +5080,9 @@ export class SnookerApp {
       stage: this.stage,
       playerCount: this.playerCount,
       muteOpponentEmotes: this.settings.muteOpponentEmotes,
+      avatarMotion: this.avatarMotion,
       resolvedAvatars: this.lastResolvedAvatars,
+      localSmokeEmitterPos,
       sound: this.sound,
       onToast: (msg, ms) => this.hud.showToast(msg, ms),
       onSyncHud: () => this.syncHud(),
@@ -5577,6 +5814,51 @@ export class SnookerApp {
     const sway = { idleClock: this.idleClock, ...this.cameraRig.getWalkSway() };
     const downBlend = this.cameraRig.getDownBlend();
 
+    const cigState = this.disruption.getLocalCigaretteState(
+      this.seat,
+      this.settings.cigaretteId,
+      this.activeSetupMode,
+    );
+    const camMode = this.cameraRig.mode;
+    const isChallengeMode =
+      this.mode === 'exam' || this.mode === 'ghost' || this.mode === 'daily';
+    const isFirstPersonCam = camMode === 'walk' || camMode === 'down';
+    const isFollowingOwnShot =
+      this.phase.kind === 'stroke' &&
+      this.strokeFollowStarted &&
+      !this.isWatchingOtherStroke(this.phase.seat, this.phase.replay);
+    const showSmokeVm =
+      this.screen === 'table' &&
+      this.role === 'player' &&
+      !isChallengeMode &&
+      isFirstPersonCam &&
+      !isFollowingOwnShot &&
+      !cigState.stubbedOut &&
+      cigState.lengthNorm > 0.05;
+    const localAction = this.seat !== null ? this.avatarMotion.getActiveAction(this.seat) : null;
+    const smokeElapsedSec = localAction?.kind === 'smoke' ? localAction.elapsed : null;
+    this.stage.smokeViewmodel.update({
+      camera: this.stage.camera,
+      visible: showSmokeVm,
+      brandId: cigState.brandId,
+      lengthNorm: cigState.lengthNorm,
+      stubbedOut: cigState.stubbedOut,
+      smokeElapsedSec,
+      aimingBlend: downBlend,
+      timeSec: this.idleClock,
+    });
+    if (this.smokeAimActive) {
+      if (this.paused || this.screen !== 'table' || this.hud.isHubOpen() || !this.canStartSmokeAim(true)) {
+        this.cancelSmokeAim(false);
+      } else {
+        this.stage.disruption.setSmokeReticle(
+          this.computeSmokeAimTarget(this.smokeAimPointer?.x, this.smokeAimPointer?.y),
+        );
+      }
+    } else {
+      this.stage.disruption.setSmokeReticle(null);
+    }
+
     if (chalkActive && chalkFrame) {
       let restPose: CuePose | null = null;
       if (this.phase.kind === 'aim' && this.phase.stance === 'down') {
@@ -5617,7 +5899,7 @@ export class SnookerApp {
         0.09,
         carryRest,
       );
-      this.stage.setFirstPersonViewmodelMode({ cue: true, hand: true, fovBlend: 0 });
+      this.stage.setFirstPersonViewmodelMode({ cue: true, hand: true, smoke: showSmokeVm, fovBlend: 0 });
       this.camRight.set(1, 0, 0).applyQuaternion(this.stage.camera.quaternion).normalize();
       this.camUp.set(0, 1, 0).applyQuaternion(this.stage.camera.quaternion).normalize();
       const chalkColor = this.stage.cue.getChalkColor();
@@ -5724,19 +6006,19 @@ export class SnookerApp {
         if (this.cameraRig.mode === 'walk') {
           if (downBlend > 0.01) {
             this.stage.cue.addressBlendedCarryToTable(this.stage.camera, sway, tablePose, downBlend);
-            this.stage.setFirstPersonViewmodelMode({ cue: downBlend < 0.85, hand: false, fovBlend: downBlend });
+            this.stage.setFirstPersonViewmodelMode({ cue: downBlend < 0.85, hand: false, smoke: showSmokeVm, fovBlend: downBlend });
           } else {
             this.stage.cue.addressCarryViewmodel(this.stage.camera, sway);
-            this.stage.setFirstPersonViewmodelMode({ cue: true, hand: false, fovBlend: 0 });
+            this.stage.setFirstPersonViewmodelMode({ cue: true, hand: false, smoke: showSmokeVm, fovBlend: 0 });
           }
           this.stage.bridgeHand.hide();
         } else if (this.cameraRig.mode === 'down') {
           if (downBlend < 0.99) {
             this.stage.cue.addressBlendedCarryToTable(this.stage.camera, sway, tablePose, downBlend);
-            this.stage.setFirstPersonViewmodelMode({ cue: downBlend < 0.85, hand: false, fovBlend: downBlend });
+            this.stage.setFirstPersonViewmodelMode({ cue: downBlend < 0.85, hand: false, smoke: showSmokeVm, fovBlend: downBlend });
           } else {
             this.stage.cue.address(tablePose);
-            this.stage.setFirstPersonViewmodelMode({ cue: false, hand: false, fovBlend: 1 });
+            this.stage.setFirstPersonViewmodelMode({ cue: false, hand: false, smoke: showSmokeVm, fovBlend: 1 });
           }
 
           if (downBlend >= 0.72) {
@@ -5774,7 +6056,7 @@ export class SnookerApp {
         } else {
           this.stage.cue.address(tablePose);
           this.stage.bridgeHand.hide();
-          this.stage.setFirstPersonViewmodelMode({ cue: false, hand: false });
+          this.stage.setFirstPersonViewmodelMode({ cue: false, hand: false, smoke: showSmokeVm });
         }
       }
 
@@ -5836,24 +6118,26 @@ export class SnookerApp {
         this.stage.effects.setAimGuide(false);
       }
 
-      if (this.mode === 'online' && this.role === 'player' && this.session) {
+      if (this.role === 'player' && this.seat !== null && !this.isSoloMode()) {
         const [ex, ey, ez] = this.cameraRig.getEyePosition();
         const chVal = chalkActive && chalkFrame ? Number(chalkFrame.rubPhase.toFixed(3)) : undefined;
-        this.session.sendPose({
-          m: this.phase.stance === 'down' ? 1 : 0,
-          ex,
-          ey,
-          ez,
-          cx,
-          cz,
-          dx,
-          dz,
-          el: this.aim.el,
-          oa: this.aim.oa,
-          ob: this.aim.ob,
-          pull: this.phase.pull,
-          ...(chVal !== undefined ? { ch: chVal } : {}),
-        });
+        if (this.mode === 'online' && this.session) {
+          this.session.sendPose({
+            m: this.phase.stance === 'down' ? 1 : 0,
+            ex,
+            ey,
+            ez,
+            cx,
+            cz,
+            dx,
+            dz,
+            el: this.aim.el,
+            oa: this.aim.oa,
+            ob: this.aim.ob,
+            pull: this.phase.pull,
+            ...(chVal !== undefined ? { ch: chVal } : {}),
+          });
+        }
         const aimActivity: AvatarActivity = chalkActive
           ? 'chalking'
           : this.feather.active
@@ -5874,7 +6158,12 @@ export class SnookerApp {
               ? this.cameraRig.walkPos.z
               : cz - dz * 1.32;
         const pYaw = wrapAngle(this.phase.stance === 'walk' ? this.cameraRig.walkYaw : this.aim.yaw);
-        this.session.sendPresence({
+        const aimDx = this.phase.stance === 'walk' ? Number(Math.cos(pYaw).toFixed(4)) : dx;
+        const aimDz = this.phase.stance === 'walk' ? Number(Math.sin(pYaw).toFixed(4)) : dz;
+        const aimLp = Number(
+          (this.phase.stance === 'down' ? -this.aim.el : this.cameraRig.walkPitch).toFixed(3),
+        );
+        const aimPresence: SeatPresence = {
           m: aimActivity,
           x: px,
           z: pz,
@@ -5882,16 +6171,22 @@ export class SnookerApp {
           ey,
           cx,
           cz,
-          dx,
-          dz,
+          dx: aimDx,
+          dz: aimDz,
           el: this.aim.el,
           oa: this.aim.oa,
           ob: this.aim.ob,
           pull: this.phase.pull,
+          lp: aimLp,
+          hg: this.settings.handGesture,
           ...(chVal !== undefined ? { ch: chVal } : {}),
           ...(this.currentUsingRest ? { rest: true } : {}),
           seq: ++this.presenceSeq,
-        });
+        };
+        this.avatarMotion.pushPresence(this.seat, aimPresence, performance.now() / 1000);
+        if (this.mode === 'online' && this.session) {
+          this.session.sendPresence(aimPresence);
+        }
       }
     } else {
       this.idleAimSeconds = 0;
@@ -5906,20 +6201,20 @@ export class SnookerApp {
         if (showWalkCarry) {
           this.stage.cue.addressCarryViewmodel(this.stage.camera, sway);
           this.stage.bridgeHand.hide();
-          this.stage.setFirstPersonViewmodelMode({ cue: true, hand: false, fovBlend: 0 });
+          this.stage.setFirstPersonViewmodelMode({ cue: true, hand: false, smoke: showSmokeVm, fovBlend: 0 });
         } else if (this.phase.kind !== 'stroke') {
           this.stage.cue.hide();
           this.stage.bridgeHand.hide();
-          this.stage.setFirstPersonViewmodelMode({ cue: false, hand: false });
+          this.stage.setFirstPersonViewmodelMode({ cue: false, hand: false, smoke: showSmokeVm });
         } else {
-          this.stage.setFirstPersonViewmodelMode({ cue: false, hand: false });
+          this.stage.setFirstPersonViewmodelMode({ cue: false, hand: false, smoke: showSmokeVm });
         }
         if (this.phase.kind !== 'stroke') {
           this.stage.effects.setAimGuide(false);
         }
       }
 
-      if (this.mode === 'online' && this.role === 'player' && this.session) {
+      if (this.role === 'player' && this.seat !== null && !this.isSoloMode()) {
         const walkX = this.cameraRig.walkPos.x;
         const walkZ = this.cameraRig.walkPos.z;
         const nowWalkMs = performance.now();
@@ -5930,12 +6225,16 @@ export class SnookerApp {
         const walkMoved = walkMovedRaw || nowWalkMs < this.walkMoveHoldUntil;
         this.lastLocalWalkX = walkX;
         this.lastLocalWalkZ = walkZ;
+        const lookYaw = wrapAngle(this.cameraRig.walkYaw);
+        const lookDx = Number(Math.cos(lookYaw).toFixed(4));
+        const lookDz = Number(Math.sin(lookYaw).toFixed(4));
+        const lookPitch = Number(this.cameraRig.walkPitch.toFixed(3));
+        const nowPresenceSec = nowWalkMs / 1000;
 
         if (
           this.phase.kind === 'wait' ||
           (this.phase.kind === 'stroke' && this.phase.seat !== this.seat && !this.phase.replay)
         ) {
-          const [ex, ey, ez] = this.cameraRig.getEyePosition();
           const [cx, cz] = this.activeCueXZ();
           const chVal = chalkActive && chalkFrame ? Number(chalkFrame.rubPhase.toFixed(3)) : undefined;
           const isWalkingView =
@@ -5947,43 +6246,52 @@ export class SnookerApp {
                 ? 'walking'
                 : 'standing'
               : 'seated';
-          const px = walkX;
-          const pz = walkZ;
-          const pey = this.cameraRig.walkPos.y;
-          this.session.sendPresence({
+          const waitPresence: SeatPresence = {
             m: waitActivity,
-            x: px,
-            z: pz,
-            yaw: wrapAngle(this.cameraRig.walkYaw),
-            ey: pey,
+            x: walkX,
+            z: walkZ,
+            yaw: lookYaw,
+            ey: this.cameraRig.walkPos.y,
             cx,
             cz,
-            dx: 1,
-            dz: 0,
+            dx: lookDx,
+            dz: lookDz,
             el: 0.04,
             oa: 0,
             ob: 0,
             pull: 0,
+            lp: lookPitch,
+            hg: this.settings.handGesture,
             ...(chVal !== undefined ? { ch: chVal } : {}),
             seq: ++this.presenceSeq,
-          });
+          };
+          this.avatarMotion.pushPresence(this.seat, waitPresence, nowPresenceSec);
+          if (this.mode === 'online' && this.session) {
+            this.session.sendPresence(waitPresence);
+          }
         } else if (this.phase.kind === 'place') {
-          this.session.sendPresence({
+          const placePresence: SeatPresence = {
             m: 'standing',
             x: walkX,
             z: walkZ,
-            yaw: wrapAngle(this.cameraRig.walkYaw),
+            yaw: lookYaw,
             ey: this.cameraRig.walkPos.y,
             cx: this.phase.x,
             cz: this.phase.z,
-            dx: 1,
-            dz: 0,
+            dx: lookDx,
+            dz: lookDz,
             el: 0.04,
             oa: 0,
             ob: 0,
             pull: 0,
+            lp: lookPitch,
+            hg: this.settings.handGesture,
             seq: ++this.presenceSeq,
-          });
+          };
+          this.avatarMotion.pushPresence(this.seat, placePresence, nowPresenceSec);
+          if (this.mode === 'online' && this.session) {
+            this.session.sendPresence(placePresence);
+          }
         }
       }
     }
@@ -6011,6 +6319,9 @@ export class SnookerApp {
 
   private stepAvatars(dt: number): void {
     if (this.screen !== 'table' || !this.game || this.isSoloMode()) {
+      if (this.screen === 'table' && this.game) {
+        this.avatarMotion.stepActionsOnly(dt);
+      }
       this.stage.avatars.hideAll();
       this.stage.balls.clearCuePreview();
       this.lastResolvedAvatars = [];

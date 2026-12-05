@@ -14,6 +14,7 @@ import {
   INITIAL_RATING,
   INITIAL_RD,
   MAX_RECENT_RECORD_IDS,
+  MEME_USERNAMES,
   MIN_RATING,
   MIN_RD,
   PROFILE_SCHEMA_VERSION,
@@ -89,38 +90,58 @@ test('normalizeUsername handles Chinese, whitespace, control characters, length 
   }
 });
 
-test('generateRandomUsername produces valid 6-digit player names and respects exclude and deterministic rng', () => {
+test('MEME_USERNAMES contains 1,000 unique normalized usernames within NAME_MAX', () => {
+  assert.equal(MEME_USERNAMES.length, 1000);
+  const seenKeys = new Set<string>();
+  for (const name of MEME_USERNAMES) {
+    const norm = normalizeUsername(name);
+    assert.ok(norm, `invalid meme username: ${name}`);
+    assert.equal(norm.username, name);
+    assert.ok(Array.from(name).length <= NAME_MAX, `username exceeds NAME_MAX: ${name}`);
+    assert.equal(seenKeys.has(norm.key), false, `duplicate meme username key: ${name}`);
+    seenKeys.add(norm.key);
+  }
+  assert.equal(seenKeys.size, 1000);
+});
+
+test('generateRandomUsername draws from MEME_USERNAMES and respects single/multi exclude and deterministic rng', () => {
   for (let i = 0; i < 40; i++) {
     const name = generateRandomUsername();
-    assert.match(name, /^球手\d{6}$/);
+    assert.ok(MEME_USERNAMES.includes(name));
     assert.ok(Array.from(name).length <= NAME_MAX);
     assert.equal(normalizeUsername(name)?.username, name);
     assert.doesNotMatch(name, /^Player [1-3]$/i);
+    assert.doesNotMatch(name, /^球手\d{6}$/);
   }
 
-  assert.equal(generateRandomUsername({ rng: () => 0 }), '球手100000');
-  assert.equal(generateRandomUsername({ rng: () => 0.5 }), '球手550000');
-  assert.equal(generateRandomUsername({ rng: () => 1 - Number.EPSILON }), '球手999999');
-  assert.equal(generateRandomUsername({ rng: () => Number.NaN }), '球手100000');
-  assert.equal(generateRandomUsername({ rng: () => -0.25 }), '球手100000');
-  assert.equal(generateRandomUsername({ rng: () => 2.5 }), '球手999999');
+  assert.equal(generateRandomUsername({ rng: () => 0 }), MEME_USERNAMES[0]);
+  assert.equal(generateRandomUsername({ rng: () => 0.5 }), MEME_USERNAMES[500]);
+  assert.equal(generateRandomUsername({ rng: () => 1 - Number.EPSILON }), MEME_USERNAMES[999]);
+  assert.equal(generateRandomUsername({ rng: () => Number.NaN }), MEME_USERNAMES[0]);
+  assert.equal(generateRandomUsername({ rng: () => -0.25 }), MEME_USERNAMES[0]);
+  assert.equal(generateRandomUsername({ rng: () => 2.5 }), MEME_USERNAMES[999]);
 
   const values = [0.25, 0.25, 0.75];
   let idx = 0;
   const seqRng = () => values[Math.min(idx++, values.length - 1)];
   const excluded = generateRandomUsername({ rng: () => 0.25 });
-  assert.equal(excluded, '球手325000');
+  assert.equal(excluded, MEME_USERNAMES[250]);
   const rerolled = generateRandomUsername({ rng: seqRng, exclude: `  ${excluded}  ` });
-  assert.equal(rerolled, '球手775000');
+  assert.equal(rerolled, MEME_USERNAMES[750]);
   assert.notEqual(rerolled, excluded);
 
-  const fallback = generateRandomUsername({ rng: () => 0, exclude: '球手100000' });
-  assert.equal(fallback, '球手100001');
-  assert.match(fallback, /^球手\d{6}$/);
-  assert.notEqual(fallback, '球手100000');
+  const fallback = generateRandomUsername({ rng: () => 0, exclude: MEME_USERNAMES[0] });
+  assert.equal(fallback, MEME_USERNAMES[1]);
+  assert.notEqual(fallback, MEME_USERNAMES[0]);
 
-  const wrapFallback = generateRandomUsername({ rng: () => 1, exclude: '球手999999' });
-  assert.equal(wrapFallback, '球手100000');
+  const wrapFallback = generateRandomUsername({ rng: () => 1, exclude: MEME_USERNAMES[999] });
+  assert.equal(wrapFallback, MEME_USERNAMES[0]);
+
+  const multiExcluded = generateRandomUsername({
+    rng: () => 0,
+    exclude: [MEME_USERNAMES[0], MEME_USERNAMES[1]],
+  });
+  assert.equal(multiExcluded, MEME_USERNAMES[2]);
 });
 
 test('userKeyToFileSlug is deterministic lowercase UTF-8 hex and distinct for different keys', () => {
@@ -163,7 +184,7 @@ test('default v2 profile starts at schemaVersion 2, 500 chips, 24 achievements a
 
   assert.equal(CUE_STYLES.length, 6);
   assert.equal(HAND_GESTURES.length, 4);
-  assert.equal(HAND_ACCESSORIES.length, 5);
+  assert.equal(HAND_ACCESSORIES.length, 4);
 
   assert.deepEqual(unlocks.cues.filter((c) => c.unlocked).map((c) => c.id), ['classic']);
   assert.deepEqual(unlocks.breakCues.filter((c) => c.unlocked).map((c) => c.id), ['house_break']);
@@ -788,7 +809,7 @@ test('applyLoadoutPatch enforces unlocks across all 8 slots and sanitizeLoadout 
   ).profile;
   const equipped = applyLoadoutPatch(
     unlocked,
-    { cueStyle: 'maple', handGesture: 'closed-loop', bridgeAccessory: 'cigarette' },
+    { cueStyle: 'maple', handGesture: 'closed-loop', bridgeAccessory: 'glove' },
     3_000,
   );
   assert.equal(equipped.ok, true);
@@ -797,11 +818,17 @@ test('applyLoadoutPatch enforces unlocks across all 8 slots and sanitizeLoadout 
       ...DEFAULT_LOADOUT,
       cueStyle: 'maple',
       handGesture: 'closed-loop',
-      bridgeAccessory: 'cigarette',
+      bridgeAccessory: 'glove',
     });
     assert.equal(isGestureUnlocked(equipped.unlocks, 'closed-loop'), true);
-    assert.equal(isAccessoryUnlocked(equipped.unlocks, 'cigarette'), true);
+    assert.equal(isAccessoryUnlocked(equipped.unlocks, 'glove'), true);
   }
+
+  const legacyWithCig = JSON.parse(JSON.stringify(unlocked)) as Record<string, unknown>;
+  (legacyWithCig.loadout as Record<string, unknown>).bridgeAccessory = 'cigarette';
+  const migrated = parseStoredProfile(legacyWithCig);
+  assert.ok(migrated !== null);
+  assert.equal(migrated.loadout.bridgeAccessory, 'none');
 });
 
 test('persisted achievement remains unlocked in computeUnlockSnapshot even if stats are adjusted downward', () => {

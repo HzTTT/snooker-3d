@@ -14,6 +14,7 @@ import type { SightlineQuery } from '../src/game/smartZones.ts';
 import { HUMANOID_BONES, solveAvatarKinematics } from '../src/render/avatarKinematics.ts';
 import {
   AvatarPool,
+  MAX_AVATAR_SEATS,
   applyBayerDitherShader,
   computeAvatarFade,
   shouldAvatarCastShadow,
@@ -586,6 +587,40 @@ test('QA regressions: extreme corner usingRest broadcast camera stays opaque, of
     for (const mat of pool.getEnvMaterials()) {
       assert.equal(mat.envMap, null, 'clearEnvMap clears all material envMap refs');
     }
+  } finally {
+    pool.dispose();
+  }
+});
+
+test('AvatarPool supports 4 players with 4 distinct waistcoat colors and correct player/spectator visibility', () => {
+  assert.equal(MAX_AVATAR_SEATS, 4);
+  const pool = new AvatarPool('standard', 0.5, 'medium');
+  try {
+    const players: PlayerInfo[] = [
+      { name: 'P1', online: true, ready: true, cueStyle: 'classic' },
+      { name: 'P2', online: true, ready: true, cueStyle: 'maple' },
+      { name: 'P3', online: true, ready: true, cueStyle: 'rosewood' },
+      { name: 'P4', online: true, ready: true, cueStyle: 'carbon' },
+    ];
+
+    pool.syncPlayers(players, 0);
+    assert.equal(pool.getVisibleCount(), 3, 'player view hides own seat and shows 3 opponents');
+    assert.equal(pool.getSeat(0)!.isVisible(), false);
+    assert.equal(pool.getSeat(1)!.isVisible(), true);
+    assert.equal(pool.getSeat(2)!.isVisible(), true);
+    assert.equal(pool.getSeat(3)!.isVisible(), true);
+
+    pool.syncPlayers(players, null);
+    assert.equal(pool.getVisibleCount(), 4, 'spectator view shows all 4 seats');
+
+    const waistcoatColors = new Set<number>();
+    for (let i = 0; i < 4; i++) {
+      const seat = pool.getSeat(i)!;
+      const spineMesh = seat.getBoneNode('spine').children[0] as THREE.Mesh;
+      const mat = spineMesh.material as THREE.MeshStandardMaterial;
+      waistcoatColors.add(mat.color.getHex());
+    }
+    assert.equal(waistcoatColors.size, 4, 'all 4 seats must have distinct waistcoat colors');
   } finally {
     pool.dispose();
   }

@@ -818,7 +818,13 @@ test('3-player Lobby handles creation, incremental joins, pose broadcast, rejoin
   assert.deepEqual(a.take('error'), { t: 'error', code: 'bad' });
   say(lobby, a, { t: 'create', v: PROTOCOL, name: 'A', bestOf: 3, variant: 'chinese8', playerCount: 3 });
   assert.deepEqual(a.take('error'), { t: 'error', code: 'bad' });
-  say(lobby, a, { t: 'create', v: PROTOCOL, name: 'A', bestOf: 3, variant: 'chase9', playerCount: 4 });
+  say(lobby, a, { t: 'create', v: PROTOCOL, name: 'A', bestOf: 3, variant: 'snooker', playerCount: 4 });
+  assert.deepEqual(a.take('error'), { t: 'error', code: 'bad' });
+  say(lobby, a, { t: 'create', v: PROTOCOL, name: 'A', bestOf: 3, variant: 'chinese8', playerCount: 4 });
+  assert.deepEqual(a.take('error'), { t: 'error', code: 'bad' });
+  say(lobby, a, { t: 'create', v: PROTOCOL, name: 'A', bestOf: 3, variant: 'cards', playerCount: 4 });
+  assert.deepEqual(a.take('error'), { t: 'error', code: 'bad' });
+  say(lobby, a, { t: 'create', v: PROTOCOL, name: 'A', bestOf: 3, variant: 'chase9', playerCount: 5 });
   assert.deepEqual(a.take('error'), { t: 'error', code: 'bad' });
 
   say(lobby, a, { t: 'create', v: PROTOCOL, name: '甲', bestOf: 3, variant: 'chase9', playerCount: 3 });
@@ -1013,4 +1019,189 @@ test('JOY Gold Leg unifies 9ft table specs and drops firm pocket shots cleanly w
       }
     }
   }
+});
+
+test('4-player Chase-Score 9/6/4 rules and Match: goldenBall, bigGold, smallGold, standard wins, fouls, 3-foul, concede, carry, tiebreak', () => {
+  for (const [variant, minRails, money] of [
+    ['chase9', 4, 9],
+    ['chase6', 3, 6],
+    ['chase4', 2, 4],
+  ] as const) {
+    assert.ok(getVariant(variant).supportedPlayers.includes(4));
+    const s = activeState(variant, 4);
+    assert.equal(s.scores.length, 4);
+    assert.deepEqual(ballsOn(s), [1]);
+
+    const shortBreak = applyShot(s, -1, poolOutcome(s, { firstHit: 1, breakRailCount: minRails - 1 }));
+    assert.equal(shortBreak.calls[0].k, 'chaseFoul');
+    assert.deepEqual(shortBreak.state.scores, [-1, 1, 0, 0]);
+    assert.equal(shortBreak.state.turn, 1);
+
+    const gold = applyShot(s, -1, poolOutcome(s, { firstHit: 1, potted: [money] }));
+    assert.equal(gold.state.phase, 'over');
+    assert.equal(gold.state.lastChaseKind, 'goldenBall');
+    assert.deepEqual(gold.state.lastDeltas, [30, -10, -10, -10]);
+    assert.deepEqual(gold.state.scores, [30, -10, -10, -10]);
+    assert.equal(gold.state.scores.reduce((a, b) => a + b, 0), 0);
+  }
+
+  let big = activeState('chase4', 4);
+  big = applyShot(big, -1, poolOutcome(big, { firstHit: 1, potted: [1, 2, 3] })).state;
+  const bigWin = applyShot(big, -1, poolOutcome(big, { firstHit: 4, potted: [4] }));
+  assert.equal(bigWin.state.lastChaseKind, 'bigGold');
+  assert.deepEqual(bigWin.state.scores, [30, -10, -10, -10]);
+  assert.equal(bigWin.state.scores.reduce((a, b) => a + b, 0), 0);
+
+  let small = activeState('chase4', 4);
+  small = applyShot(small, -1, poolOutcome(small, { firstHit: 1, breakRailCount: 2 })).state;
+  assert.equal(small.turn, 1);
+  small = applyShot(small, -1, poolOutcome(small, { firstHit: 1, potted: [1, 2, 3] })).state;
+  const smallWin = applyShot(small, -1, poolOutcome(small, { firstHit: 4, potted: [4] }));
+  assert.equal(smallWin.state.lastChaseKind, 'smallGold');
+  assert.deepEqual(smallWin.state.scores, [-7, 21, -7, -7]);
+  assert.equal(smallWin.state.scores.reduce((a, b) => a + b, 0), 0);
+
+  for (const winner of [0, 1, 2, 3]) {
+    const st = activeState('chase4', 4);
+    st.shotNo = 4;
+    st.turn = winner;
+    st.turnChanges = 4;
+    st.on[1] = false;
+    st.on[2] = false;
+    st.on[3] = false;
+    const res = applyShot(st, -1, poolOutcome(st, { firstHit: 4, potted: [4] }));
+    const upstream = (winner + 3) % 4;
+    const expected = [0, 0, 0, 0];
+    expected[winner] = 4;
+    expected[upstream] = -4;
+    assert.deepEqual(res.state.scores, expected, `4P standard win by seat ${winner}`);
+    assert.equal(res.state.lastChaseKind, 'standard');
+    assert.equal(res.state.scores.reduce((a, b) => a + b, 0), 0);
+  }
+
+  let foulState = activeState('chase6', 4);
+  foulState.shotNo = 3;
+  foulState.turn = 3;
+  const foulRes = applyShot(foulState, -1, poolOutcome(foulState, { firstHit: 2 }));
+  assert.deepEqual(foulRes.state.scores, [1, 0, 0, -1]);
+  assert.equal(foulRes.state.turn, 0, 'foul wraps from seat 3 to seat 0');
+
+  foulState = foulRes.state;
+  foulState.turn = 3;
+  foulState = applyShot(foulState, -1, poolOutcome(foulState, { firstHit: 2 })).state;
+  foulState.turn = 3;
+  const threeFoul = applyShot(foulState, -1, poolOutcome(foulState, { firstHit: 2 }));
+  assert.equal(threeFoul.state.phase, 'over');
+  assert.equal(threeFoul.state.winner, 0);
+  assert.equal(threeFoul.state.lastChaseKind, 'threeFouls');
+  assert.deepEqual(threeFoul.state.lastDeltas, [4, 0, 0, -4]);
+  assert.equal(threeFoul.state.scores.reduce((a, b) => a + b, 0), 0);
+
+  const m = new Match(3, 29, { variant: 'chase9', playerCount: 4 });
+  assert.equal(m.playerCount, 4);
+  assert.equal(m.state.scores.length, 4);
+
+  const r1 = m.concede(0);
+  assert.ok(r1);
+  assert.deepEqual(r1.state.scores, [-4, 4, 0, 0]);
+  assert.equal(r1.state.winner, 1);
+
+  const rack2 = m.next();
+  assert.ok(rack2);
+  assert.equal(rack2.frameNo, 2);
+  assert.equal(rack2.turn, 1, 'rack winner breaks next');
+  assert.deepEqual(rack2.scores, [-4, 4, 0, 0], 'scores carry across racks');
+
+  m.concede(1);
+  assert.deepEqual(m.state.scores, [-4, 0, 4, 0]);
+  const rack3 = m.next();
+  assert.ok(rack3);
+  assert.equal(rack3.turn, 2);
+
+  m.concede(0);
+  assert.deepEqual(m.state.scores, [-8, 4, 4, 0]);
+  assert.equal(m.winner, -1, 'two of four tied for 1st triggers tiebreak rack');
+
+  const tb = m.next();
+  assert.ok(tb);
+  assert.equal(tb.frameNo, 4);
+  m.concede(1);
+  assert.deepEqual(m.state.scores, [-8, 0, 8, 0]);
+  assert.equal(m.winner, 2);
+  assert.equal(m.state.scores.reduce((a, b) => a + b, 0), 0);
+});
+
+test('4-player Chase Lobby handles 1..4 joins, 5th full reject, pose/presence broadcast, and spectator non-blocking next', () => {
+  const clock = { now: 1_000_000 };
+  const lobby = new Lobby(() => clock.now);
+  const p0 = new Peer();
+  const p1 = new Peer();
+  const p2 = new Peer();
+  const p3 = new Peer();
+  const p4 = new Peer();
+  const spec = new Peer();
+
+  say(lobby, p0, { t: 'create', v: PROTOCOL, name: '甲', bestOf: 3, variant: 'chase9', playerCount: 4 });
+  const r0 = p0.take('room');
+  assert.equal(r0.variant, 'chase9');
+  assert.equal(r0.playerCount, 4);
+  assert.equal(r0.players.length, 4);
+  assert.equal(r0.state, null);
+
+  say(lobby, spec, { t: 'spectate', v: PROTOCOL, name: '观赛员', code: r0.code });
+  assert.equal(spec.take('room').state, null);
+
+  say(lobby, p1, { t: 'join', v: PROTOCOL, name: '乙', code: r0.code });
+  assert.equal(p1.take('room').state, null);
+
+  say(lobby, p2, { t: 'join', v: PROTOCOL, name: '丙', code: r0.code });
+  assert.equal(p2.take('room').state, null);
+  p0.inbox.length = 0;
+  p1.inbox.length = 0;
+  p2.inbox.length = 0;
+  spec.inbox.length = 0;
+
+  say(lobby, p3, { t: 'join', v: PROTOCOL, name: '丁', code: r0.code });
+  const s0 = p0.take('room');
+  const s1 = p1.take('room');
+  const s2 = p2.take('room');
+  const s3 = p3.take('room');
+  const sSpec = spec.take('room');
+  assert.ok(s0.state && s1.state && s2.state && s3.state && sSpec.state);
+  assert.equal(s3.seat, 3);
+  assert.equal(s0.state.playerCount, 4);
+  assert.deepEqual(sSpec.state, s0.state);
+
+  say(lobby, p4, { t: 'join', v: PROTOCOL, name: '戊', code: r0.code });
+  assert.deepEqual(p4.take('error'), { t: 'error', code: 'full' });
+
+  const pose: Pose = { m: 1, ex: 0, ey: 1.5, ez: 1.8, cx: -0.6, cz: 0, dx: 1, dz: 0, el: 0.04, oa: 0, ob: 0, pull: 0.05 };
+  say(lobby, p1, { t: 'pose', p: pose });
+  assert.deepEqual(p0.take('pose'), { t: 'pose', seat: 1, p: pose });
+  assert.deepEqual(p2.take('pose'), { t: 'pose', seat: 1, p: pose });
+  assert.deepEqual(p3.take('pose'), { t: 'pose', seat: 1, p: pose });
+  assert.deepEqual(spec.take('pose'), { t: 'pose', seat: 1, p: pose });
+  assert.equal(p1.inbox.length, 0);
+
+  say(lobby, p0, {
+    t: 'presence',
+    p: { m: 'standing', x: -2.1, z: 0.4, yaw: 0.2, ey: 1.5, cx: -0.6, cz: 0, dx: 1, dz: 0, el: 0.04, oa: 0, ob: 0, pull: 0 },
+  });
+  assert.equal(p1.take('presence').seat, 0);
+  assert.equal(p2.take('presence').seat, 0);
+  assert.equal(p3.take('presence').seat, 0);
+  assert.equal(spec.take('presence').seat, 0);
+
+  say(lobby, p0, { t: 'concede' });
+  assert.equal(spec.take('update').state.phase, 'over');
+
+  say(lobby, p0, { t: 'next' });
+  say(lobby, p1, { t: 'next' });
+  say(lobby, p2, { t: 'next' });
+  assert.ok(!spec.inbox.some((m) => m.t === 'frame'), 'rack waits until all 4 players ready');
+
+  say(lobby, p3, { t: 'next' });
+  const rack2 = spec.take('frame');
+  assert.equal(rack2.state.frameNo, 2);
+  assert.equal(rack2.state.playerCount, 4);
 });

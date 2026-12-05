@@ -41,7 +41,7 @@ import type {
 } from '../shared/progression.ts';
 import type { GameVariant } from '../shared/variants.ts';
 
-const DEFAULT_PLAYER_NAME = /^Player [1-3]$/i;
+const DEFAULT_PLAYER_NAME = /^Player [1-4]$/i;
 
 export type LoadoutUpdateResult =
   | { ok: true; view: UserProfileView }
@@ -50,6 +50,10 @@ export type LoadoutUpdateResult =
 export type ProgressRecordResult =
   | { ok: true; result: ProgressApplyResult }
   | { ok: false; status: 400 | 403 | 404 | 409; error: string; message?: string };
+
+export type RenameUserResult =
+  | { ok: true; view: UserProfileView; previousKey: UserKey; previousUsername: string }
+  | { ok: false; status: 400 | 404 | 409; error: 'invalid_username' | 'not_found' | 'username_taken' };
 
 export interface OnlineMatchSeat {
   readonly name: string;
@@ -106,6 +110,71 @@ export class ProfileStore {
     if (!normalized) return null;
     const profile = this.profiles.get(normalized.key);
     return profile ? toView(profile) : null;
+  }
+
+  renameUser(rawCurrentUsername: unknown, rawNewUsername: unknown): RenameUserResult {
+    const currentNorm = normalizeUsername(rawCurrentUsername);
+    const nextNorm = normalizeUsername(rawNewUsername);
+    if (!currentNorm || !nextNorm) {
+      return { ok: false, status: 400, error: 'invalid_username' };
+    }
+
+    const existing = this.profiles.get(currentNorm.key);
+    if (!existing) {
+      return { ok: false, status: 404, error: 'not_found' };
+    }
+
+    if (nextNorm.key === existing.key) {
+      if (nextNorm.username === existing.username) {
+        return {
+          ok: true,
+          view: toView(existing),
+          previousKey: existing.key,
+          previousUsername: existing.username,
+        };
+      }
+      const updated: UserProfile = {
+        ...existing,
+        username: nextNorm.username,
+        updatedAt: this.now(),
+      };
+      this.profiles.set(updated.key, updated);
+      this.persist(updated);
+      return {
+        ok: true,
+        view: toView(updated),
+        previousKey: existing.key,
+        previousUsername: existing.username,
+      };
+    }
+
+    if (this.profiles.has(nextNorm.key)) {
+      return { ok: false, status: 409, error: 'username_taken' };
+    }
+
+    const updated: UserProfile = {
+      ...existing,
+      key: nextNorm.key,
+      username: nextNorm.username,
+      updatedAt: this.now(),
+    };
+    this.persist(updated);
+    this.profiles.delete(existing.key);
+    this.profiles.set(updated.key, updated);
+    const oldFilePath = join(this.dataDir, `${userKeyToFileSlug(existing.key)}.json`);
+    try {
+      unlinkSync(oldFilePath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        throw err;
+      }
+    }
+    return {
+      ok: true,
+      view: toView(updated),
+      previousKey: existing.key,
+      previousUsername: existing.username,
+    };
   }
 
   updateLoadout(rawUsername: unknown, rawPatch: unknown): LoadoutUpdateResult {

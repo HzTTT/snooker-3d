@@ -12,6 +12,7 @@ import type { CueBagSpec } from '../shared/equipment.ts';
 import { MAX_SHOT_SECONDS, startShot } from '../shared/match.ts';
 import type { ShotCmd } from '../shared/match.ts';
 import { World } from '../shared/physics.ts';
+import { normalizeUsername } from '../shared/progression.ts';
 import { MAX_SPECTATORS, PROTOCOL } from '../shared/protocol.ts';
 import type { ClientMsg, Pose, ServerMsg } from '../shared/protocol.ts';
 import type { GameState } from '../shared/rules.ts';
@@ -815,4 +816,32 @@ test('spectators receive initial and live presence/emote/loadout relays while be
   assert.deepEqual(spectator.take('reject').state, state);
   assert.equal(a.inbox.length, 0);
   assert.equal(b.inbox.length, 0);
+});
+
+test('Lobby.renameUser updates seated players and spectators in active rooms and broadcasts changes', () => {
+  const { lobby, a, b, code } = table();
+  const s = new Peer();
+  say(lobby, s, { t: 'spectate', v: PROTOCOL, name: 'Watcher', code });
+  s.take('room');
+  a.take('spectators');
+  b.take('spectators');
+
+  lobby.renameUser(normalizeUsername('Ann')!.key, 'AnnPro');
+  assert.deepEqual(
+    a.take('players').players.map((p) => p.name),
+    ['AnnPro', '小明'],
+  );
+  assert.deepEqual(
+    b.take('players').players.map((p) => p.name),
+    ['AnnPro', '小明'],
+  );
+  assert.deepEqual(
+    s.take('players').players.map((p) => p.name),
+    ['AnnPro', '小明'],
+  );
+
+  lobby.renameUser(normalizeUsername('Watcher')!.key, 'WatcherPro');
+  assert.deepEqual(a.take('spectators').spectators, [{ name: 'WatcherPro' }]);
+  assert.deepEqual(b.take('spectators').spectators, [{ name: 'WatcherPro' }]);
+  assert.deepEqual(s.take('spectators').spectators, [{ name: 'WatcherPro' }]);
 });

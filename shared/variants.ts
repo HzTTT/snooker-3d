@@ -287,7 +287,7 @@ export const VARIANTS: Record<GameVariant, VariantSpec> = {
     table: TABLE_SPECS.pool9,
     balls: CHASE9_BALLS,
     numBalls: 10,
-    supportedPlayers: [2, 3],
+    supportedPlayers: [2, 3, 4],
     defaultPlayers: 2,
     carryScores: true,
     chase: {
@@ -308,7 +308,7 @@ export const VARIANTS: Record<GameVariant, VariantSpec> = {
     table: TABLE_SPECS.pool9,
     balls: CHASE6_BALLS,
     numBalls: 7,
-    supportedPlayers: [2, 3],
+    supportedPlayers: [2, 3, 4],
     defaultPlayers: 2,
     carryScores: true,
     chase: {
@@ -329,7 +329,7 @@ export const VARIANTS: Record<GameVariant, VariantSpec> = {
     table: TABLE_SPECS.pool9,
     balls: CHASE4_BALLS,
     numBalls: 5,
-    supportedPlayers: [2, 3],
+    supportedPlayers: [2, 3, 4],
     defaultPlayers: 2,
     carryScores: true,
     chase: {
@@ -343,6 +343,10 @@ export const VARIANTS: Record<GameVariant, VariantSpec> = {
     },
   },
 };
+
+export const MAX_PLAYERS: number = Math.max(
+  ...GAME_VARIANTS.flatMap((id) => VARIANTS[id].supportedPlayers),
+);
 
 export function getVariant(id?: GameVariant): VariantSpec {
   return id ? VARIANTS[id] : VARIANTS.snooker;

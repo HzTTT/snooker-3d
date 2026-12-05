@@ -7,7 +7,7 @@ import {
 } from '../../shared/cigarettes.ts';
 import type { CigaretteBrandId } from '../../shared/cigarettes.ts';
 import { ROOM_HZ } from '../../shared/constants.ts';
-import type { DisruptionEvent } from '../../shared/disruption.ts';
+import type { DisruptionEvent, SmokeAimTarget } from '../../shared/disruption.ts';
 import type { SetupMode } from '../../shared/equipment.ts';
 import type { MaterialTier } from './engine.ts';
 
@@ -189,6 +189,13 @@ interface SmokeParticle {
   age: number;
   maxLife: number;
   delay: number;
+  startX: number;
+  startY: number;
+  startZ: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  flightDur: number;
   x: number;
   y: number;
   z: number;
@@ -273,6 +280,17 @@ export class DisruptionEffects {
   private ashtrayRimMat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
   private readonly ashtrayGeos: THREE.BufferGeometry[] = [];
   private readonly stubbedButts: CigarettePropHandles[] = [];
+  private readonly smokeReticleGroup = new THREE.Group();
+  private readonly reticleOuterRing: THREE.Mesh;
+  private readonly reticleInnerRing: THREE.Mesh;
+  private readonly reticleArrow: THREE.Mesh;
+  private readonly reticleArcPos = new Float32Array(18 * 3);
+  private readonly reticleArcAttr: THREE.BufferAttribute;
+  private readonly reticleArcGeo: THREE.BufferGeometry;
+  private readonly reticleRingMat: THREE.MeshBasicMaterial;
+  private readonly reticleCoreMat: THREE.MeshBasicMaterial;
+  private readonly reticleArcMat: THREE.LineBasicMaterial;
+  private readonly reticleGeos: THREE.BufferGeometry[] = [];
   private materialTier: MaterialTier = 'physical';
   private clock = 0;
 
@@ -285,6 +303,13 @@ export class DisruptionEffects {
         age: 0,
         maxLife: 1,
         delay: 0,
+        startX: 0,
+        startY: 0,
+        startZ: 0,
+        targetX: 0,
+        targetY: 0,
+        targetZ: 0,
+        flightDur: 0,
         x: 0,
         y: -20,
         z: 0,
@@ -348,6 +373,55 @@ export class DisruptionEffects {
     });
     this.buildAshtrays();
     this.group.add(this.ashtrayGroup);
+
+    this.smokeReticleGroup.name = 'smoke-aim-reticle';
+    this.smokeReticleGroup.visible = false;
+
+    const outerRingGeo = new THREE.RingGeometry(0.22, 0.255, 44);
+    outerRingGeo.rotateX(-Math.PI / 2);
+    const innerRingGeo = new THREE.RingGeometry(0.032, 0.048, 24);
+    innerRingGeo.rotateX(-Math.PI / 2);
+    const arrowGeo = new THREE.ConeGeometry(0.024, 0.068, 12);
+    arrowGeo.rotateX(Math.PI / 2);
+    this.reticleGeos.push(outerRingGeo, innerRingGeo, arrowGeo);
+
+    this.reticleRingMat = new THREE.MeshBasicMaterial({
+      color: 0xbfe7dc,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.reticleCoreMat = new THREE.MeshBasicMaterial({
+      color: 0xe6fff7,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.reticleArcMat = new THREE.LineBasicMaterial({
+      color: 0xd0f3e8,
+      transparent: true,
+      opacity: 0.65,
+      depthWrite: false,
+    });
+
+    this.reticleOuterRing = new THREE.Mesh(outerRingGeo, this.reticleRingMat);
+    this.reticleOuterRing.position.y = 0.008;
+    this.reticleInnerRing = new THREE.Mesh(innerRingGeo, this.reticleCoreMat);
+    this.reticleInnerRing.position.y = 0.009;
+    this.reticleArrow = new THREE.Mesh(arrowGeo, this.reticleCoreMat);
+    this.reticleArrow.position.y = 0.026;
+
+    this.reticleArcGeo = new THREE.BufferGeometry();
+    this.reticleArcAttr = new THREE.BufferAttribute(this.reticleArcPos, 3);
+    this.reticleArcAttr.setUsage(THREE.DynamicDrawUsage);
+    this.reticleArcGeo.setAttribute('position', this.reticleArcAttr);
+    const reticleArcLine = new THREE.Line(this.reticleArcGeo, this.reticleArcMat);
+    reticleArcLine.frustumCulled = false;
+
+    this.smokeReticleGroup.add(this.reticleOuterRing, this.reticleInnerRing, this.reticleArrow, reticleArcLine);
+    this.group.add(this.smokeReticleGroup);
   }
 
   setPixelRatio(pixelRatio: number): void {
@@ -400,7 +474,46 @@ export class DisruptionEffects {
     }
   }
 
-  spawnSmokePlume(event: DisruptionEvent, setupMode: SetupMode = 'open'): void {
+  setSmokeReticle(aim: SmokeAimTarget | null): void {
+    if (!aim) {
+      this.smokeReticleGroup.visible = false;
+      return;
+    }
+    this.smokeReticleGroup.visible = true;
+    this.reticleOuterRing.position.set(aim.targetX, 0.008, aim.targetZ);
+    this.reticleInnerRing.position.set(aim.targetX, 0.009, aim.targetZ);
+
+    const hLen = Math.hypot(aim.dirX, aim.dirZ);
+    const yaw = hLen > 1e-4 ? Math.atan2(aim.dirX, aim.dirZ) : 0;
+    this.reticleArrow.position.set(aim.targetX, 0.024, aim.targetZ);
+    this.reticleArrow.rotation.set(0, yaw, 0);
+
+    const startX = aim.originX + aim.dirX * 0.22;
+    const startY = Math.max(0.08, aim.originY + aim.dirY * 0.22);
+    const startZ = aim.originZ + aim.dirZ * 0.22;
+    const endX = aim.targetX;
+    const endY = 0.015;
+    const endZ = aim.targetZ;
+    const midX = (startX + endX) * 0.5;
+    const midY = Math.max(startY, endY) * 0.62 + 0.09;
+    const midZ = (startZ + endZ) * 0.5;
+
+    const segs = 17;
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      const omt = 1 - t;
+      this.reticleArcPos[i * 3] = omt * omt * startX + 2 * omt * t * midX + t * t * endX;
+      this.reticleArcPos[i * 3 + 1] = omt * omt * startY + 2 * omt * t * midY + t * t * endY;
+      this.reticleArcPos[i * 3 + 2] = omt * omt * startZ + 2 * omt * t * midZ + t * t * endZ;
+    }
+    this.reticleArcAttr.needsUpdate = true;
+  }
+
+  spawnSmokePlume(
+    event: DisruptionEvent,
+    setupMode: SetupMode = 'open',
+    mouthOriginOverride?: { x: number; y: number; z: number },
+  ): void {
     if (event.kind !== 'smoke') return;
     const brand = getCigaretteBrand(event.cigaretteId);
     const effSpec = resolveEffectiveCigaretteSpec(brand.id, setupMode);
@@ -414,16 +527,83 @@ export class DisruptionEffects {
     const outerCount = 20;
     const count = coreCount + outerCount;
     const perParticlePeak = Math.min(0.3, maxTotalOpacity * 0.4);
+    const c1 = new THREE.Color(brand.smoke.primaryColor);
+    const c2 = new THREE.Color(brand.smoke.secondaryColor);
+
+    const ox = mouthOriginOverride?.x ?? event.originX;
+    const oy = mouthOriginOverride?.y ?? event.originY;
+    const oz = mouthOriginOverride?.z ?? event.originZ;
+    const rawDx = event.targetX - ox;
+    const rawDy = 0.06 - oy;
+    const rawDz = event.targetZ - oz;
+    const totalDist3 = Math.max(0.42, Math.hypot(rawDx, rawDy, rawDz));
+    const dirX = rawDx / totalDist3;
+    const dirY = rawDy / totalDist3;
+    const dirZ = rawDz / totalDist3;
+    const flatLen = Math.hypot(dirX, dirZ);
+    const perpX = flatLen > 1e-4 ? -dirZ / flatLen : 0;
+    const perpZ = flatLen > 1e-4 ? dirX / flatLen : 1;
+
+    if (event.playerDirected || mouthOriginOverride) {
+      const baseFlightDur = Math.min(0.65, Math.max(0.28, 0.26 + totalDist3 * 0.11));
+      const fDx = flatLen > 1e-4 ? dirX / flatLen : 1;
+      const fDz = flatLen > 1e-4 ? dirZ / flatLen : 0;
+
+      for (let i = 0; i < count; i++) {
+        const idx = this.cursor;
+        this.cursor = (this.cursor + 1) % MAX_SMOKE_PARTICLES;
+        const p = this.pool[idx];
+
+        const isCore = i < coreCount;
+        const frac = i / Math.max(1, count - 1);
+        const startX = ox + dirX * 0.04 + perpX * (rand() - 0.5) * 0.032;
+        const startY = Math.max(0.08, oy + dirY * 0.04 + (rand() - 0.5) * 0.025);
+        const startZ = oz + dirZ * 0.04 + perpZ * (rand() - 0.5) * 0.032;
+
+        const angle = rand() * Math.PI * 2;
+        const rad = isCore ? 0.02 + rand() * 0.22 : 0.10 + rand() * 0.30;
+        const forwardSkew = isCore ? (rand() - 0.35) * 0.16 : (rand() - 0.15) * 0.28;
+        const landX = event.targetX + Math.cos(angle) * rad * 0.85 + fDx * forwardSkew;
+        const landZ = event.targetZ + Math.sin(angle) * rad * 0.85 + fDz * forwardSkew;
+        const landY = isCore ? 0.028 + rand() * 0.056 : 0.042 + rand() * 0.082;
+        const flightDur = Math.max(0.24, baseFlightDur + (rand() - 0.5) * 0.08);
+
+        p.active = true;
+        p.delay = frac * 0.34;
+        p.age = 0;
+        p.flightDur = flightDur;
+        p.maxLife = Math.max(2.6, event.durationSec * (0.88 + rand() * 0.26) + flightDur);
+        p.startX = startX;
+        p.startY = startY;
+        p.startZ = startZ;
+        p.targetX = landX;
+        p.targetY = landY;
+        p.targetZ = landZ;
+        p.x = startX;
+        p.y = startY;
+        p.z = startZ;
+
+        const driftScale = isCore ? 0.55 + rand() * 0.35 : 0.75 + rand() * 0.45;
+        p.vx = fDx * effSpec.drift * driftScale + perpX * (rand() - 0.5) * 0.04;
+        p.vy = effSpec.rise * (0.15 + rand() * 0.2);
+        p.vz = fDz * effSpec.drift * driftScale + perpZ * (rand() - 0.5) * 0.04;
+        p.swirlPhase = rand() * Math.PI * 2;
+        p.swirlAmp = effSpec.swirl * (isCore ? 0.042 : 0.068);
+        p.baseSize = ((isCore ? 0.31 : 0.36) + rand() * 0.15) * effSpec.particleScale;
+        p.peakAlpha = perParticlePeak * (isCore ? 0.96 + rand() * 0.2 : 0.68 + rand() * 0.22);
+        p.color.copy(c1).lerp(c2, rand());
+      }
+      this.points.visible = true;
+      return;
+    }
+
     const dx = event.targetX - event.standX;
     const dz = event.targetZ - event.standZ;
     const dist = Math.max(0.45, Math.hypot(dx, dz));
-    const dirX = dx / dist;
-    const dirZ = dz / dist;
-    const perpX = -dirZ;
-    const perpZ = dirX;
-
-    const c1 = new THREE.Color(brand.smoke.primaryColor);
-    const c2 = new THREE.Color(brand.smoke.secondaryColor);
+    const flatDx = dx / dist;
+    const flatDz = dz / dist;
+    const flatPerpX = -flatDz;
+    const flatPerpZ = flatDx;
 
     for (let i = 0; i < count; i++) {
       const idx = this.cursor;
@@ -436,21 +616,28 @@ export class DisruptionEffects {
       const perpSpan = isCore ? 0.18 : 0.34;
       const backAlong = (rand() - 0.45) * alongSpan;
       const jitterPerp = (rand() - 0.5) * perpSpan;
-      const startX = event.targetX - dirX * backAlong + perpX * jitterPerp;
-      const startZ = event.targetZ - dirZ * backAlong + perpZ * jitterPerp;
+      const startX = event.targetX - flatDx * backAlong + flatPerpX * jitterPerp;
+      const startZ = event.targetZ - flatDz * backAlong + flatPerpZ * jitterPerp;
       const startY = isCore ? 0.024 + rand() * 0.088 : 0.065 + rand() * 0.135;
 
       p.active = true;
       p.delay = frac * 0.16;
       p.age = 0;
+      p.flightDur = 0;
       p.maxLife = Math.max(2.5, event.durationSec * (0.86 + rand() * 0.28));
+      p.startX = startX;
+      p.startY = startY;
+      p.startZ = startZ;
+      p.targetX = startX;
+      p.targetY = startY;
+      p.targetZ = startZ;
       p.x = startX;
       p.y = startY;
       p.z = startZ;
       const driftScale = isCore ? 0.55 : 0.95;
-      p.vx = dirX * (effSpec.drift * driftScale * (0.35 + rand() * 0.65)) + perpX * (rand() - 0.5) * 0.032;
+      p.vx = flatDx * (effSpec.drift * driftScale * (0.35 + rand() * 0.65)) + flatPerpX * (rand() - 0.5) * 0.032;
       p.vy = effSpec.rise * (isCore ? 0.45 + rand() * 0.55 : 0.75 + rand() * 0.7);
-      p.vz = dirZ * (effSpec.drift * driftScale * (0.35 + rand() * 0.65)) + perpZ * (rand() - 0.5) * 0.032;
+      p.vz = flatDz * (effSpec.drift * driftScale * (0.35 + rand() * 0.65)) + flatPerpZ * (rand() - 0.5) * 0.032;
       p.swirlPhase = rand() * Math.PI * 2;
       p.swirlAmp = effSpec.swirl * (isCore ? 0.036 : 0.058);
       p.baseSize = ((isCore ? 0.32 : 0.36) + rand() * 0.16) * effSpec.particleScale;
@@ -490,6 +677,22 @@ export class DisruptionEffects {
     return count;
   }
 
+  getActiveParticleSnapshot(): Array<{ x: number; y: number; z: number; size: number; alpha: number }> {
+    const out: Array<{ x: number; y: number; z: number; size: number; alpha: number }> = [];
+    for (let i = 0; i < MAX_SMOKE_PARTICLES; i++) {
+      const p = this.pool[i];
+      if (!p.active || p.delay > 0) continue;
+      out.push({
+        x: this.smokePos[i * 3],
+        y: this.smokePos[i * 3 + 1],
+        z: this.smokePos[i * 3 + 2],
+        size: this.smokeSizes[i],
+        alpha: this.smokeAlphas[i],
+      });
+    }
+    return out;
+  }
+
   clearPlumes(): void {
     for (let i = 0; i < MAX_SMOKE_PARTICLES; i++) {
       this.pool[i].active = false;
@@ -511,9 +714,15 @@ export class DisruptionEffects {
       (this.smokeMat.uniforms.uCameraPos.value as THREE.Vector3).copy(cameraPos);
     }
 
+    if (this.smokeReticleGroup.visible) {
+      const pulse = 1 + 0.075 * Math.sin(this.clock * 5.2);
+      this.reticleOuterRing.scale.setScalar(pulse);
+      this.reticleRingMat.opacity = 0.58 + 0.16 * Math.sin(this.clock * 5.2);
+    }
+
     let dirty = false;
     let activeVisible = 0;
-    const drag = Math.exp(-1.55 * step);
+    const drag = Math.exp(-1.2 * step);
 
     for (let i = 0; i < MAX_SMOKE_PARTICLES; i++) {
       const p = this.pool[i];
@@ -529,8 +738,7 @@ export class DisruptionEffects {
       }
 
       p.age += step;
-      const t = p.age / p.maxLife;
-      if (t >= 1) {
+      if (p.age >= p.maxLife) {
         p.active = false;
         this.smokePos[i * 3 + 1] = -20;
         this.smokeAlphas[i] = 0;
@@ -538,26 +746,56 @@ export class DisruptionEffects {
         continue;
       }
 
-      const swirlX = Math.cos(this.clock * 1.45 + p.swirlPhase + t * 3.0) * p.swirlAmp;
-      const swirlZ = Math.sin(this.clock * 1.3 + p.swirlPhase + t * 2.7) * p.swirlAmp;
-      const lateLift = t > 0.65 ? (t - 0.65) * 0.075 : 0;
-      p.x += (p.vx + swirlX) * step;
-      p.y = Math.min(0.28, p.y + (p.vy + lateLift) * step);
-      p.z += (p.vz + swirlZ) * step;
-      p.vx *= drag;
-      p.vz *= drag;
-      p.vy *= Math.exp(-0.55 * step);
+      const swirlX = Math.cos(this.clock * 1.45 + p.swirlPhase + (p.age / p.maxLife) * 3.0) * p.swirlAmp;
+      const swirlZ = Math.sin(this.clock * 1.3 + p.swirlPhase + (p.age / p.maxLife) * 2.7) * p.swirlAmp;
 
-      let envelope: number;
-      if (t < 0.08) {
-        envelope = t / 0.08;
-      } else if (t <= 0.68) {
-        envelope = 1.0 - ((t - 0.08) / 0.6) * 0.1;
+      let alpha: number;
+      let size: number;
+
+      if (p.flightDur > 0 && p.age < p.flightDur) {
+        const s = p.age / p.flightDur;
+        const u = 1 - Math.pow(1 - s, 2.2);
+        p.x = p.startX + (p.targetX - p.startX) * u + swirlX * 0.35 * s;
+        p.y = p.startY + (p.targetY - p.startY) * u + Math.sin(s * Math.PI) * 0.035;
+        p.z = p.startZ + (p.targetZ - p.startZ) * u + swirlZ * 0.35 * s;
+        size = p.baseSize * (0.20 + 0.72 * Math.pow(s, 1.35));
+        alpha = p.peakAlpha * (0.35 + 0.65 * Math.min(1, s / 0.45));
       } else {
-        const tail = Math.max(0, 1 - (t - 0.68) / 0.32);
-        envelope = 0.9 * Math.pow(tail, 1.35);
+        const postAge = p.age - p.flightDur;
+        const postLife = Math.max(0.5, p.maxLife - p.flightDur);
+        const postT = Math.min(1, postAge / postLife);
+        const lateLift = postT > 0.55 ? (postT - 0.55) * 0.09 : 0;
+        p.x += (p.vx + swirlX) * step;
+        const minFloorY = 0.022;
+        const nextY = p.y + (p.vy * 0.35 + lateLift) * step;
+        p.y = Math.min(0.45, Math.max(minFloorY, nextY));
+        p.z += (p.vz + swirlZ) * step;
+        p.vx *= drag;
+        p.vz *= drag;
+        p.vy *= Math.exp(-1.35 * step);
+
+        let envelope: number;
+        if (p.flightDur > 0) {
+          if (postT <= 0.72) {
+            envelope = 1.0 - (postT / 0.72) * 0.12;
+          } else {
+            const tail = Math.max(0, 1 - (postT - 0.72) / 0.28);
+            envelope = 0.88 * Math.pow(tail, 1.35);
+          }
+          size = p.baseSize * (0.92 + Math.min(1, postT * 2.2) * 0.65 + postT * 0.35);
+        } else {
+          if (postT < 0.08) {
+            envelope = postT / 0.08;
+          } else if (postT <= 0.68) {
+            envelope = 1.0 - ((postT - 0.08) / 0.6) * 0.1;
+          } else {
+            const tail = Math.max(0, 1 - (postT - 0.68) / 0.32);
+            envelope = 0.9 * Math.pow(tail, 1.35);
+          }
+          size = p.baseSize * (0.85 + Math.min(1, postT * 1.4) * 0.72 + postT * 0.35);
+        }
+        alpha = p.peakAlpha * envelope;
       }
-      const alpha = p.peakAlpha * envelope;
 
       this.smokePos[i * 3] = p.x;
       this.smokePos[i * 3 + 1] = p.y;
@@ -565,7 +803,7 @@ export class DisruptionEffects {
       this.smokeColors[i * 3] = p.color.r;
       this.smokeColors[i * 3 + 1] = p.color.g;
       this.smokeColors[i * 3 + 2] = p.color.b;
-      this.smokeSizes[i] = p.baseSize * (0.85 + Math.min(1, t * 1.4) * 0.72 + t * 0.35);
+      this.smokeSizes[i] = size;
       this.smokeAlphas[i] = alpha;
       activeVisible++;
     }
@@ -586,6 +824,11 @@ export class DisruptionEffects {
     this.clearAshtrayButts();
     this.smokeGeo.dispose();
     this.smokeMat.dispose();
+    this.reticleArcGeo.dispose();
+    for (const g of this.reticleGeos) g.dispose();
+    this.reticleRingMat.dispose();
+    this.reticleCoreMat.dispose();
+    this.reticleArcMat.dispose();
     for (const g of this.ashtrayGeos) g.dispose();
     this.ashtrayMat.dispose();
     this.ashtrayRimMat.dispose();

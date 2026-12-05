@@ -53,6 +53,7 @@ import {
   isTrophyId,
 } from './modes.ts';
 import type { ExamGrade, ExamId, GhostId, TourEventId, TrophyId } from './modes.ts';
+import { MEME_USERNAMES } from './memeNames.ts';
 import { NAME_MAX } from './protocol.ts';
 import { SHOT_TAGS, computeTpa } from './telemetry.ts';
 import type { ShotTag } from './telemetry.ts';
@@ -81,7 +82,7 @@ export const TIP_RESHAPE_COST = 60;
 export type CueStyleId = 'classic' | 'maple' | 'rosewood' | 'carbon' | 'ivory' | 'imperial';
 export type CueVisualPattern = 'ash4' | 'maple4' | 'rosewood4' | 'carbon' | 'ivory6' | 'imperial6';
 export type HandGestureId = 'classic-open' | 'closed-loop' | 'rhythm-tap' | 'master-arch';
-export type HandAccessoryId = 'none' | 'cigarette' | 'glove' | 'watch' | 'beads';
+export type HandAccessoryId = 'none' | 'glove' | 'watch' | 'beads';
 
 export type AchievementCategory = 'technique' | 'specialty' | 'comeback' | 'exam' | 'tour';
 export type AchievementTierName = 'none' | 'bronze' | 'silver' | 'gold';
@@ -1036,13 +1037,6 @@ export const HAND_ACCESSORIES: readonly HandAccessoryDef[] = [
     unlock: thresholdCondition('完成 1 场对战', (s) => s.matchesPlayed, 1),
   },
   {
-    id: 'cigarette',
-    label: '指间香烟',
-    shortLabel: '香烟',
-    subtitle: '老派球房风范，青烟袅袅从容出杆',
-    unlock: thresholdCondition('赢下 1 场对战', (s) => s.wins, 1),
-  },
-  {
     id: 'beads',
     label: '沉香手串',
     shortLabel: '手串',
@@ -1596,14 +1590,13 @@ export function getAchievement(id: AchievementId): AchievementDef {
   return ACHIEVEMENT_BY_ID.get(id) ?? ACHIEVEMENTS[0];
 }
 
+export { MEME_USERNAMES };
+
 export interface RandomUsernameOptions {
   readonly rng?: () => number;
-  readonly exclude?: string;
+  readonly exclude?: string | readonly string[];
 }
 
-const RANDOM_USERNAME_PREFIX = '球手';
-const RANDOM_USERNAME_MIN = 100_000;
-const RANDOM_USERNAME_SPAN = 900_000;
 const RANDOM_USERNAME_MAX_ATTEMPTS = 16;
 
 function defaultRandomUnit(): number {
@@ -1627,21 +1620,41 @@ export function normalizeUsername(raw: unknown): NormalizedUser | null {
   };
 }
 
+function collectExcludedKeys(exclude?: string | readonly string[]): Set<UserKey> {
+  const excludedKeys = new Set<UserKey>();
+  if (exclude === undefined) return excludedKeys;
+  const items = typeof exclude === 'string' ? [exclude] : exclude;
+  for (const raw of items) {
+    const normalized = normalizeUsername(raw);
+    if (normalized) excludedKeys.add(normalized.key);
+  }
+  return excludedKeys;
+}
+
 export function generateRandomUsername(options?: RandomUsernameOptions): string {
+  const pool = MEME_USERNAMES;
+  const len = pool.length;
   const rng = options?.rng ?? defaultRandomUnit;
-  const excludeKey = options?.exclude !== undefined ? (normalizeUsername(options.exclude)?.key ?? null) : null;
-  let digits = RANDOM_USERNAME_MIN;
+  const excludedKeys = collectExcludedKeys(options?.exclude);
+
+  let index = 0;
   for (let attempt = 0; attempt < RANDOM_USERNAME_MAX_ATTEMPTS; attempt++) {
     const raw = rng();
     const unit = Number.isFinite(raw) ? Math.min(Math.max(raw, 0), 1 - Number.EPSILON) : 0;
-    digits = RANDOM_USERNAME_MIN + Math.min(RANDOM_USERNAME_SPAN - 1, Math.floor(unit * RANDOM_USERNAME_SPAN));
-    const candidate = `${RANDOM_USERNAME_PREFIX}${digits}`;
-    if (!excludeKey || candidate.toLowerCase() !== excludeKey) {
+    index = Math.min(len - 1, Math.floor(unit * len));
+    const candidate = pool[index];
+    if (excludedKeys.size === 0 || !excludedKeys.has(candidate.toLowerCase() as UserKey)) {
       return candidate;
     }
   }
-  const fallbackDigits = RANDOM_USERNAME_MIN + ((digits - RANDOM_USERNAME_MIN + 1) % RANDOM_USERNAME_SPAN);
-  return `${RANDOM_USERNAME_PREFIX}${fallbackDigits}`;
+
+  for (let offset = 1; offset < len; offset++) {
+    const candidate = pool[(index + offset) % len];
+    if (!excludedKeys.has(candidate.toLowerCase() as UserKey)) {
+      return candidate;
+    }
+  }
+  return pool[(index + 1) % len];
 }
 
 export function userKeyToFileSlug(key: UserKey): string {
@@ -3446,6 +3459,11 @@ export function parseLoginPayload(raw: unknown): NormalizedUser | null {
   return normalizeUsername(raw.username);
 }
 
+export function parseRenamePayload(raw: unknown): NormalizedUser | null {
+  if (!isRecord(raw)) return null;
+  return normalizeUsername(raw.newUsername);
+}
+
 export function parseLoadoutPatch(raw: unknown): Partial<UserLoadout> | null {
   if (!isRecord(raw)) return null;
   const patch: Partial<UserLoadout> = {};
@@ -4234,9 +4252,10 @@ export function parseStoredProfile(raw: unknown): UserProfile | null {
   }
 
   if (!isRecord(raw.loadout)) return null;
+  const rawAccessory = raw.loadout.bridgeAccessory === 'cigarette' ? 'none' : raw.loadout.bridgeAccessory;
   if (
     !isCueStyleId(raw.loadout.cueStyle) ||
-    !isHandAccessoryId(raw.loadout.bridgeAccessory) ||
+    !isHandAccessoryId(rawAccessory) ||
     !isHandGestureId(raw.loadout.handGesture)
   ) {
     return null;
@@ -4366,7 +4385,7 @@ export function parseStoredProfile(raw: unknown): UserProfile | null {
       chalkId,
       restStyle,
       clothStyle,
-      bridgeAccessory: raw.loadout.bridgeAccessory,
+      bridgeAccessory: rawAccessory,
       handGesture: raw.loadout.handGesture,
       cigaretteId,
     },

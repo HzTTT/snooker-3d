@@ -672,4 +672,115 @@ test('QA regressions: narrow-strip pathing, dt=0/NaN no-teleport, reconnect seq 
   assert.equal(postStroke[1].activity, 'standing', 'post-stroke ball roll must stand upright instead of reverting to crouch aim');
   assert.equal(postStroke[1].usingRest, false, 'post-stroke standing clears active rest prop');
   assert.ok(Math.abs(postStroke[1].x - midStroke[1].x) < 1e-4, 'post-stroke standing keeps rest stance distance without stepping forward');
+
+  const syncCtrl = new AvatarMotionController();
+  syncCtrl.reset(2);
+  syncCtrl.pushPresence(1, makePresence({ m: 'standing', x: 2.2, z: -0.4, dx: 0, dz: 1, lp: -0.42, hg: 'closed-loop', seq: 1 }), 10.0);
+  syncCtrl.pushPresence(1, makePresence({ m: 'standing', x: 2.2, z: -0.4, dx: 0, dz: 1, lp: -0.22, hg: 'closed-loop', seq: 2 }), 10.2);
+  syncCtrl.syncLateJoinState(
+    [
+      null,
+      {
+        kind: 'smoke',
+        startedAtMs: 9_800,
+        durationSec: 2.05,
+        originX: 2.2,
+        originY: 0.72,
+        originZ: -0.4,
+        dirX: -0.9,
+        dirY: -0.35,
+        dirZ: 0.25,
+        targetX: 0.2,
+        targetZ: 0.1,
+        standX: 2.2,
+        standZ: -0.4,
+        standYaw: 2.8,
+        playerDirected: true,
+        cigaretteId: 'hongtashan',
+        chalkColorHex: 0,
+        seed: 42,
+      },
+    ],
+    [null, { seat: 1, emote: 'applaud', ts: 9_500 }],
+    10_300,
+  );
+
+  const syncedOut = syncCtrl.step({
+    dt: 0.05,
+    nowSec: 10.2,
+    playerCount: 2,
+    activeSeat: 0,
+    localSeat: 0,
+    spec,
+    activeSight: { cueX: -1.0, cueZ: 0, dirX: 1, dirZ: 0, active: false },
+    ballFocus,
+    shooterEye,
+    muteOpponentEmotes: false,
+  });
+  assert.equal(syncedOut[1].handGesture, 'closed-loop');
+  assert.ok(Math.abs((syncedOut[1].lookPitch ?? 0) - (-0.32)) < 0.08, 'lookPitch interpolates cleanly');
+  assert.equal(syncedOut[1].activeAction?.kind, 'smoke');
+  assert.ok((syncedOut[1].activeAction?.elapsed ?? 0) >= 0.5);
+  assert.equal(syncedOut[1].activeEmote?.emote, 'applaud');
+
+  syncCtrl.triggerAction(
+    0,
+    {
+      kind: 'smoke',
+      startedAtMs: 10_200,
+      durationSec: 2.05,
+      originX: -2.2,
+      originY: 0.72,
+      originZ: 0,
+      dirX: 1,
+      dirY: -0.3,
+      dirZ: 0,
+      targetX: 0,
+      targetZ: 0,
+      standX: -2.2,
+      standZ: 0,
+      standYaw: 0,
+      playerDirected: true,
+      cigaretteId: 'hongtashan',
+      chalkColorHex: 0,
+      seed: 1,
+    },
+    0.1,
+    true,
+  );
+  assert.equal(syncCtrl.getActiveAction(0)?.predicted, true);
+  syncCtrl.cancelPredictedAction(0);
+  assert.equal(syncCtrl.getActiveAction(0), null);
+});
+
+test('SmartZoneAllocator assigns 3 distinct safe off-turn slots across all 4 active seats and aiming angles', () => {
+  const allocator = new SmartZoneAllocator();
+  for (const spec of [TABLE_SPECS.pool9, TABLE_SPECS.chinese8_9]) {
+    for (let activeSeat = 0; activeSeat < 4; activeSeat++) {
+      allocator.reset();
+      for (let deg = 0; deg < 360; deg += 30) {
+        const rad = (deg * Math.PI) / 180;
+        const sight = { cueX: 0, cueZ: 0, dirX: Math.cos(rad), dirZ: Math.sin(rad), active: true };
+        const map = allocator.assignOffTurnSlots({
+          playerCount: 4,
+          activeSeat,
+          spec,
+          sight,
+        });
+        assert.equal(map.size, 3, '4P match must assign 3 off-turn slots');
+        const usedIds = new Set<string>();
+        for (let s = 0; s < 4; s++) {
+          if (s === activeSeat) {
+            assert.equal(map.has(s), false);
+            continue;
+          }
+          const slot = map.get(s)!;
+          assert.ok(slot, `seat ${s} assigned a slot`);
+          assert.equal(usedIds.has(slot.id), false, `no duplicate slot ${slot.id}`);
+          usedIds.add(slot.id);
+          assert.equal(isPointInSightlineCone(slot.x, slot.z, sight), false, `slot ${slot.id} avoids sightline`);
+        }
+      }
+    }
+  }
 });

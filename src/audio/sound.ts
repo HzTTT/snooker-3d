@@ -737,6 +737,32 @@ export class SoundEngine {
     return buf;
   }
 
+  playSmokeInhale(pan = 0): void {
+    if (!this.isReady() || !this.noiseBuf) return;
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    const out = this.createPannedBus(clamp(pan, -0.85, 0.85));
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 1.65;
+    bp.frequency.setValueAtTime(1450, now);
+    bp.frequency.exponentialRampToValueAtTime(2400, now + 0.34);
+    bp.frequency.exponentialRampToValueAtTime(980, now + 0.66);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.058, now + 0.14);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.68);
+
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(out);
+    src.start(now, this.rng() * 1.1, 0.72);
+  }
+
   playSmokePuff(pan = 0): void {
     if (!this.isReady() || !this.noiseBuf) return;
     const ctx = this.ctx!;
@@ -747,20 +773,20 @@ export class SoundEngine {
     src.buffer = this.noiseBuf;
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';
-    bp.Q.value = 1.1;
+    bp.Q.value = 1.05;
     bp.frequency.setValueAtTime(520, now);
-    bp.frequency.exponentialRampToValueAtTime(1180, now + 0.14);
-    bp.frequency.exponentialRampToValueAtTime(340, now + 0.46);
+    bp.frequency.exponentialRampToValueAtTime(1320, now + 0.20);
+    bp.frequency.exponentialRampToValueAtTime(320, now + 0.74);
 
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, now);
-    g.gain.linearRampToValueAtTime(0.095, now + 0.08);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.48);
+    g.gain.linearRampToValueAtTime(0.115, now + 0.12);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.76);
 
     src.connect(bp);
     bp.connect(g);
     g.connect(out);
-    src.start(now, this.rng() * 1.1, 0.52);
+    src.start(now, this.rng() * 1.1, 0.80);
   }
 
   playChalkDustKnock(pan = 0): void {

@@ -1,3 +1,4 @@
+import { disruptionEventToSeatAction } from '../../shared/avatar.ts';
 import {
   DEFAULT_CIGARETTE_ID,
   getCigaretteBrand,
@@ -6,6 +7,9 @@ import {
 import type { CigaretteBrandId } from '../../shared/cigarettes.ts';
 import {
   CHALK_STOCK_INITIAL,
+  SMOKE_ANIM_DURATION_SEC,
+  SMOKE_EXHALE_EVENT_SEC,
+  SMOKE_INHALE_EVENT_SEC,
   canDustChalk,
   createSeatDisruptionState,
   createSeatDisruptionStates,
@@ -15,6 +19,7 @@ import type {
   DisruptionKind,
   DisruptionSightline,
   SeatDisruptionState,
+  SmokeAimTarget,
 } from '../../shared/disruption.ts';
 import type { SetupMode } from '../../shared/equipment.ts';
 import type { GameState } from '../../shared/rules.ts';
@@ -38,23 +43,37 @@ export interface HudDisruptionState {
   readonly canSmoke: boolean;
   readonly canDustChalk: boolean;
   readonly busy: boolean;
+  readonly smokeAiming?: boolean;
+}
+
+export interface LocalCigaretteViewState {
+  readonly brandId: CigaretteBrandId;
+  readonly lengthNorm: number;
+  readonly stubbedOut: boolean;
+}
+
+interface PredictedSmokeState {
+  readonly seat: number;
+  readonly startedAtSec: number;
+  inhaledFired: boolean;
 }
 
 interface PendingDisruptionEffect {
   readonly event: DisruptionEvent;
   readonly isSelf: boolean;
   readonly actorName?: string;
-  readonly minReleaseAtSec: number;
-  readonly maxReleaseAtSec: number;
-  animTriggered: boolean;
-  released: boolean;
+  readonly isAiAutoWalk: boolean;
+  readonly maxArrivalSec: number;
+  startedAtSec: number;
+  animStarted: boolean;
+  inhaledFired: boolean;
+  exhaledFired: boolean;
 }
 
-const RELEASE_DELAY_SELF_SEC = 0.22;
-const AVATAR_MIN_WINDUP_SEC = 0.28;
-const AVATAR_MAX_ARRIVAL_SEC = 1.45;
+const AVATAR_MAX_ARRIVAL_SEC = 0.95;
 const AVATAR_ARRIVAL_DIST = 0.42;
 const AVATAR_STAND_HOLD_SEC = 2.8;
+const CHALK_DUST_RELEASE_SEC = 0.25;
 const AI_IDLE_MIN_SEC = 4.5;
 const AI_COOLDOWN_SEC = 13.5;
 const AI_TOUR_IDLE_MIN_SEC = 7.0;
@@ -64,6 +83,7 @@ export class DisruptionController {
   private seatStates: SeatDisruptionState[] = [];
   private setupMode: SetupMode = 'open';
   private pending: PendingDisruptionEffect[] = [];
+  private predictedSmoke: PredictedSmokeState | null = null;
   private aiIdleAimSec = 0;
   private aiCooldownSec = 4.0;
   private lastTurn = -1;
@@ -72,10 +92,12 @@ export class DisruptionController {
 
   clearTransient(stage: Stage): void {
     this.pending.length = 0;
+    this.predictedSmoke = null;
     this.aiIdleAimSec = 0;
     this.wasBusyLocal = false;
     stage.disruption.clearPlumes();
     stage.disruption.clearAshtrayButts();
+    stage.disruption.setSmokeReticle(null);
   }
 
   resetFrame(
@@ -88,6 +110,7 @@ export class DisruptionController {
     this.setupMode = setupMode;
     this.seatStates = createSeatDisruptionStates(playerCount, cigaretteIds, setupMode);
     this.pending.length = 0;
+    this.predictedSmoke = null;
     this.aiIdleAimSec = 0;
     this.aiCooldownSec = 4.0;
     this.lastTurn = -1;
@@ -95,6 +118,7 @@ export class DisruptionController {
     this.wasBusyLocal = false;
     stage.disruption.clearPlumes();
     stage.disruption.clearAshtrayButts();
+    stage.disruption.setSmokeReticle(null);
     const fallbackCig =
       localSeat !== null ? (cigaretteIds[localSeat] ?? DEFAULT_CIGARETTE_ID) : DEFAULT_CIGARETTE_ID;
     this.syncStageCigarettes(stage, localSeat, fallbackCig);
@@ -142,19 +166,79 @@ export class DisruptionController {
 
   syncStageCigarettes(
     stage: Stage,
-    localSeat: number | null,
-    fallbackLocalCigarette: CigaretteBrandId = DEFAULT_CIGARETTE_ID,
+    _localSeat: number | null,
+    _fallbackLocalCigarette: CigaretteBrandId = DEFAULT_CIGARETTE_ID,
   ): void {
     for (let i = 0; i < this.seatStates.length; i++) {
       const s = this.seatStates[i];
       stage.avatars.setSeatCigaretteState(i, s);
-      if (localSeat !== null && i === localSeat) {
-        const ratio = s.puffsTotal > 0 ? s.puffsRemaining / s.puffsTotal : 1;
-        stage.bridgeHand.setCigaretteState(s.cigaretteId, ratio, s.stubbedOut);
-      }
     }
-    if (localSeat !== null && (localSeat < 0 || localSeat >= this.seatStates.length)) {
-      stage.bridgeHand.setCigaretteState(fallbackLocalCigarette, 1, false);
+  }
+
+  getLocalCigaretteState(
+    seat: number | null,
+    equippedCigaretteId: CigaretteBrandId,
+    setupMode: SetupMode = this.setupMode,
+  ): LocalCigaretteViewState {
+    const seatState =
+      seat !== null && seat >= 0 && seat < this.seatStates.length ? this.seatStates[seat] : null;
+    const brandId = seatState?.cigaretteId ?? equippedCigaretteId;
+    const effSpec = resolveEffectiveCigaretteSpec(brandId, setupMode);
+    const total = Math.max(1, seatState?.puffsTotal ?? effSpec.puffsPerFrame);
+    const remaining = seatState?.puffsRemaining ?? total;
+    const stubbedOut = seatState?.stubbedOut ?? remaining <= 0;
+    return {
+      brandId,
+      lengthNorm: stubbedOut ? 0 : Math.min(1, Math.max(0.08, remaining / total)),
+      stubbedOut,
+    };
+  }
+
+  startPredictedSmoke(
+    seat: number,
+    nowSec: number,
+    avatarMotion: AvatarMotionController,
+    aim: SmokeAimTarget,
+  ): void {
+    this.predictedSmoke = {
+      seat,
+      startedAtSec: nowSec,
+      inhaledFired: false,
+    };
+    const seatState =
+      seat >= 0 && seat < this.seatStates.length ? this.seatStates[seat] : null;
+    const yaw = Math.atan2(aim.dirZ, aim.dirX);
+    avatarMotion.triggerAction(
+      seat,
+      {
+        kind: 'smoke',
+        startedAtMs: Date.now(),
+        durationSec: SMOKE_ANIM_DURATION_SEC,
+        originX: aim.originX,
+        originY: aim.originY,
+        originZ: aim.originZ,
+        dirX: aim.dirX,
+        dirY: aim.dirY,
+        dirZ: aim.dirZ,
+        targetX: aim.targetX,
+        targetZ: aim.targetZ,
+        standX: aim.originX,
+        standZ: aim.originZ,
+        standYaw: yaw,
+        playerDirected: true,
+        cigaretteId: seatState?.cigaretteId ?? DEFAULT_CIGARETTE_ID,
+        chalkColorHex: 0,
+        seed: 0,
+      },
+      0,
+      true,
+    );
+  }
+
+  cancelPredictedSmoke(seat: number | null, avatarMotion: AvatarMotionController): void {
+    this.predictedSmoke = null;
+    if (seat !== null && seat >= 0) {
+      avatarMotion.cancelPredictedAction(seat);
     }
   }
 
@@ -165,8 +249,8 @@ export class DisruptionController {
     localSeat: number | null,
     avatarMotion: AvatarMotionController,
     stage: Stage,
-    sound: SoundEngine,
-    onToast?: (msg: string, ms?: number) => void,
+    _sound: SoundEngine,
+    _onToast?: (msg: string, ms?: number) => void,
     actorName?: string,
     muteOpponent = false,
   ): void {
@@ -183,92 +267,111 @@ export class DisruptionController {
       return;
     }
 
-    if (isSelf) {
+    const isAiAutoWalk = !event.playerDirected;
+    const seatAction = disruptionEventToSeatAction(event);
+
+    if (isAiAutoWalk) {
+      avatarMotion.setOffTurnTarget(event.seat, {
+        x: event.standX,
+        z: event.standZ,
+        yaw: event.standYaw,
+        untilSec: nowSec + AVATAR_STAND_HOLD_SEC,
+      });
       this.pending.push({
         event,
-        isSelf: true,
+        isSelf,
         actorName,
-        minReleaseAtSec: nowSec + RELEASE_DELAY_SELF_SEC,
-        maxReleaseAtSec: nowSec + RELEASE_DELAY_SELF_SEC,
-        animTriggered: true,
-        released: false,
+        isAiAutoWalk: true,
+        maxArrivalSec: nowSec + AVATAR_MAX_ARRIVAL_SEC,
+        startedAtSec: nowSec,
+        animStarted: false,
+        inhaledFired: false,
+        exhaledFired: false,
       });
-      if (event.kind === 'smoke') {
-        sound.playSmokePuff();
-        if (event.stubbedOut) {
-          stage.disruption.addStubbedButt(event.seat, event.cigaretteId);
-        }
-      } else {
-        sound.playChalkDustKnock();
-      }
       return;
     }
 
-    avatarMotion.setOffTurnTarget(event.seat, {
-      x: event.standX,
-      z: event.standZ,
-      yaw: event.standYaw,
-      untilSec: nowSec + AVATAR_STAND_HOLD_SEC,
-    });
+    const existing = avatarMotion.getActiveAction(event.seat);
+    let continuousElapsed = Math.min(0.4, Math.max(0, (Date.now() - event.startedAtMs) / 1000));
+    let inhaledFired = false;
+    if (
+      isSelf &&
+      this.predictedSmoke &&
+      this.predictedSmoke.seat === event.seat &&
+      existing?.predicted &&
+      existing.kind === event.kind
+    ) {
+      continuousElapsed = existing.elapsed;
+      inhaledFired = this.predictedSmoke.inhaledFired;
+      this.predictedSmoke = null;
+    } else if (isSelf) {
+      this.predictedSmoke = null;
+    }
 
+    avatarMotion.triggerAction(event.seat, seatAction, continuousElapsed, false);
     this.pending.push({
       event,
-      isSelf: false,
+      isSelf,
       actorName,
-      minReleaseAtSec: nowSec + AVATAR_MIN_WINDUP_SEC,
-      maxReleaseAtSec: nowSec + AVATAR_MAX_ARRIVAL_SEC,
-      animTriggered: false,
-      released: false,
+      isAiAutoWalk: false,
+      maxArrivalSec: nowSec,
+      startedAtSec: nowSec - continuousElapsed,
+      animStarted: true,
+      inhaledFired,
+      exhaledFired: false,
     });
   }
 
-  private releaseEffectNow(
+  private releaseExhaleEffect(
     item: PendingDisruptionEffect,
     stage: Stage,
     sound?: SoundEngine,
     onToast?: (msg: string, ms?: number) => void,
+    localSmokeEmitterPos?: { x: number; y: number; z: number } | null,
   ): void {
-    item.released = true;
+    item.exhaledFired = true;
     const ev = item.event;
-    if (!item.animTriggered) {
-      item.animTriggered = true;
-      stage.avatars.triggerDisruptionAnim(ev.seat, ev.kind, 1.5);
-      if (ev.kind === 'smoke') {
-        sound?.playSmokePuff();
-        if (ev.stubbedOut) {
-          stage.disruption.addStubbedButt(ev.seat, ev.cigaretteId);
-        }
-        if (onToast) {
-          const brand = getCigaretteBrand(ev.cigaretteId);
-          const who = item.actorName || `玩家 ${ev.seat + 1}`;
-          onToast(
-            ev.stubbedOut
-              ? `${who} 抽完最后一口「${brand.shortLabel}」，烟头掐进了烟灰缸`
-              : `${who} 凑近目标球吐了一口「${brand.shortLabel}」`,
-            2200,
-          );
-        }
-      } else {
-        sound?.playChalkDustKnock();
-        if (onToast) {
-          const who = item.actorName || `玩家 ${ev.seat + 1}`;
-          onToast(`${who} 在袋口狂磕巧克块，飘出一团蓝粉！`, 2200);
-        }
-      }
-    }
     if (ev.kind === 'smoke') {
-      stage.disruption.spawnSmokePlume(ev, this.setupMode);
-    } else {
-      stage.effects.emitPocketChalkCloud(
-        ev.targetX,
-        0.015,
-        ev.targetZ,
-        ev.chalkColorHex,
-        72,
-        ev.drScale < 1 ? 0.72 : 1.0,
-        ev.opticalDepthCap,
-      );
+      sound?.playSmokePuff();
+      if (ev.stubbedOut) {
+        stage.disruption.addStubbedButt(ev.seat, ev.cigaretteId);
+      }
+      if (onToast && !item.isSelf) {
+        const brand = getCigaretteBrand(ev.cigaretteId);
+        const who = item.actorName || `玩家 ${ev.seat + 1}`;
+        onToast(
+          ev.stubbedOut
+            ? `${who} 抽完最后一口「${brand.shortLabel}」，烟头掐进了烟灰缸`
+            : `${who} 朝桌面吐了一口「${brand.shortLabel}」`,
+          2200,
+        );
+      }
+      const mouthOrigin =
+        item.isSelf && localSmokeEmitterPos
+          ? localSmokeEmitterPos
+          : (stage.avatars.getMouthWorldPosition(ev.seat) ?? {
+              x: ev.originX,
+              y: ev.originY,
+              z: ev.originZ,
+            });
+      stage.disruption.spawnSmokePlume(ev, this.setupMode, mouthOrigin);
+      return;
     }
+
+    sound?.playChalkDustKnock();
+    if (onToast && !item.isSelf) {
+      const who = item.actorName || `玩家 ${ev.seat + 1}`;
+      onToast(`${who} 在袋口狂磕巧克块，飘出一团蓝粉！`, 2200);
+    }
+    stage.effects.emitPocketChalkCloud(
+      ev.targetX,
+      0.015,
+      ev.targetZ,
+      ev.chalkColorHex,
+      72,
+      ev.drScale < 1 ? 0.72 : 1.0,
+      ev.opticalDepthCap,
+    );
   }
 
   update(params: {
@@ -285,7 +388,9 @@ export class DisruptionController {
     stage: Stage;
     playerCount: number;
     muteOpponentEmotes: boolean;
+    avatarMotion?: AvatarMotionController;
     resolvedAvatars?: readonly ResolvedSeatMotion[];
+    localSmokeEmitterPos?: { x: number; y: number; z: number } | null;
     sound?: SoundEngine;
     onToast?: (msg: string, ms?: number) => void;
     onSyncHud?: () => void;
@@ -304,7 +409,9 @@ export class DisruptionController {
       stage,
       playerCount,
       muteOpponentEmotes,
+      avatarMotion,
       resolvedAvatars,
+      localSmokeEmitterPos,
       sound,
       onToast,
       onSyncHud,
@@ -323,31 +430,57 @@ export class DisruptionController {
       this.wasBusyLocal = isBusyLocal;
     }
 
+    if (this.predictedSmoke) {
+      const elapsed = nowSec - this.predictedSmoke.startedAtSec;
+      if (!this.predictedSmoke.inhaledFired && elapsed >= SMOKE_INHALE_EVENT_SEC) {
+        this.predictedSmoke.inhaledFired = true;
+        sound?.playSmokeInhale();
+      }
+      if (elapsed >= SMOKE_ANIM_DURATION_SEC + 0.5) {
+        this.predictedSmoke = null;
+      }
+    }
+
     for (let i = this.pending.length - 1; i >= 0; i--) {
       const item = this.pending[i];
-      if (item.released) {
+      if (item.exhaledFired) {
         this.pending.splice(i, 1);
         continue;
       }
-      if (item.isSelf) {
-        if (nowSec >= item.minReleaseAtSec) {
-          this.releaseEffectNow(item, stage, sound, onToast);
-          this.pending.splice(i, 1);
-        }
-        continue;
-      }
-      if (muteOpponentEmotes) {
+      if (!item.isSelf && muteOpponentEmotes) {
         this.pending.splice(i, 1);
         continue;
       }
       const ev = item.event;
-      const avatar = resolvedAvatars?.find((r) => r.seat === ev.seat);
-      const arrived =
-        avatar !== undefined &&
-        Math.hypot(avatar.x - ev.standX, avatar.z - ev.standZ) <= AVATAR_ARRIVAL_DIST;
-      if ((nowSec >= item.minReleaseAtSec && arrived) || nowSec >= item.maxReleaseAtSec) {
-        this.releaseEffectNow(item, stage, sound, onToast);
-        this.pending.splice(i, 1);
+
+      if (item.isAiAutoWalk && !item.animStarted) {
+        const avatar = resolvedAvatars?.find((r) => r.seat === ev.seat);
+        const arrived =
+          avatar !== undefined &&
+          Math.hypot(avatar.x - ev.standX, avatar.z - ev.standZ) <= AVATAR_ARRIVAL_DIST;
+        if (arrived || nowSec >= item.maxArrivalSec) {
+          avatarMotion?.triggerAction(ev.seat, disruptionEventToSeatAction(ev), 0, false);
+          item.animStarted = true;
+          item.startedAtSec = nowSec;
+        }
+        continue;
+      }
+
+      const elapsed = nowSec - item.startedAtSec;
+      if (ev.kind === 'smoke') {
+        if (!item.inhaledFired && elapsed >= SMOKE_INHALE_EVENT_SEC) {
+          item.inhaledFired = true;
+          sound?.playSmokeInhale();
+        }
+        if (!item.exhaledFired && elapsed >= SMOKE_EXHALE_EVENT_SEC) {
+          this.releaseExhaleEffect(item, stage, sound, onToast, localSmokeEmitterPos);
+          this.pending.splice(i, 1);
+        }
+      } else {
+        if (!item.exhaledFired && elapsed >= CHALK_DUST_RELEASE_SEC) {
+          this.releaseExhaleEffect(item, stage, sound, onToast, localSmokeEmitterPos);
+          this.pending.splice(i, 1);
+        }
       }
     }
 
@@ -385,22 +518,25 @@ export class DisruptionController {
     this.aiIdleAimSec += dt;
     if (this.aiIdleAimSec >= idleThreshold && this.aiCooldownSec <= 0 && session?.disrupt) {
       let aiSeat = -1;
+      let aiCanSmoke = false;
+      let aiCanDust = false;
       for (let s = 0; s < playerCount; s++) {
-        if (s !== localSeat && s !== game.turn) {
+        if (s === localSeat || s === game.turn) continue;
+        const seatState = this.seatStates[s];
+        const chalkStock = game.chalkStock?.[s] ?? CHALK_STOCK_INITIAL;
+        const canSmoke = Boolean(seatState && !seatState.stubbedOut && seatState.puffsRemaining > 0);
+        const canDust = canDustChalk(chalkStock) && chalkStock >= 0.5;
+        if (canSmoke || canDust) {
           aiSeat = s;
+          aiCanSmoke = canSmoke;
+          aiCanDust = canDust;
           break;
         }
       }
       if (aiSeat < 0) return;
 
-      const seatState = this.seatStates[aiSeat];
-      const chalkStock = game.chalkStock?.[aiSeat] ?? CHALK_STOCK_INITIAL;
-      const canSmoke = Boolean(seatState && !seatState.stubbedOut && seatState.puffsRemaining > 0);
-      const canDust = canDustChalk(chalkStock) && chalkStock >= 0.5;
-      if (!canSmoke && !canDust) return;
-
       const kind: DisruptionKind =
-        canSmoke && (!canDust || (game.shotNo + aiSeat) % 3 !== 0) ? 'smoke' : 'chalk_dust';
+        aiCanSmoke && (!aiCanDust || (game.shotNo + aiSeat) % 3 !== 0) ? 'smoke' : 'chalk_dust';
       const ok = session.disrupt(kind, undefined, undefined, sight, aiSeat, 'aiming');
       if (ok) {
         this.aiIdleAimSec = 0;
@@ -419,6 +555,7 @@ export class DisruptionController {
     phaseKind: string;
     equippedCigaretteId: CigaretteBrandId;
     nowMs: number;
+    smokeAiming?: boolean;
   }): HudDisruptionState {
     const {
       mode = 'practice',
@@ -430,6 +567,7 @@ export class DisruptionController {
       phaseKind,
       equippedCigaretteId,
       nowMs,
+      smokeAiming = false,
     } = params;
     const isChallengeMode = mode === 'exam' || mode === 'ghost' || mode === 'daily';
     const seatState =
@@ -477,6 +615,7 @@ export class DisruptionController {
       canSmoke: canAction && !stubbedOut && puffsRemaining > 0,
       canDustChalk: canAction && canDustChalk(chalkStock),
       busy,
+      smokeAiming: smokeAiming && canAction && !stubbedOut && puffsRemaining > 0,
     };
   }
 }

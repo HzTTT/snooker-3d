@@ -307,3 +307,31 @@ test('enhanced smoke plume maintains dense coverage and remains active well past
   assert.equal(fx.getActiveParticleCount(), 0);
   fx.dispose();
 });
+
+test('4-player chase9 shot-clock timeout wraps seat 3 -> seat 0, stays zero-sum, and enforces 3-foul loss', () => {
+  const m = new Match(3, 41, { variant: 'chase9', playerCount: 4 });
+  m.state.turn = 3;
+  m.state.shotNo = 4;
+  m.state.inHand = false;
+
+  const t1 = m.timeout(3);
+  assert.ok(t1);
+  assert.equal(t1.state.turn, 0, 'timeout wraps seat 3 -> seat 0');
+  assert.deepEqual(t1.state.scores, [1, 0, 0, -1]);
+  assert.equal(t1.state.scores.reduce((a, b) => a + b, 0), 0);
+
+  m.state.turn = 3;
+  const t2 = m.timeout(3);
+  assert.ok(t2);
+  assert.deepEqual(t2.state.scores, [2, 0, 0, -2]);
+
+  m.state.turn = 3;
+  const t3 = m.timeout(3);
+  assert.ok(t3);
+  assert.equal(t3.state.phase, 'over');
+  assert.equal(t3.state.winner, 0);
+  assert.equal(t3.state.lastChaseKind, 'threeFouls');
+  assert.deepEqual(t3.state.lastDeltas, [4, 0, 0, -4]);
+  assert.deepEqual(t3.state.scores, [6, 0, 0, -6]);
+  assert.equal(t3.state.scores.reduce((a, b) => a + b, 0), 0);
+});

@@ -9,6 +9,7 @@ import { BED_HEIGHT, ROOM_H, ROOM_HX, ROOM_HZ } from '../../shared/constants.ts'
 import type { ExamGrade, TrophyId } from '../../shared/modes.ts';
 import { getCueStyle } from '../../shared/progression.ts';
 import type { CueStyleId } from '../../shared/progression.ts';
+import { MAX_PLAYERS } from '../../shared/variants.ts';
 import {
   ARMCHAIR_XS,
   ARMCHAIR_Z,
@@ -158,30 +159,38 @@ export class Scoreboard {
         w - 120,
       );
     } else {
-      const rows = Math.min(count, 3);
+      const rows = Math.min(count, MAX_PLAYERS);
+      const compact = rows >= 4;
+      const y0 = compact ? 166 : 180;
+      const yStep = compact ? 100 : 128;
+      const rowH = compact ? 86 : 112;
+      const dotR = compact ? 10 : 12;
+      const nameFont = compact ? '600 40px Georgia, "Songti SC", "SimSun", serif' : '600 48px Georgia, "Songti SC", "SimSun", serif';
+      const framesFont = compact ? '600 36px Georgia, serif' : '600 42px Georgia, serif';
+      const scoreFont = compact ? '700 66px Georgia, serif' : '700 82px Georgia, serif';
       for (let seat = 0; seat < rows; seat++) {
-        const y = 180 + seat * 128;
+        const y = y0 + seat * yStep;
         const active = info.turn === seat;
         ctx.fillStyle = active ? 'rgba(176, 141, 76, 0.18)' : 'rgba(255, 255, 255, 0.03)';
-        ctx.fillRect(58, y - 56, w - 116, 112);
+        ctx.fillRect(58, y - rowH / 2, w - 116, rowH);
         if (active) {
           ctx.fillStyle = '#e8c97a';
           ctx.beginPath();
-          ctx.arc(88, y, 12, 0, 2 * Math.PI);
+          ctx.arc(88, y, dotR, 0, 2 * Math.PI);
           ctx.fill();
         }
         ctx.textAlign = 'left';
         ctx.fillStyle = active ? '#f4ead0' : '#a89f8b';
-        ctx.font = '600 48px Georgia, "Songti SC", "SimSun", serif';
+        ctx.font = nameFont;
         ctx.fillText(info.names[seat] ?? '', 122, y, 420);
         ctx.textAlign = 'center';
         ctx.fillStyle = '#b08d4c';
-        ctx.font = '600 42px Georgia, serif';
+        ctx.font = framesFont;
         ctx.fillText(`(${info.frames[seat] ?? 0})`, 624, y);
         const pts = info.points[seat] ?? 0;
         ctx.textAlign = 'right';
         ctx.fillStyle = scoreColor(pts);
-        ctx.font = '700 82px Georgia, serif';
+        ctx.font = scoreFont;
         ctx.fillText(fmtScore(pts), w - 86, y + 3);
       }
       ctx.textAlign = 'center';
@@ -190,7 +199,7 @@ export class Scoreboard {
       ctx.fillText(
         info.footerText ?? `FRAME ${info.frameNo}   ·   BREAK  ${info.breakPts}`,
         w / 2,
-        558,
+        compact ? 562 : 558,
         w - 120,
       );
     }

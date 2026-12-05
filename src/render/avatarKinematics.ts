@@ -2,6 +2,7 @@ import * as THREE from 'three';
 
 import { BED_HEIGHT } from '../../shared/constants.ts';
 import { CUE_LENGTH } from '../../shared/cue.ts';
+import { evaluateSmokePhase } from '../../shared/disruption.ts';
 import type { TableSpec } from '../../shared/variants.ts';
 import type { ResolvedSeatMotion } from '../game/avatarMotion.ts';
 import { computeBridgePlacement } from '../game/bridge.ts';
@@ -156,6 +157,14 @@ export interface SolvedAvatarPose {
     readonly visible: boolean;
     readonly spider: boolean;
   };
+  readonly mouthSocketPos: THREE.Vector3;
+  readonly mouthSocketQuat: THREE.Quaternion;
+  readonly cigarette: {
+    readonly pos: THREE.Vector3;
+    readonly quat: THREE.Quaternion;
+    readonly spaceWeightHand: number;
+    readonly emberPulseBoost: number;
+  };
 }
 
 export interface TwoBoneIKResult {
@@ -169,7 +178,52 @@ export const DEFAULT_HALF_LIFE = 0.085;
 const SPRING_HALF_LIFE_K = 1.6783469900166605;
 const PROP_BLEND_TAU = 0.075;
 const CHALK_PALM_LOCAL = new THREE.Vector3(0, 0.052, 0.006);
+const MOUTH_SOCKET_LOCAL_POS = new THREE.Vector3(0.011, 0.041, 0.074);
+const MOUTH_SOCKET_LOCAL_QUAT = new THREE.Quaternion().setFromUnitVectors(
+  new THREE.Vector3(0, 1, 0),
+  new THREE.Vector3(0.28, -0.06, 0.96).normalize(),
+);
+const HAND_CIG_LOCAL_POS = new THREE.Vector3(-0.012, 0.072, 0.016);
+const HAND_CIG_LOCAL_QUAT = new THREE.Quaternion().setFromEuler(
+  new THREE.Euler(Math.PI * 0.44, -0.18, 0.25),
+);
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
+
+function computeCigaretteTransforms(
+  headPos: THREE.Vector3,
+  headQuat: THREE.Quaternion,
+  leftHandPos: THREE.Vector3,
+  leftHandQuat: THREE.Quaternion,
+  spaceWeightHand: number,
+  emberPulseBoost: number,
+): {
+  mouthSocketPos: THREE.Vector3;
+  mouthSocketQuat: THREE.Quaternion;
+  cigarette: {
+    pos: THREE.Vector3;
+    quat: THREE.Quaternion;
+    spaceWeightHand: number;
+    emberPulseBoost: number;
+  };
+} {
+  const mouthSocketPos = MOUTH_SOCKET_LOCAL_POS.clone().applyQuaternion(headQuat).add(headPos);
+  const mouthSocketQuat = headQuat.clone().multiply(MOUTH_SOCKET_LOCAL_QUAT).normalize();
+  const handPos = HAND_CIG_LOCAL_POS.clone().applyQuaternion(leftHandQuat).add(leftHandPos);
+  const handQuat = leftHandQuat.clone().multiply(HAND_CIG_LOCAL_QUAT).normalize();
+  const w = clamp(spaceWeightHand, 0, 1);
+  const pos = mouthSocketPos.clone().lerp(handPos, w);
+  const quat = mouthSocketQuat.clone().slerp(handQuat, w).normalize();
+  return {
+    mouthSocketPos,
+    mouthSocketQuat,
+    cigarette: {
+      pos,
+      quat,
+      spaceWeightHand: w,
+      emberPulseBoost,
+    },
+  };
+}
 const LOOK_MAX_YAW = 1.15;
 const LOOK_MAX_PITCH = 0.55;
 
@@ -778,6 +832,8 @@ export function solveAvatarKinematics(
   let targetPropSpace: PropSpaceId = 'idleRest';
   let cueRoll = 0;
   let cueVisible = true;
+  let cigSpaceWeightHand = 0;
+  let cigEmberPulseBoost = 0;
 
   let chalkTipAnchor = new THREE.Vector3();
   let chalkDirAnchor = new THREE.Vector3(0, 1, 0);
@@ -1206,27 +1262,40 @@ export function solveAvatarKinematics(
     rootPos = new THREE.Vector3(safeX, hipsY, safeZ);
     const hipsQuat = quatFromYAndHintZ(WORLD_UP, fwd);
 
+    const emote = !isShooting && !isChalking ? motion.activeEmote : null;
+    const emoteWeight = emote ? clamp(emote.weight, 0, 1) : 0;
+    const activeAction = !isShooting && !isChalking ? (motion.activeAction ?? null) : null;
+    const smokeEval = activeAction?.kind === 'smoke' ? evaluateSmokePhase(activeAction.elapsed) : null;
+
     let emoteSpineDelta = 0;
     let emoteTorsoRoll = 0;
     let leftShElev = 0;
     let rightShElev = 0;
+    if (smokeEval) {
+      emoteSpineDelta += -0.085 * smokeEval.inhaleGlow + 0.21 * smokeEval.exhaleWeight;
+      leftShElev += 0.08 * smokeEval.inhaleGlow;
+      rightShElev += 0.08 * smokeEval.inhaleGlow;
+      baseNeckPitch += -0.06 * smokeEval.inhaleGlow + 0.14 * smokeEval.exhaleWeight;
+      cigSpaceWeightHand = smokeEval.cigInHandWeight;
+      cigEmberPulseBoost = smokeEval.inhaleGlow * 0.95;
+    }
     if (emote && emoteWeight > 0) {
       const p = emote.phase;
       if (emote.emote === 'hurry') {
-        emoteSpineDelta = 0.08 * emoteWeight;
+        emoteSpineDelta += 0.08 * emoteWeight;
       } else if (emote.emote === 'taunt') {
-        emoteSpineDelta = -0.11 * emoteWeight;
+        emoteSpineDelta += -0.11 * emoteWeight;
         emoteTorsoRoll = 0.07 * Math.sin(p * Math.PI * 2) * emoteWeight;
         extraHeadRoll = 0.18 * Math.sin(p * Math.PI * 2) * emoteWeight;
       } else if (emote.emote === 'applaud') {
-        emoteSpineDelta = 0.05 * emoteWeight;
+        emoteSpineDelta += 0.05 * emoteWeight;
       } else if (emote.emote === 'shrug') {
-        emoteSpineDelta = -0.04 * emoteWeight;
+        emoteSpineDelta += -0.04 * emoteWeight;
         leftShElev = 0.24 * emoteWeight;
         rightShElev = 0.24 * emoteWeight;
         extraHeadRoll = 0.20 * emoteWeight;
       } else if (emote.emote === 'apologize') {
-        emoteSpineDelta = 0.06 * emoteWeight;
+        emoteSpineDelta += 0.06 * emoteWeight;
         baseNeckPitch += 0.10 * emoteWeight;
       }
     }
@@ -1510,6 +1579,58 @@ export function solveAvatarKinematics(
       }
     }
 
+    applyProceduralLookAt(boneWorldPos, boneWorldQuat, gazePoint, baseNeckPitch, extraHeadRoll);
+
+    let chalkDustBlend = 0;
+    if (smokeEval) {
+      const mouthWorld = MOUTH_SOCKET_LOCAL_POS.clone()
+        .applyQuaternion(boneWorldQuat.head)
+        .add(boneWorldPos.head);
+      const mouthHoldTarget = mouthWorld
+        .clone()
+        .addScaledVector(fwd, 0.025)
+        .addScaledVector(left, 0.032)
+        .addScaledVector(WORLD_UP, -0.055);
+      const lowerHoldTarget = mouthHoldTarget
+        .clone()
+        .addScaledVector(WORLD_UP, -0.14)
+        .addScaledVector(left, 0.06)
+        .addScaledVector(fwd, 0.04);
+
+      if (smokeEval.handToMouthWeight > 1e-4) {
+        leftHandTarget.lerp(mouthHoldTarget, smokeEval.handToMouthWeight);
+      }
+      if (smokeEval.handLowerHoldWeight > 1e-4) {
+        leftHandTarget.lerp(lowerHoldTarget, smokeEval.handLowerHoldWeight);
+      }
+      const armBlend = Math.max(smokeEval.handToMouthWeight, smokeEval.handLowerHoldWeight);
+      if (armBlend > 0.05) {
+        const smokePole = left
+          .clone()
+          .multiplyScalar(0.72)
+          .addScaledVector(fwd, -0.38)
+          .addScaledVector(WORLD_UP, -0.42);
+        leftElbowPole.lerp(smokePole, armBlend);
+      }
+    } else if (activeAction?.kind === 'chalk_dust') {
+      const u = clamp(activeAction.elapsed / Math.max(0.01, activeAction.duration), 0, 1);
+      const ramp = u < 0.18 ? u / 0.18 : u < 0.82 ? 1 : (1 - u) / 0.18;
+      chalkDustBlend = ramp * ramp * (3 - 2 * ramp);
+      const rub = Math.sin(u * Math.PI * 10);
+      const dustTarget = torso.chestPos
+        .clone()
+        .addScaledVector(fwd, 0.34)
+        .addScaledVector(left, 0.10 + 0.018 * rub)
+        .addScaledVector(WORLD_UP, -0.08 + 0.052 * rub);
+      leftHandTarget.lerp(dustTarget, chalkDustBlend);
+      const dustPole = left
+        .clone()
+        .multiplyScalar(0.75)
+        .addScaledVector(fwd, -0.42)
+        .addScaledVector(WORLD_UP, -0.48);
+      leftElbowPole.lerp(dustPole, chalkDustBlend);
+    }
+
     const leftArm = solveArmQuaternions(leftClav.upperArmPos, leftHandTarget, leftElbowPole);
     const rightArm = solveArmQuaternions(rightClav.upperArmPos, rightHandTarget, rightElbowPole);
 
@@ -1527,13 +1648,27 @@ export function solveAvatarKinematics(
 
     if (isChalking) {
       chalkPos = CHALK_PALM_LOCAL.clone().applyQuaternion(leftArm.handQuat).add(leftArm.handPos);
+    } else if (chalkDustBlend > 0.01) {
+      chalkVisible = true;
+      chalkPos = new THREE.Vector3(0.012, 0.068, 0.022).applyQuaternion(leftArm.handQuat).add(leftArm.handPos);
+      chalkQuat = leftArm.handQuat.clone();
     }
   }
 
-  applyProceduralLookAt(boneWorldPos, boneWorldQuat, gazePoint, baseNeckPitch, extraHeadRoll);
+  if (isShooting) {
+    applyProceduralLookAt(boneWorldPos, boneWorldQuat, gazePoint, baseNeckPitch, extraHeadRoll);
+  }
 
   const boneLocalQuat = deriveLocalQuats(boneWorldQuat);
   const fk = computeForwardKinematics(rootPos, boneLocalQuat);
+  const cigSolved = computeCigaretteTransforms(
+    fk.boneWorldPos.head,
+    fk.boneWorldQuat.head,
+    fk.boneWorldPos.leftHand,
+    fk.boneWorldQuat.leftHand,
+    cigSpaceWeightHand,
+    cigEmberPulseBoost,
+  );
 
   const propWeights = blendPropWeights(targetPropSpace, prevPropWeights, dt);
   const cueTipPos = new THREE.Vector3()
@@ -1575,6 +1710,9 @@ export function solveAvatarKinematics(
       visible: restPropVisible,
       spider: restPropSpider,
     },
+    mouthSocketPos: cigSolved.mouthSocketPos,
+    mouthSocketQuat: cigSolved.mouthSocketQuat,
+    cigarette: cigSolved.cigarette,
   };
 }
 
@@ -1825,6 +1963,25 @@ export class SkeletonInertializer {
 
     const hipsFwd = new THREE.Vector3(0, 0, 1).applyQuaternion(fk.boneWorldQuat.hips);
     const spinePitchRad = measureSpinePitch(fk.boneWorldQuat.chest, hipsFwd);
+    const cigSolved = computeCigaretteTransforms(
+      fk.boneWorldPos.head,
+      fk.boneWorldQuat.head,
+      fk.boneWorldPos.leftHand,
+      fk.boneWorldQuat.leftHand,
+      target.cigarette.spaceWeightHand,
+      target.cigarette.emberPulseBoost,
+    );
+
+    let chalkCubePos = target.chalkCube.pos.clone();
+    let chalkCubeQuat = target.chalkCube.quat.clone();
+    if (target.chalkCube.visible) {
+      const localChalkOff = target.chalkCube.pos
+        .clone()
+        .sub(target.boneWorldPos.leftHand)
+        .applyQuaternion(target.boneWorldQuat.leftHand.clone().invert());
+      chalkCubePos = localChalkOff.applyQuaternion(fk.boneWorldQuat.leftHand).add(fk.boneWorldPos.leftHand);
+      chalkCubeQuat = fk.boneWorldQuat.leftHand.clone();
+    }
 
     return {
       rootPos: this.curRootPos.clone(),
@@ -1840,10 +1997,8 @@ export class SkeletonInertializer {
         visible: target.cue.visible,
       },
       chalkCube: {
-        pos: target.chalkCube.visible
-          ? CHALK_PALM_LOCAL.clone().applyQuaternion(fk.boneWorldQuat.leftHand).add(fk.boneWorldPos.leftHand)
-          : target.chalkCube.pos.clone(),
-        quat: target.chalkCube.visible ? fk.boneWorldQuat.leftHand.clone() : target.chalkCube.quat.clone(),
+        pos: chalkCubePos,
+        quat: chalkCubeQuat,
         visible: target.chalkCube.visible,
       },
       restProp: {
@@ -1852,6 +2007,9 @@ export class SkeletonInertializer {
         visible: target.restProp.visible,
         spider: target.restProp.spider,
       },
+      mouthSocketPos: cigSolved.mouthSocketPos,
+      mouthSocketQuat: cigSolved.mouthSocketQuat,
+      cigarette: cigSolved.cigarette,
     };
   }
 }

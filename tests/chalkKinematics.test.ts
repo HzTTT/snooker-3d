@@ -58,8 +58,6 @@ test('solveChalkPinchSkeleton outputs valid 25-joint transforms and accessory fr
       assertUnitQuat(solved.hand.wristFrame.quaternion, `${tag}.wristFrame`);
       assertFiniteVec3(solved.hand.ringFrame.position, `${tag}.ringFrame`);
       assertUnitQuat(solved.hand.ringFrame.quaternion, `${tag}.ringFrame`);
-      assertFiniteVec3(solved.hand.cigaretteFrame.position, `${tag}.cigaretteFrame`);
-      assertUnitQuat(solved.hand.cigaretteFrame.quaternion, `${tag}.cigaretteFrame`);
 
       for (const fingerId of FINGER_IDS) {
         assertFiniteVec3(solved.hand.nailFrames[fingerId].position, `${tag}.nail.${fingerId}`);
@@ -258,7 +256,7 @@ test('BridgeHandView addressChalking anchors handRoot, shows chalk cube, preserv
   try {
     const handRoot = view.group.children[0] as THREE.Group;
     const handVisualGroup = handRoot.children[0] as THREE.Group;
-    const chalkCubeGroup = handVisualGroup.children[4] as THREE.Group;
+    const chalkCubeGroup = handVisualGroup.children[3] as THREE.Group;
 
     assert.equal(view.isVisible(), false, 'view must start hidden');
     assert.equal(chalkCubeGroup.visible, false, 'chalk cube must start hidden');
@@ -356,9 +354,9 @@ test('BridgeHandView addressChalking anchors handRoot, shows chalk cube, preserv
     );
     assert.equal(chalkCubeGroup.visible, false, 'address() must hide chalkCubeGroup');
 
-    view.setAccessory('cigarette');
-    const cigaretteGroup = handVisualGroup.children[3] as THREE.Group;
-    assert.equal(cigaretteGroup.visible, true, 'cigarette should be visible in bridge mode');
+    view.setAccessory('watch');
+    const signetRingGroup = handVisualGroup.children[1] as THREE.Group;
+    assert.equal(signetRingGroup.visible, true, 'watch ring should be visible in bridge mode');
 
     view.addressChalking({
       tipWorld,
@@ -373,7 +371,6 @@ test('BridgeHandView addressChalking anchors handRoot, shows chalk cube, preserv
       chalkColor: 0x2f7fb8,
     });
     assert.equal(chalkCubeGroup.visible, true);
-    assert.equal(cigaretteGroup.visible, false, 'cigarette must hide during chalking');
     assertUnitQuat(handRoot.quaternion, 'handRoot.quaternion with vertical axisWorld');
 
     view.hide();
@@ -402,7 +399,7 @@ test('BridgeHandView addressChalking anchors handRoot, shows chalk cube, preserv
       0,
       0,
     );
-    assert.equal(cigaretteGroup.visible, true, 'cigarette must restore when returning to bridge mode after hide()');
+    assert.equal(signetRingGroup.visible, true, 'watch ring must restore when returning to bridge mode after hide()');
     assert.equal(chalkCubeGroup.visible, false);
   } finally {
     view.dispose();

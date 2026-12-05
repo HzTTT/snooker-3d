@@ -1,7 +1,13 @@
 import { randomBytes, randomInt } from 'node:crypto';
 
-import { EMOTE_COOLDOWN_MS, isEmoteId, parseSeatPresence } from '../shared/avatar.ts';
-import type { SeatPresence } from '../shared/avatar.ts';
+import {
+  EMOTE_COOLDOWN_MS,
+  disruptionEventToSeatAction,
+  getEmoteDef,
+  isEmoteId,
+  parseSeatPresence,
+} from '../shared/avatar.ts';
+import type { EmoteEvent, SeatActiveAction, SeatPresence } from '../shared/avatar.ts';
 import { DEFAULT_CIGARETTE_ID, isCigaretteBrandId } from '../shared/cigarettes.ts';
 import type { CigaretteBrandId } from '../shared/cigarettes.ts';
 import { ROOM_HX, ROOM_HZ } from '../shared/constants.ts';
@@ -10,6 +16,7 @@ import {
   createInitialDrState,
   createSeatDisruptionState,
   createSeatDisruptionStates,
+  parseSmokeAimTarget,
   validateAndConsumeDisruption,
 } from '../shared/disruption.ts';
 import type {
@@ -33,8 +40,8 @@ import {
 import type { CueBagSpec, CueMaintenanceState, SetupMode, TableTierId } from '../shared/equipment.ts';
 import type { EtiquetteResolutionKind, FlukeReason, SanctionLevel } from '../shared/etiquette.ts';
 import { Match, isShotCmd } from '../shared/match.ts';
-import { INITIAL_RATING, computeHandicap, isCueStyleId } from '../shared/progression.ts';
-import type { CueStyleId, HandicapPlan } from '../shared/progression.ts';
+import { INITIAL_RATING, computeHandicap, isCueStyleId, normalizeUsername } from '../shared/progression.ts';
+import type { CueStyleId, HandicapPlan, UserKey } from '../shared/progression.ts';
 import { BEST_OF, MAX_SPECTATORS, NAME_MAX, PROTOCOL } from '../shared/protocol.ts';
 import type { PlayerInfo, Pose, RoomError, RoomMsg, ServerMsg, SpectatorInfo } from '../shared/protocol.ts';
 import type { GameState } from '../shared/rules.ts';
@@ -174,6 +181,8 @@ interface Room {
   seats: (Seat | null)[];
   presences: (SeatPresence | null)[];
   presenceSeq: number[];
+  activeActions: (SeatActiveAction | null)[];
+  activeEmotes: (EmoteEvent | null)[];
   disruptionSeats: SeatDisruptionState[];
   shooterDr: ShooterDrState;
   spectators: Map<Conn, Spectator>;
@@ -379,6 +388,7 @@ export class Lobby {
       if (!pendingApology) {
         me.lastEmoteAt = now;
       }
+      room.activeEmotes[seat] = { seat, emote: msg.emote, ts: now };
       this.broadcast(room, { t: 'emote', seat, emote: msg.emote, ts: now });
       if (pendingApology) {
         const ack = room.fluke.tryAcknowledge(seat, now);
@@ -627,8 +637,18 @@ export class Lobby {
           typeof msg.pocketId === 'number' && Number.isInteger(msg.pocketId)
             ? msg.pocketId
             : undefined;
+        let aim = undefined;
+        if (msg.aim !== undefined) {
+          const parsedAim = parseSmokeAimTarget(msg.aim);
+          if (!parsedAim) {
+            this.fail(conn, 'bad');
+            return;
+          }
+          aim = parsedAim;
+        }
         const turnSeat = match.state.turn;
         const shooterPresence = room.presences[turnSeat] ?? null;
+        const actorPresence = room.presences[seat] ?? null;
         const sight: DisruptionSightline = shooterPresence
           ? {
               cueX: shooterPresence.cx,
@@ -661,6 +681,8 @@ export class Lobby {
           setupMode: room.setupMode,
           preferredBall: targetBall,
           preferredPocket: pocketId,
+          aim,
+          actorPos: actorPresence ? [actorPresence.x, actorPresence.z] : undefined,
         });
         if (!validated.ok) {
           conn.send({ t: 'reject', state: match.state });
@@ -672,6 +694,7 @@ export class Lobby {
         }
         room.disruptionSeats[seat] = validated.nextSeatState;
         room.shooterDr = validated.nextDrState;
+        room.activeActions[seat] = disruptionEventToSeatAction(validated.event);
         this.broadcast(room, {
           t: 'disrupt',
           event: validated.event,
@@ -727,6 +750,8 @@ export class Lobby {
             room.potStreak.fill(0);
             room.frameFouls.fill(0);
             room.presences.fill(null);
+            room.activeActions.fill(null);
+            room.activeEmotes.fill(null);
             room.disruptionSeats = createSeatDisruptionStates(
               room.playerCount,
               room.seats.map((s) => s?.cigaretteId ?? DEFAULT_CIGARETTE_ID),
@@ -1047,11 +1072,27 @@ export class Lobby {
     }
   }
 
+  private pruneRoomTransientState(room: Room, now: number): void {
+    for (let i = 0; i < room.activeActions.length; i++) {
+      const act = room.activeActions[i];
+      if (act && now >= act.startedAtMs + act.durationSec * 1000) {
+        room.activeActions[i] = null;
+      }
+    }
+    for (let i = 0; i < room.activeEmotes.length; i++) {
+      const em = room.activeEmotes[i];
+      if (em && now >= em.ts + getEmoteDef(em.emote).durationSec * 1000) {
+        room.activeEmotes[i] = null;
+      }
+    }
+  }
+
   private sendRoom(room: Room, seat: number): void {
     const s = room.seats[seat];
     if (!s?.conn) return;
     const now = this.now();
     this.resolveExpiredFluke(room, now);
+    this.pruneRoomTransientState(room, now);
     const msg: RoomMsg = {
       t: 'room',
       role: 'player',
@@ -1077,6 +1118,12 @@ export class Lobby {
     if (room.presences.some((p) => p !== null)) {
       msg.presences = room.presences.slice();
     }
+    if (room.activeActions.some((a) => a !== null)) {
+      msg.activeActions = room.activeActions.slice();
+    }
+    if (room.activeEmotes.some((e) => e !== null)) {
+      msg.activeEmotes = room.activeEmotes.slice();
+    }
     if (room.fluke.pending) {
       msg.pendingFluke = room.fluke.pending;
     }
@@ -1089,6 +1136,7 @@ export class Lobby {
   private sendSpectatorRoom(room: Room, conn: Conn): void {
     const now = this.now();
     this.resolveExpiredFluke(room, now);
+    this.pruneRoomTransientState(room, now);
     const msg: RoomMsg = {
       t: 'room',
       role: 'spectator',
@@ -1113,6 +1161,12 @@ export class Lobby {
     };
     if (room.presences.some((p) => p !== null)) {
       msg.presences = room.presences.slice();
+    }
+    if (room.activeActions.some((a) => a !== null)) {
+      msg.activeActions = room.activeActions.slice();
+    }
+    if (room.activeEmotes.some((e) => e !== null)) {
+      msg.activeEmotes = room.activeEmotes.slice();
     }
     if (room.fluke.pending) {
       msg.pendingFluke = room.fluke.pending;
@@ -1258,6 +1312,8 @@ export class Lobby {
       seats,
       presences: new Array<SeatPresence | null>(playerCount).fill(null),
       presenceSeq: new Array<number>(playerCount).fill(0),
+      activeActions: new Array<SeatActiveAction | null>(playerCount).fill(null),
+      activeEmotes: new Array<EmoteEvent | null>(playerCount).fill(null),
       disruptionSeats: createSeatDisruptionStates(
         playerCount,
         seats.map((s) => s?.cigaretteId ?? DEFAULT_CIGARETTE_ID),
@@ -1328,6 +1384,8 @@ export class Lobby {
     this.seatConn(conn, room, slot);
     if (room.seats.every((s) => s !== null && s.conn !== null)) {
       room.presences.fill(null);
+      room.activeActions.fill(null);
+      room.activeEmotes.fill(null);
       let handicapPlan: HandicapPlan | null = null;
       if (room.handicap && room.playerCount === 2) {
         const ratingA = this.hooks.resolvePlayerRating?.(room.seats[0]!.name, room.variant) ?? INITIAL_RATING;
@@ -1407,6 +1465,37 @@ export class Lobby {
         this.sendSpectatorRoom(room, sp.conn);
       } else {
         sp.conn.send({ t: 'players', players });
+      }
+    }
+  }
+
+  renameUser(previousKey: UserKey, nextUsername: string): void {
+    const nextNorm = normalizeUsername(nextUsername);
+    if (!nextNorm) return;
+    for (const room of this.rooms.values()) {
+      let playersChanged = false;
+      let spectatorsChanged = false;
+      for (const seat of room.seats) {
+        if (seat && normalizeUsername(seat.name)?.key === previousKey) {
+          if (seat.name !== nextNorm.username) {
+            seat.name = nextNorm.username;
+            playersChanged = true;
+          }
+        }
+      }
+      for (const spec of room.spectators.values()) {
+        if (normalizeUsername(spec.name)?.key === previousKey) {
+          if (spec.name !== nextNorm.username) {
+            spec.name = nextNorm.username;
+            spectatorsChanged = true;
+          }
+        }
+      }
+      if (playersChanged) {
+        this.broadcast(room, { t: 'players', players: this.players(room) });
+      }
+      if (spectatorsChanged) {
+        this.broadcastSpectators(room);
       }
     }
   }
