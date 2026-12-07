@@ -130,9 +130,18 @@ function segToShaftAxisDist(a: THREE.Vector3, b: THREE.Vector3, shaftY: number):
   return Math.hypot(ay + dy * t, az + dz * t);
 }
 
+const MAX_ROM_VIOLATIONS = 0;
+const MAX_PIP_DIP_ERR_DEG = 12.0;
+const MAX_CLOSED_LOOP_GAP_MM = 5.0;
+const MIN_INTER_FINGER_CLEAR_MM = 2.0;
+const MAX_RAIL_SIDE_JUMP_MM = 10.0;
+const MAX_TAP_PEAK_MCP_EXT_DEG = 5.0;
+const MIN_MIDDLE_ENSLAVING_RATIO = 0.15;
+
 interface CaseMetrics {
   label: string;
   romViolations: string[];
+  nanViolations: number;
   maxPipDipMismatchDeg: number;
   vGrooveIndexGapMm: number;
   vGrooveThumbGapMm: number;
@@ -141,6 +150,21 @@ interface CaseMetrics {
   minShaftClearMm: number;
   palmShaftClearMm: number;
   maxTripodTipYmm: number;
+}
+
+function countPoseNaNs(solved: SolvedHandPose): number {
+  let count = 0;
+  for (const pos of Object.values(solved.positions)) {
+    if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y) || !Number.isFinite(pos.z)) {
+      count++;
+    }
+  }
+  for (const q of Object.values(solved.quaternions)) {
+    if (!Number.isFinite(q.x) || !Number.isFinite(q.y) || !Number.isFinite(q.z) || !Number.isFinite(q.w)) {
+      count++;
+    }
+  }
+  return count;
 }
 
 function auditCase(cfg: AuditCase): CaseMetrics {
@@ -264,9 +288,12 @@ function auditCase(cfg: AuditCase): CaseMetrics {
     maxTripodTipYmm = Math.max(maxTripodTipYmm, solved.positions[k].y * 1000);
   }
 
+  const nanViolations = countPoseNaNs(solved);
+
   return {
     label: cfg.label,
     romViolations: violations,
+    nanViolations,
     maxPipDipMismatchDeg,
     vGrooveIndexGapMm,
     vGrooveThumbGapMm,
@@ -278,8 +305,9 @@ function auditCase(cfg: AuditCase): CaseMetrics {
   };
 }
 
-function measureRailSideStepJumpMm(): number {
+function measureRailSideStepJumpMm(): { maxJumpMm: number; nanViolations: number } {
   let maxJumpMm = 0;
+  let nanViolations = 0;
   let prev: SolvedHandPose | null = null;
   for (let d = 0.026; d <= 0.104; d += 0.001) {
     const cur = solveHandSkeleton(
@@ -294,6 +322,7 @@ function measureRailSideStepJumpMm(): number {
       },
       EMPTY_FINGER_TAP_SAMPLE,
     );
+    nanViolations += countPoseNaNs(cur);
     if (prev) {
       for (const f of FINGERS) {
         const k = `${f}-finger-tip` as HandJointName;
@@ -303,10 +332,10 @@ function measureRailSideStepJumpMm(): number {
     }
     prev = cur;
   }
-  return maxJumpMm;
+  return { maxJumpMm, nanViolations };
 }
 
-function measureTapPeakMcpDeg(): { maxMcpDeg: number; middleFollowRatio: number } {
+function measureTapPeakMcpDeg(): { maxMcpDeg: number; middleFollowRatio: number; nanViolations: number } {
   const m = new FingerTapMotion();
   const base = solveHandSkeleton(
     DEFAULT_LEFT_HAND_REST_RIG,
@@ -316,6 +345,7 @@ function measureTapPeakMcpDeg(): { maxMcpDeg: number; middleFollowRatio: number 
   let maxMcpDeg = -Infinity;
   let peakIdxLift = 0;
   let midLiftAtPeak = 0;
+  let nanViolations = countPoseNaNs(base);
   for (let i = 0; i < 180; i++) {
     const sp = m.step(1 / 60, { active: true, posture: 'open', accessory: 'none', tension: 0, gesture: 'rhythm-tap' });
     const s = solveHandSkeleton(
@@ -323,6 +353,7 @@ function measureTapPeakMcpDeg(): { maxMcpDeg: number; middleFollowRatio: number 
       { posture: 'open', archHeight: 0.026, shaftRadius: 0.0053, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'rhythm-tap' },
       sp,
     );
+    nanViolations += countPoseNaNs(s);
     for (const f of FINGERS) {
       const mcp = relativeDeltaEuler(s, `${f}-finger-phalanx-proximal` as HandJointName);
       if (mcp.flex > maxMcpDeg) maxMcpDeg = mcp.flex;
@@ -334,18 +365,24 @@ function measureTapPeakMcpDeg(): { maxMcpDeg: number; middleFollowRatio: number 
       midLiftAtPeak = midLift;
     }
   }
-  return { maxMcpDeg, middleFollowRatio: peakIdxLift > 1e-4 ? midLiftAtPeak / peakIdxLift : 0 };
+  return { maxMcpDeg, middleFollowRatio: peakIdxLift > 1e-4 ? midLiftAtPeak / peakIdxLift : 0, nanViolations };
 }
 
 const t0 = performance.now();
 const results = CASES.map(auditCase);
 const solveMs = (performance.now() - t0) / CASES.length;
-const railJumpMm = measureRailSideStepJumpMm();
+const railStats = measureRailSideStepJumpMm();
 const tapStats = measureTapPeakMcpDeg();
 
 console.log('=== HAND ANATOMY & CONTACT AUDIT ===');
+const failures: string[] = [];
+let totalRomViolations = 0;
+let totalNanViolations = railStats.nanViolations + tapStats.nanViolations;
+
 for (const r of results) {
   const isLoop = r.label === 'closed-loop' || r.label.startsWith('rail-fr');
+  totalRomViolations += r.romViolations.length;
+  totalNanViolations += r.nanViolations;
   console.log(
     `${r.label.padEnd(12)} | ROM_viol=${String(r.romViolations.length).padStart(2)} | `
       + `PIP-DIP_err=${r.maxPipDipMismatchDeg.toFixed(1).padStart(4)}° | `
@@ -356,10 +393,46 @@ for (const r of results) {
       + `palmClear=${r.palmShaftClearMm.toFixed(1).padStart(5)}mm | `
       + `tipY=${r.maxTripodTipYmm.toFixed(1).padStart(4)}mm`,
   );
-  if (r.romViolations.length > 0) {
+  if (r.romViolations.length > MAX_ROM_VIOLATIONS) {
     console.log(`   -> violations: ${r.romViolations.join(', ')}`);
+    failures.push(`${r.label}: ROM_viol=${r.romViolations.length} (req: ${MAX_ROM_VIOLATIONS})`);
+  }
+  if (!Number.isFinite(r.maxPipDipMismatchDeg) || r.maxPipDipMismatchDeg > MAX_PIP_DIP_ERR_DEG) {
+    failures.push(`${r.label}: PIP-DIP_err=${r.maxPipDipMismatchDeg.toFixed(1)}° (req: <= ${MAX_PIP_DIP_ERR_DEG.toFixed(1)}°)`);
+  }
+  if (isLoop && (!Number.isFinite(r.closedLoopTipDistMm) || r.closedLoopTipDistMm >= MAX_CLOSED_LOOP_GAP_MM)) {
+    failures.push(`${r.label}: loopGap=${r.closedLoopTipDistMm.toFixed(1)}mm (req: < ${MAX_CLOSED_LOOP_GAP_MM.toFixed(1)}mm)`);
+  }
+  if (!Number.isFinite(r.minInterFingerClearMm) || r.minInterFingerClearMm < MIN_INTER_FINGER_CLEAR_MM) {
+    failures.push(`${r.label}: fingerClear=${r.minInterFingerClearMm.toFixed(1)}mm (req: >= ${MIN_INTER_FINGER_CLEAR_MM.toFixed(1)}mm)`);
   }
 }
-console.log(`rail-side-L max 1mm-step tip Y jump: ${railJumpMm.toFixed(2)}mm`);
-console.log(`tap peak MCP ext: ${tapStats.maxMcpDeg.toFixed(1)}° | middle enslaving ratio: ${(tapStats.middleFollowRatio * 100).toFixed(1)}%`);
-console.log(`avg solveHandSkeleton time: ${solveMs.toFixed(3)}ms/pose`);
+
+console.log(`rail-side-L max 1mm-step tip Y jump: ${railStats.maxJumpMm.toFixed(2)}mm (req: < ${MAX_RAIL_SIDE_JUMP_MM.toFixed(1)}mm)`);
+console.log(
+  `tap peak MCP ext: ${tapStats.maxMcpDeg.toFixed(1)}° (req: < ${MAX_TAP_PEAK_MCP_EXT_DEG.toFixed(1)}°) | `
+    + `middle enslaving ratio: ${(tapStats.middleFollowRatio * 100).toFixed(1)}% (req: >= ${(MIN_MIDDLE_ENSLAVING_RATIO * 100).toFixed(0)}%)`,
+);
+console.log(`total ROM_viol=${totalRomViolations}, NaN_viol=${totalNanViolations}, avg solveHandSkeleton time: ${solveMs.toFixed(3)}ms/pose`);
+
+if (totalNanViolations > 0) {
+  failures.push(`nanViolations=${totalNanViolations} (req: 0)`);
+}
+if (!Number.isFinite(railStats.maxJumpMm) || railStats.maxJumpMm >= MAX_RAIL_SIDE_JUMP_MM) {
+  failures.push(`railJumpMm=${railStats.maxJumpMm.toFixed(2)}mm (req: < ${MAX_RAIL_SIDE_JUMP_MM.toFixed(1)}mm)`);
+}
+if (!Number.isFinite(tapStats.maxMcpDeg) || tapStats.maxMcpDeg >= MAX_TAP_PEAK_MCP_EXT_DEG) {
+  failures.push(`tapPeakMcpDeg=${tapStats.maxMcpDeg.toFixed(1)}° (req: < ${MAX_TAP_PEAK_MCP_EXT_DEG.toFixed(1)}°)`);
+}
+if (!Number.isFinite(tapStats.middleFollowRatio) || tapStats.middleFollowRatio < MIN_MIDDLE_ENSLAVING_RATIO) {
+  failures.push(
+    `middleFollowRatio=${(tapStats.middleFollowRatio * 100).toFixed(1)}% (req: >= ${(MIN_MIDDLE_ENSLAVING_RATIO * 100).toFixed(0)}%)`,
+  );
+}
+
+if (failures.length > 0) {
+  console.error(`HAND AUDIT FAILED (${failures.length}): ${failures.join('; ')}`);
+  process.exitCode = 1;
+} else {
+  console.log('HAND AUDIT PASSED: all invariants satisfied.');
+}

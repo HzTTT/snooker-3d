@@ -82,7 +82,6 @@ import {
 } from '../../shared/progression.ts';
 import type {
   AchievementCategory,
-  AchievementTierName,
   CueStyleId,
   HandGestureId,
   HandicapPlan,

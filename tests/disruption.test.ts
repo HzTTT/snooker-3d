@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import * as THREE from 'three';
+
+import { makeSeededRng } from './helpers.ts';
 
 import { Lobby } from '../server/lobby.ts';
 import type { Conn } from '../server/lobby.ts';
@@ -1044,7 +1045,7 @@ test('LocalSession gives player a multi-second AI aiming window, pauses on smoke
       onReject: () => assert.fail('unexpected shot reject'),
       onError: () => assert.fail('unexpected session error'),
     },
-    { variant: 'snooker' },
+    { variant: 'snooker', aiRand: makeSeededRng(501) },
   );
 
   try {

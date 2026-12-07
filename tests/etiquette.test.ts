@@ -13,7 +13,8 @@ import { ProfileStore } from '../server/store.ts';
 import { FlukeApologyController } from '../src/game/flukeApology.ts';
 import type { EmoteEvent, SeatPresence } from '../shared/avatar.ts';
 import { createInitialCardState } from '../shared/cards.ts';
-import { BALL_R, BLACK, CUE, HL, HW, SPOTS, YELLOW } from '../shared/constants.ts';
+import { BALL_R, BLACK, CUE, HW, SPOTS, YELLOW } from '../shared/constants.ts';
+import { makeSeededRng } from './helpers.ts';
 import { minElevation } from '../shared/cue.ts';
 import {
   FLUKE_ACK_WINDOW_MS,
@@ -1146,7 +1147,7 @@ test('LocalSession.flushPendingFluke avoids ghost onFrame and Tour final fluke f
       onEtiquette: (e) => settledEvents.push(e),
       onReject: () => {},
       onError: () => {},
-    }, { initialState: finalState });
+    }, { initialState: finalState, aiRand: makeSeededRng(601) });
 
     try {
       session.shoot(strokeFor(finalState, 0, 1, 2.0, 0, -0.45));

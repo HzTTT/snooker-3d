@@ -21,6 +21,10 @@ import { buildRoom } from '../src/render/roomMesh.ts';
 import { buildTable, disposeTable } from '../src/render/tableMesh.ts';
 import { ballContactShadowTexture } from '../src/render/textures.ts';
 
+interface FakeCanvasImage {
+  readonly _lastImage: { width: number; height: number; data: Uint8ClampedArray };
+}
+
 function withFakeCanvas<T>(fn: () => T): T {
   const prevDoc = globalThis.document;
   const fakeDoc = {
@@ -200,7 +204,7 @@ test('ballContactShadowTexture bakes neutral linear Quilez occlusion with pure w
     try {
       assert.equal(tex.colorSpace, THREE.NoColorSpace);
       assert.equal(tex.anisotropy, 1);
-      const canvas = tex.image as unknown as { _lastImage: { width: number; height: number; data: Uint8ClampedArray } };
+      const canvas = tex.image as FakeCanvasImage;
       const { width, height, data } = canvas._lastImage;
       const centerIdx = ((height >> 1) * width + (width >> 1)) * 4;
       const cornerIdx = 0;

@@ -38,7 +38,7 @@ import {
   AI_THINK_DELAY_MS,
   LocalSession,
 } from '../src/game/session.ts';
-import { layout } from './helpers.ts';
+import { layout, makeSeededRng } from './helpers.ts';
 
 type Of<T extends ServerMsg['t']> = Extract<ServerMsg, { t: T }>;
 
@@ -420,7 +420,7 @@ test('LocalSession practice undo restores pre-shot chalk and AI auto-chalks belo
       onReject: () => assert.fail('AI session shot should not be rejected'),
       onError: () => assert.fail('AI session should not error'),
     },
-    { variant: 'snooker' },
+    { variant: 'snooker', aiRand: makeSeededRng(401) },
   );
 
   assert.ok(aiLatest !== null);

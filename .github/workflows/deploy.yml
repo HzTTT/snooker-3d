@@ -34,8 +34,14 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Static invariants
+        run: npm run check
+
       - name: Unit tests
         run: npm test
+
+      - name: Headless geometry & kinematics audits
+        run: npm run audit
 
       - name: Production build
         run: npm run build
@@ -115,7 +121,15 @@ jobs:
             await import('${STAGE_DIR}/shared/rules.ts');
             await import('${STAGE_DIR}/shared/progression.ts');
             await import('${STAGE_DIR}/shared/protocol.ts');
+            await import('${STAGE_DIR}/shared/cards.ts');
+            await import('${STAGE_DIR}/shared/disruption.ts');
+            await import('${STAGE_DIR}/shared/etiquette.ts');
+            await import('${STAGE_DIR}/shared/shotClock.ts');
+            await import('${STAGE_DIR}/shared/avatar.ts');
+            await import('${STAGE_DIR}/server/rateLimiter.ts');
+            await import('${STAGE_DIR}/server/store.ts');
             await import('${STAGE_DIR}/server/lobby.ts');
+            await import('${STAGE_DIR}/server/index.ts');
             console.log('PREFLIGHT_OK');
           "
 

@@ -9,13 +9,12 @@ import type { CigaretteBrandId } from '../../shared/cigarettes.ts';
 import { FLOOR_Y } from '../../shared/constants.ts';
 import type { DisruptionEvent, SmokeAimTarget } from '../../shared/disruption.ts';
 import type { SetupMode } from '../../shared/equipment.ts';
-import { ARMCHAIR_Z, SIDE_TABLE_XS } from '../game/smartZones.ts';
+import { SIDE_TABLE_XS, SIDE_TABLE_Z } from '../game/smartZones.ts';
 import type { MaterialTier } from './engine.ts';
 
 const MAX_SMOKE_PARTICLES = 320;
 export const MAX_STUBBED_BUTTS = 16;
 const SIDE_TABLE_TOP_Y = FLOOR_Y + 0.5775;
-const SIDE_TABLE_Z = ARMCHAIR_Z + 0.05;
 const BASE_PAPER_LEN = 0.044;
 const BASE_CIG_R = 0.00385;
 

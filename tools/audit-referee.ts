@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import * as THREE from 'three';
 
 import { BLACK, CUE, PINK } from '../shared/constants.ts';
 import { Match, startShot } from '../shared/match.ts';

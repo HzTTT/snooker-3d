@@ -925,7 +925,7 @@ async function run(): Promise<void> {
     await waitFrames(spec, 6);
     await spec.screenshot({ path: join(OUT_DIR, 'verify-spectator-table.png') });
 
-    const [dHostStart, dGuestStart] = await Promise.all([getDiag(p1), getDiag(guest)]);
+    const [dHostStart] = await Promise.all([getDiag(p1), getDiag(guest)]);
     const activePlayer = dHostStart.turn === dHostStart.seat ? p1 : guest;
     await activePlayer.bringToFront();
     await activePlayer.waitForFunction(() => window.__snooker?.diag().phase === 'place', { polling: 100, timeout: 10000 });

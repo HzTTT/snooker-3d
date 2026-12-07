@@ -1,4 +1,3 @@
-import { isRed } from './constants.ts';
 import {
   CIGARETTE_BRAND_IDS,
   DEFAULT_CIGARETTE_ID,
@@ -2271,43 +2270,6 @@ export function diffUnlockSnapshots(before: UnlockSnapshot, after: UnlockSnapsho
     ...(cigarettes.length > 0 ? { cigarettes } : {}),
     trophies: [],
     chipsDelta: 0,
-  };
-}
-
-export function summarizeShotTelemetry(
-  variant: GameVariant,
-  seat: number,
-  preBreakPts: number,
-  state: { phase: string; winner: number; turnChanges: number; breaker: number; breakPts: number },
-  calls: readonly { k: string; ball?: number; pts?: number; kind?: string }[],
-): { pots: number; hadFoul: boolean; snookerBreak: number; bigGold: boolean } {
-  const hadFoul = calls.some(
-    (c) => c.k === 'foul' || c.k === 'chaseFoul' || (c.k === 'chase' && c.kind === 'threeFouls'),
-  );
-  let pots = 0;
-  if (!hadFoul) {
-    if (variant === 'snooker') {
-      for (const c of calls) {
-        if (c.k === 'pot') {
-          pots += c.ball !== undefined && isRed(c.ball) ? (c.pts ?? 1) : 1;
-        }
-      }
-    } else if (state.breakPts > preBreakPts) {
-      pots = state.breakPts - preBreakPts;
-    }
-  }
-  const bigGold =
-    calls.some((c) => c.k === 'chase' && c.kind === 'bigGold') ||
-    (getVariant(variant).family === 'eightBall' &&
-      state.phase === 'over' &&
-      state.winner === seat &&
-      state.turnChanges === 0 &&
-      state.breaker === seat);
-  return {
-    pots,
-    hadFoul,
-    snookerBreak: variant === 'snooker' ? state.breakPts : 0,
-    bigGold,
   };
 }
 

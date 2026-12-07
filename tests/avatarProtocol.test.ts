@@ -12,7 +12,8 @@ import {
   parseSeatPresence,
   poseToSeatPresence,
 } from '../shared/avatar.ts';
-import type { AvatarActivity, EmoteEvent, EmoteId, SeatPresence } from '../shared/avatar.ts';
+import type { AvatarActivity, EmoteEvent, SeatPresence } from '../shared/avatar.ts';
+import { makeSeededRng } from './helpers.ts';
 import { CHALK_AI_THRESHOLD } from '../shared/chalk.ts';
 import { DEFAULT_CUE_BAG } from '../shared/equipment.ts';
 import { minElevation } from '../shared/cue.ts';
@@ -425,7 +426,7 @@ test('LocalSession assigns distinct AI cueStyles, supports sendLoadout, and enfo
         onReject: () => {},
         onError: () => assert.fail('unexpected error'),
       },
-      { variant: 'chase9', playerCount: 3, localCueStyle: 'classic' },
+      { variant: 'chase9', playerCount: 3, localCueStyle: 'classic', aiRand: makeSeededRng(301) },
     );
 
     assert.deepEqual(
@@ -508,7 +509,7 @@ test('LocalSession AI emits timed chalking presence before onChalk, then feather
       onReject: () => assert.fail('AI test shot should not be rejected'),
       onError: () => assert.fail('AI test should not error'),
     },
-    { variant: 'snooker' },
+    { variant: 'snooker', aiRand: makeSeededRng(302) },
   );
 
   assert.ok(latest !== null);
@@ -622,7 +623,7 @@ test('LocalSession AI reactions emit taunt/shrug on human foul, applaud on big b
       onReject: () => {},
       onError: () => assert.fail('unexpected error'),
     },
-    { variant: 'chinese8' },
+    { variant: 'chinese8', aiRand: makeSeededRng(303) },
   );
 
   const foulCalls: Call[] = [{ k: 'foul', pts: 0, reason: 'noHit', to: 1 }];

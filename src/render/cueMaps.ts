@@ -4,6 +4,7 @@ import { CUE_BUTT_R, CUE_LENGTH, CUE_TIP_R } from '../../shared/cue.ts';
 import { getCueStyle } from '../../shared/progression.ts';
 import type { CueStyleId, CueVisualPattern, CueVisualSpec } from '../../shared/progression.ts';
 import { makeRng } from '../../shared/rules.ts';
+import { clamp01 } from './kinematicsMath.ts';
 
 export type CueMapScale = 0.5 | 1;
 
@@ -78,8 +79,6 @@ for (let i = 0; i < SIN_LUT_SIZE; i++) {
 }
 
 const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04;
-
-const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = clamp01((x - edge0) / (edge1 - edge0));

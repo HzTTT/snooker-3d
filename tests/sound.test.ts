@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  EV_BALL, EV_CUSHION, EV_MISCUE, EV_POCKET, EV_POT, EV_STRIKE, World,
+  EV_BALL, EV_POCKET, EV_POT, EV_STRIKE, World,
 } from '../shared/physics.ts';
 import type { SimEvent } from '../shared/physics.ts';
 import { newFrame } from '../shared/rules.ts';

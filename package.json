@@ -12,7 +12,9 @@
     "build": "vite build",
     "start": "node server/index.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "check": "node tools/check-invariants.ts",
     "test": "node --test \"tests/**/*.test.ts\"",
+    "audit": "node tools/audit-avatar.ts && node tools/audit-hand.ts && node tools/audit-referee.ts",
     "verify": "node tools/verify.ts"
   },
   "dependencies": {

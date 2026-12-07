@@ -778,7 +778,7 @@ export class World {
   }
 
   private postStep(dt: number): void {
-    const { pos, vel, ang, quat, state, numBalls, ballR: r, d2, geo } = this;
+    const { pos, vel, ang, quat, state, numBalls, ballR: r, d2 } = this;
     const { hl, hw } = this.spec;
 
     for (let i = 0; i < numBalls; i++) {

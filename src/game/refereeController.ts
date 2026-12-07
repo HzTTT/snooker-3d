@@ -136,7 +136,6 @@ export class RefereeController {
   private pendingMoves: BallMoveOp[] = [];
   private currentMove: BallMoveOp | null = null;
   private currentSourceObj: RefereeSmartObject | null = null;
-  private currentTargetObj: RefereeSmartObject | null = null;
   private pickHand: 'left' | 'right' = 'right';
   private readonly visualOverrides = new Map<number, BallVisualOverride>();
   private walkSegmentTime = 0;
@@ -177,7 +176,6 @@ export class RefereeController {
     this.pendingMoves = [];
     this.currentMove = null;
     this.currentSourceObj = null;
-    this.currentTargetObj = null;
     this.pickHand = 'right';
     this.visualOverrides.clear();
 
@@ -204,7 +202,6 @@ export class RefereeController {
         this.pendingMoves = [];
         this.currentMove = null;
         this.currentSourceObj = null;
-        this.currentTargetObj = null;
         this.visualOverrides.clear();
         this.triangleVisible = false;
         this.triangleCarryWeight = 0;
@@ -235,7 +232,6 @@ export class RefereeController {
     this.pendingMoves = [];
     this.currentMove = null;
     this.currentSourceObj = null;
-    this.currentTargetObj = null;
     this.visualOverrides.clear();
     this.triangleVisible = false;
     this.triangleCarryWeight = 0;
@@ -382,7 +378,6 @@ export class RefereeController {
     this.visualOverrides.clear();
     this.currentMove = null;
     this.currentSourceObj = null;
-    this.currentTargetObj = null;
     this.reachHand = 'none';
     this.reachTarget = null;
     this.reachWeight = 0;
@@ -444,7 +439,6 @@ export class RefereeController {
       this.currentMove = nextMove;
       const srcObj = this.resolveSourceSmartObject(nextMove, spec, obstacles);
       this.currentSourceObj = srcObj;
-      this.currentTargetObj = null;
       this.pickHand = srcObj.hand === 'left' ? 'left' : 'right';
       this.reachHand = this.pickHand;
       this.reachTarget = srcObj.reachTarget;
@@ -458,7 +452,6 @@ export class RefereeController {
     this.activeTask = null;
     this.currentMove = null;
     this.currentSourceObj = null;
-    this.currentTargetObj = null;
     this.triangleVisible = false;
     this.triangleCarryWeight = 0;
     this.reachHand = 'none';
@@ -486,7 +479,6 @@ export class RefereeController {
       this.pickHand,
       this.z <= 0 ? -1 : 1,
     );
-    this.currentTargetObj = targetObj;
     this.reachHand = this.pickHand;
     this.reachTarget = null;
     this.reachWeight = 0;

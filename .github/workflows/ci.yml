@@ -32,8 +32,14 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Static invariants
+        run: npm run check
+
       - name: Unit tests
         run: npm test
+
+      - name: Headless geometry & kinematics audits
+        run: npm run audit
 
       - name: Production build
         run: npm run build

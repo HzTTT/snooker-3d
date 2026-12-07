@@ -4,6 +4,7 @@ import type { TableSpec } from '../../shared/variants.ts';
 export const ARMCHAIR_XS: readonly number[] = [-1.55, 0, 1.55];
 export const ARMCHAIR_Z = ROOM_HZ - 0.5;
 export const SIDE_TABLE_XS: readonly number[] = [-0.775, 0.775];
+export const SIDE_TABLE_Z = ARMCHAIR_Z + 0.05;
 export const ARMCHAIR_SEAT_H = 0.46;
 export const TROPHY_TABLE_X = 0;
 export const TROPHY_TABLE_Z = -ROOM_HZ + 0.45;
@@ -292,7 +293,6 @@ export class SmartZoneAllocator {
 
     for (const seat of unresolved) {
       const explicitPref = preferredKinds?.[seat];
-      const prefKind: SmartSlotKind = explicitPref ?? 'armchair';
       const keepArmchairPref = !sight.active || explicitPref === 'armchair' || hasSafePeripheralArmchair;
       const prevId = this.slotMemory.get(seat);
       const prevSlotMem = prevId ? slotById.get(prevId) : undefined;

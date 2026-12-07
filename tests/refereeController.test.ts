@@ -6,7 +6,6 @@ import {
   CUE,
   PINK,
   RED_FIRST,
-  RED_LAST,
   ROOM_HX,
   ROOM_HZ,
   YELLOW,

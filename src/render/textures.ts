@@ -6,8 +6,8 @@ import * as THREE from 'three';
 import { makeRng } from '../../shared/rules.ts';
 import { TABLE_SPECS } from '../../shared/variants.ts';
 import type { BallVisual, TableSpec } from '../../shared/variants.ts';
+import { clamp01 } from './kinematicsMath.ts';
 
-const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
 const dim = (base: number, scale: 0.5 | 1): number => Math.max(64, Math.round(base * scale));
 
 /**
