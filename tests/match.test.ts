@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import {
   BALL_R, BAULK_X, BLACK, CUE, HL, HW, NUM_BALLS, PHYS, RED_FIRST, RED_LAST, SPOTS, YELLOW,
 } from '../shared/constants.ts';
-import { minElevation } from '../shared/cue.ts';
+import { MAX_ELEVATION, cueClear, cueClearDir, minElevation } from '../shared/cue.ts';
 import { MAX_SHOT_STEPS, Match, isShotCmd, startShot } from '../shared/match.ts';
 import type { ShotCmd } from '../shared/match.ts';
 import { World } from '../shared/physics.ts';
@@ -40,12 +41,100 @@ test('commands from outside are checked for shape', () => {
   assert.ok(isShotCmd(JSON.parse(JSON.stringify(good))));
   assert.ok(isShotCmd({ ...good, cue: null }));
   for (const bad of [
-    null, 7, 'shoot', {}, { ...good, shot: null }, { ...good, shot: { ...good.shot, speed: '3' } },
-    { ...good, shot: { ...good.shot, dx: Number.NaN } }, { ...good, nominated: 1.5 }, { ...good, nominated: NUM_BALLS },
+    null, 7, 'shoot', {}, [], [good],
+    { ...good, shot: null }, { ...good, shot: [] }, { ...good, shot: { ...good.shot, speed: '3' } },
+    { ...good, shot: { ...good.shot, dx: Number.NaN } },
+    { ...good, shot: { ...good.shot, dx: 0, dz: 0 } },
+    { ...good, shot: { ...good.shot, dx: 1e-12, dz: 0 } },
+    { ...good, shot: { ...good.shot, dx: 1e200, dz: 1e200 } },
+    { ...good, shot: { ...good.shot, ec: 0, es: 0 } },
+    { ...good, shot: { ...good.shot, ec: 0, es: 1e-12 } },
+    { ...good, shot: { ...good.shot, ec: 1e200, es: 0 } },
+    { ...good, nominated: 1.5 }, { ...good, nominated: NUM_BALLS },
     { ...good, cue: [1] }, { ...good, cue: [0, Number.POSITIVE_INFINITY] }, { ...good, cue: 'D' },
   ]) {
     assert.ok(!isShotCmd(bad), JSON.stringify(bad));
   }
+});
+
+function stripJsComments(src: string): string {
+  return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+}
+
+test('simulation-critical shared modules contain zero transcendentals, **, or Date.now', () => {
+  const simFiles = [
+    'shared/constants.ts',
+    'shared/cue.ts',
+    'shared/match.ts',
+    'shared/chalk.ts',
+    'shared/cards.ts',
+    'shared/physics.ts',
+    'shared/rules.ts',
+    'shared/equipment.ts',
+  ];
+  const banned = /\bMath\.(?:sin|cos|tan|atan|atan2|acos|asin|exp|log|pow|hypot|random)\b|\*\*|\bDate\.now\b/g;
+
+  for (const rel of simFiles) {
+    const code = stripJsComments(readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8'));
+    const hits = code.match(banned);
+    assert.equal(hits, null, `${rel} violated IEEE-754 simulation constraint: ${hits?.join(', ')}`);
+  }
+
+  // Also check buildTableGeometry section of shared/table.ts (before render-only sampleArc).
+  const tableSrc = readFileSync(new URL('../shared/table.ts', import.meta.url), 'utf8');
+  const sampleIdx = tableSrc.indexOf('function sampleArc');
+  assert.ok(sampleIdx > 0, 'expected sampleArc boundary in shared/table.ts');
+  const tableSimCode = stripJsComments(tableSrc.slice(0, sampleIdx));
+  const tableHits = tableSimCode.match(banned);
+  assert.equal(tableHits, null, `shared/table.ts geometry section violated IEEE-754 constraint: ${tableHits?.join(', ')}`);
+});
+
+test('cueClearDir and cueClear agree across angles/obstacles and startShot enforces elevation and spin bounds algebraically', () => {
+  const s = sparse([-HL + 0.08, 0], [-HL + 0.08 - 0.14, 0.02]);
+  const angles = [0, 0.05, 0.25, 0.6, 1.0, MAX_ELEVATION];
+  for (const elev of angles) {
+    const viaAngle = cueClear(s.xz, s.on, 1, 0.15, 0.12, -0.08, elev);
+    const viaDir = cueClearDir(s.xz, s.on, 1, 0.15, 0.12, -0.08, Math.cos(elev), Math.sin(elev));
+    assert.equal(viaAngle, viaDir, `mismatch at elev=${elev}`);
+  }
+  assert.equal(cueClearDir(s.xz, s.on, 0, 0, 0, 0, 1, 0), false);
+  assert.equal(cueClearDir(s.xz, s.on, 1, 0, 0, 0, 0, 0), false);
+
+  const minEl = minElevation(s.xz, s.on, 1, 0, 0, 0);
+  assert.ok(minEl > 0 && minEl <= MAX_ELEVATION);
+  assert.equal(cueClear(s.xz, s.on, 1, 0, 0, 0, minEl), true);
+
+  // startShot rejects elevation > MAX_ELEVATION and clamps card-amplified spin algebraically.
+  const world = new World();
+  const overElev = MAX_ELEVATION + 0.01;
+  assert.equal(
+    startShot(world, s, {
+      shot: { dx: 1, dz: 0, ec: Math.cos(overElev), es: Math.sin(overElev), oa: 0, ob: 0, speed: 1.5 },
+      nominated: -1,
+      cue: null,
+    }),
+    null,
+    'elevation beyond MAX_ELEVATION must be rejected',
+  );
+
+  const m = new Match(3, 17, { variant: 'cards', playerCount: 2 });
+  m.state.inHand = false;
+  m.state.on[CUE] = true;
+  m.state.xz[0] = -0.3;
+  m.state.xz[1] = 0;
+  m.state.cardState!.pendingModifiers = { spinScale: 1.5, forcedSpinX: 2.2 };
+  const cardWorld = World.forVariant('cards');
+  const elCard = minElevation(m.state.xz, m.state.on, 1, 0, 0.4, 0.35, cardWorld.spec) + 0.02;
+  const started = startShot(cardWorld, m.state, {
+    shot: { dx: 1, dz: 0, ec: Math.cos(elCard), es: Math.sin(elCard), oa: 0.4, ob: 0.35, speed: 2.2 },
+    nominated: -1,
+    cue: null,
+  });
+  assert.ok(started, 'card-modified shot with clamped spin must strike cleanly');
+  const strikeEv = cardWorld.events[0];
+  assert.ok(strikeEv && strikeEv.oa !== undefined && strikeEv.ob !== undefined);
+  const clampedR = Math.sqrt(strikeEv.oa * strikeEv.oa + strikeEv.ob * strikeEv.ob);
+  assert.ok(clampedR <= PHYS.maxOffset + 1e-12, `spin offset must clamp to maxOffset, got ${clampedR}`);
 });
 
 test('only the striker may play, from the D when in hand, with a cue that fits', () => {

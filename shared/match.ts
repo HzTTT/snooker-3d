@@ -1,7 +1,7 @@
 import { canPlayCard, playCard as applyPlayCard } from './cards.ts';
 import { CHALK_INITIAL, applyChalk } from './chalk.ts';
 import { CUE, NUM_BALLS, PHYS } from './constants.ts';
-import { MAX_ELEVATION, cueClear } from './cue.ts';
+import { MAX_ELEVATION_COS, MAX_ELEVATION_SIN, cueClearDir } from './cue.ts';
 import {
   CHALK_DUST_STOCK_COST,
   CHALK_STOCK_INITIAL,
@@ -37,7 +37,10 @@ import type { GameVariant, VariantSpec } from './variants.ts';
 export const MAX_SHOT_SECONDS = 45;
 export const MAX_SHOT_STEPS = Math.ceil(MAX_SHOT_SECONDS / PHYS.dt);
 export const MIN_CUE_SPEED = 0.03;
-const ELEVATION_SLACK = 0.004;
+const ELEVATION_SLACK_COS = 0.9999920000106667; // cos(0.004)
+const ELEVATION_SLACK_SIN = 0.003999989333341867; // sin(0.004)
+const MAX_ELEVATION_LIMIT_SIN = 0.9848077531858562; // sin(MAX_ELEVATION + 1e-9)
+const MAX_ELEVATION_FALLBACK_SIN = 0.9833870687287801; // sin(MAX_ELEVATION - 2 * 0.004)
 
 export interface MatchOptions {
   variant?: GameVariant;
@@ -73,11 +76,18 @@ export interface Ruling {
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
 export function isShotCmd(c: unknown, numBalls = NUM_BALLS): c is ShotCmd {
-  if (typeof c !== 'object' || c === null) return false;
+  if (typeof c !== 'object' || c === null || Array.isArray(c)) return false;
   const { shot, nominated, cue } = c as Record<string, unknown>;
-  if (typeof shot !== 'object' || shot === null) return false;
+  if (typeof shot !== 'object' || shot === null || Array.isArray(shot)) return false;
   const s = shot as Record<string, unknown>;
   if (![s.dx, s.dz, s.ec, s.es, s.oa, s.ob, s.speed].every(finite)) return false;
+  const dx = s.dx as number;
+  const dz = s.dz as number;
+  const ec = s.ec as number;
+  const es = s.es as number;
+  const hl = Math.sqrt(dx * dx + dz * dz);
+  const el = Math.sqrt(ec * ec + es * es);
+  if (!(hl > 1e-9) || !Number.isFinite(hl) || !(el > 1e-9) || !Number.isFinite(el)) return false;
   if (!Number.isInteger(nominated) || (nominated as number) < -1 || (nominated as number) >= numBalls) return false;
   return cue === null || (Array.isArray(cue) && cue.length === 2 && finite(cue[0]) && finite(cue[1]));
 }
@@ -100,24 +110,32 @@ export function startShot(
   } else if (!s.on[CUE]) return null;
 
   const { shot } = cmd;
-  const offset = Math.hypot(shot.oa, shot.ob);
-  const elev = Math.atan2(Math.abs(shot.es), Math.abs(shot.ec));
+  const hl = Math.sqrt(shot.dx * shot.dx + shot.dz * shot.dz);
+  const el = Math.sqrt(shot.ec * shot.ec + shot.es * shot.es);
+  if (!(hl > 1e-9) || !Number.isFinite(hl) || !(el > 1e-9) || !Number.isFinite(el)) {
+    return null;
+  }
+  const ce = Math.abs(shot.ec) / el;
+  const se = Math.abs(shot.es) / el;
+  const offset = Math.sqrt(shot.oa * shot.oa + shot.ob * shot.ob);
   const maxSpeedScale = physics?.maxCueSpeedScale ?? 1;
   const maxSpeed = maxSpeedScale === 1 ? spec.maxCueSpeed : spec.maxCueSpeed * maxSpeedScale;
   if (
     !(shot.speed >= MIN_CUE_SPEED) ||
     shot.speed > maxSpeed + 1e-6 ||
     offset > PHYS.maxOffset + 1e-9 ||
-    elev > MAX_ELEVATION + 1e-9
+    se > MAX_ELEVATION_LIMIT_SIN
   ) {
     return null;
   }
-  if (
-    !cueClear(
-      pre.xz, pre.on, shot.dx, shot.dz, shot.oa, shot.ob, Math.min(MAX_ELEVATION, elev + ELEVATION_SLACK), spec,
-    )
-  ) {
-    if (elev < MAX_ELEVATION - 2 * ELEVATION_SLACK) return null;
+  let slackCe = ce * ELEVATION_SLACK_COS - se * ELEVATION_SLACK_SIN;
+  let slackSe = se * ELEVATION_SLACK_COS + ce * ELEVATION_SLACK_SIN;
+  if (slackSe > MAX_ELEVATION_SIN || slackCe < MAX_ELEVATION_COS) {
+    slackCe = MAX_ELEVATION_COS;
+    slackSe = MAX_ELEVATION_SIN;
+  }
+  if (!cueClearDir(pre.xz, pre.on, shot.dx, shot.dz, shot.oa, shot.ob, slackCe, slackSe, spec)) {
+    if (se < MAX_ELEVATION_FALLBACK_SIN) return null;
   }
   world.setLayout(pre.xz, pre.on);
   const mods = s.cardState?.pendingModifiers;
@@ -144,7 +162,7 @@ export function startShot(
     if (mods.forcedSpinX !== undefined) {
       oa += mods.forcedSpinX * 0.004;
     }
-    const om = Math.hypot(oa, ob);
+    const om = Math.sqrt(oa * oa + ob * ob);
     if (om > PHYS.maxOffset) {
       oa *= PHYS.maxOffset / om;
       ob *= PHYS.maxOffset / om;
