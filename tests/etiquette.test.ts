@@ -799,7 +799,7 @@ test('LocalSession VS AI mirrors AI apologize via real scheduleAiTurn and clears
       onEmote: (ev) => aiEmotes.push(ev),
       onReject: () => {},
       onError: () => {},
-    }, { initialState: aiTurnState });
+    }, { initialState: aiTurnState, aiRand: () => 0.25 });
 
     try {
       aiSession.decide('putBack');

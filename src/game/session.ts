@@ -181,6 +181,7 @@ export interface LocalSessionOptions {
   opponentNames?: readonly string[];
   customModeTag?: string;
   initialSportsmanship?: SportsmanshipState;
+  aiRand?: () => number;
 }
 
 function cloneState(s: GameState): GameState {
@@ -257,6 +258,7 @@ export class LocalSession implements GameSession {
   private readonly cb: SessionCallbacks;
   private readonly match: Match;
   private readonly difficulty: AiDifficulty;
+  private readonly aiRand: () => number;
   private drill: PracticeDrill;
   private readonly undoStack: GameState[] = [];
   private aiTimer: ReturnType<typeof setTimeout> | null = null;
@@ -297,6 +299,7 @@ export class LocalSession implements GameSession {
     this.mode = mode;
     this.bestOf = bestOf;
     this.difficulty = difficulty;
+    this.aiRand = options?.aiRand ?? Math.random;
     this.drill = drill;
     this.cb = cb;
 
@@ -1084,7 +1087,7 @@ export class LocalSession implements GameSession {
         }
       }
 
-      const cmd = chooseAiShot(this.match.state, this.difficulty);
+      const cmd = chooseAiShot(this.match.state, this.difficulty, this.aiRand);
       const preXz = this.match.state.xz.slice();
       const preOn = this.match.state.on.slice();
       if (this.match.state.inHand && cmd.cue) {
@@ -1179,7 +1182,7 @@ export class LocalSession implements GameSession {
             if (this.disposed || this.match.state.phase === 'over' || this.match.state.turn !== activeSeat) return;
             const finalCmd =
               disruptionStrength > 0
-                ? applyDisruptionJitter(this.match.state, cmd, this.difficulty, disruptionStrength)
+                ? applyDisruptionJitter(this.match.state, cmd, this.difficulty, disruptionStrength, this.aiRand)
                 : cmd;
             this.humanPotRun = 0;
             const pre = cloneState(this.match.state);
