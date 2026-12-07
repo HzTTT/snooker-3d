@@ -13,6 +13,11 @@ import {
 } from './chalkKinematics.ts';
 import type { MaterialTier } from './engine.ts';
 import {
+  applyDualQuaternionSkinning,
+  applySkinSubsurfaceShader,
+  createDqsDepthMaterial,
+} from './skinningShaders.ts';
+import {
   DEFAULT_LEFT_HAND_REST_RIG,
   EMPTY_FINGER_TAP_SAMPLE,
   FINGER_IDS,
@@ -574,133 +579,6 @@ function createChalkLabelTexture(): THREE.Texture | null {
 
 const HAND_SKIN_NORMAL_SCALE = 0.26;
 
-const DQS_PARS_GLSL = `
-#ifdef USE_SKINNING
-vec4 dqsMatToQuat( const in mat3 m ) {
-  float m00 = m[0][0], m10 = m[0][1], m20 = m[0][2];
-  float m01 = m[1][0], m11 = m[1][1], m21 = m[1][2];
-  float m02 = m[2][0], m12 = m[2][1], m22 = m[2][2];
-  float tr = m00 + m11 + m22;
-  vec4 q;
-  if ( tr > 0.0 ) {
-    float s = 2.0 * sqrt( max( tr + 1.0, 1e-8 ) );
-    q = vec4( ( m21 - m12 ) / s, ( m02 - m20 ) / s, ( m10 - m01 ) / s, 0.25 * s );
-  } else if ( m00 > m11 && m00 > m22 ) {
-    float s = 2.0 * sqrt( max( 1.0 + m00 - m11 - m22, 1e-8 ) );
-    q = vec4( 0.25 * s, ( m01 + m10 ) / s, ( m02 + m20 ) / s, ( m21 - m12 ) / s );
-  } else if ( m11 > m22 ) {
-    float s = 2.0 * sqrt( max( 1.0 + m11 - m00 - m22, 1e-8 ) );
-    q = vec4( ( m01 + m10 ) / s, 0.25 * s, ( m12 + m21 ) / s, ( m02 - m20 ) / s );
-  } else {
-    float s = 2.0 * sqrt( max( 1.0 + m22 - m00 - m11, 1e-8 ) );
-    q = vec4( ( m02 + m20 ) / s, ( m12 + m21 ) / s, 0.25 * s, ( m10 - m01 ) / s );
-  }
-  return normalize( q );
-}
-
-vec4 dqsDualPart( const in vec4 q, const in vec3 t ) {
-  return 0.5 * vec4(
-     t.x * q.w + t.y * q.z - t.z * q.y,
-    -t.x * q.z + t.y * q.w + t.z * q.x,
-     t.x * q.y - t.y * q.x + t.z * q.w,
-    -t.x * q.x - t.y * q.y - t.z * q.z
-  );
-}
-
-vec3 dqsRotate( const in vec4 q, const in vec3 v ) {
-  return v + 2.0 * cross( q.xyz, cross( q.xyz, v ) + q.w * v );
-}
-#endif
-`;
-
-const DQS_BASE_GLSL = `
-#ifdef USE_SKINNING
-  mat4 boneMatX = getBoneMatrix( skinIndex.x );
-  mat4 boneMatY = getBoneMatrix( skinIndex.y );
-  mat4 boneMatZ = getBoneMatrix( skinIndex.z );
-  mat4 boneMatW = getBoneMatrix( skinIndex.w );
-
-  vec4 dqsQ0 = dqsMatToQuat( mat3( boneMatX ) );
-  vec4 dqsQ1 = dqsMatToQuat( mat3( boneMatY ) );
-  vec4 dqsQ2 = dqsMatToQuat( mat3( boneMatZ ) );
-  vec4 dqsQ3 = dqsMatToQuat( mat3( boneMatW ) );
-
-  vec4 dqsRef = dqsQ0;
-  float dqsMaxW = skinWeight.x;
-  if ( skinWeight.y > dqsMaxW ) { dqsMaxW = skinWeight.y; dqsRef = dqsQ1; }
-  if ( skinWeight.z > dqsMaxW ) { dqsMaxW = skinWeight.z; dqsRef = dqsQ2; }
-  if ( skinWeight.w > dqsMaxW ) { dqsRef = dqsQ3; }
-
-  float dqsS0 = dot( dqsQ0, dqsRef ) < 0.0 ? -1.0 : 1.0;
-  float dqsS1 = dot( dqsQ1, dqsRef ) < 0.0 ? -1.0 : 1.0;
-  float dqsS2 = dot( dqsQ2, dqsRef ) < 0.0 ? -1.0 : 1.0;
-  float dqsS3 = dot( dqsQ3, dqsRef ) < 0.0 ? -1.0 : 1.0;
-
-  vec4 dqsD0 = dqsDualPart( dqsQ0, boneMatX[3].xyz );
-  vec4 dqsD1 = dqsDualPart( dqsQ1, boneMatY[3].xyz );
-  vec4 dqsD2 = dqsDualPart( dqsQ2, boneMatZ[3].xyz );
-  vec4 dqsD3 = dqsDualPart( dqsQ3, boneMatW[3].xyz );
-
-  vec4 dqsQB = dqsQ0 * ( skinWeight.x * dqsS0 )
-             + dqsQ1 * ( skinWeight.y * dqsS1 )
-             + dqsQ2 * ( skinWeight.z * dqsS2 )
-             + dqsQ3 * ( skinWeight.w * dqsS3 );
-  vec4 dqsDB = dqsD0 * ( skinWeight.x * dqsS0 )
-             + dqsD1 * ( skinWeight.y * dqsS1 )
-             + dqsD2 * ( skinWeight.z * dqsS2 )
-             + dqsD3 * ( skinWeight.w * dqsS3 );
-
-  float dqsInvLen = inversesqrt( max( dot( dqsQB, dqsQB ), 1e-12 ) );
-  vec4 dqsQ = dqsQB * dqsInvLen;
-  vec4 dqsD = dqsDB * dqsInvLen;
-  dqsD -= dqsQ * dot( dqsQ, dqsD );
-  vec3 dqsT = 2.0 * ( dqsQ.w * dqsD.xyz - dqsD.w * dqsQ.xyz + cross( dqsQ.xyz, dqsD.xyz ) );
-#endif
-`;
-
-const DQS_NORMAL_GLSL = `
-#ifdef USE_SKINNING
-  vec3 dqsBindNormal = ( bindMatrix * vec4( objectNormal, 0.0 ) ).xyz;
-  objectNormal = ( bindMatrixInverse * vec4( dqsRotate( dqsQ, dqsBindNormal ), 0.0 ) ).xyz;
-  #ifdef USE_TANGENT
-    vec3 dqsBindTangent = ( bindMatrix * vec4( objectTangent, 0.0 ) ).xyz;
-    objectTangent = ( bindMatrixInverse * vec4( dqsRotate( dqsQ, dqsBindTangent ), 0.0 ) ).xyz;
-  #endif
-#endif
-`;
-
-const DQS_VERTEX_GLSL = `
-#ifdef USE_SKINNING
-  vec3 dqsBindPos = ( bindMatrix * vec4( transformed, 1.0 ) ).xyz;
-  vec3 dqsSkinned = dqsRotate( dqsQ, dqsBindPos ) + dqsT;
-  transformed = ( bindMatrixInverse * vec4( dqsSkinned, 1.0 ) ).xyz;
-#endif
-`;
-
-function applyDualQuaternionSkinning<T extends THREE.Material>(mat: T, warmSkinSheen = false): T {
-  mat.customProgramCacheKey = () => (warmSkinSheen ? 'dqs-skinning-v1-sheen' : 'dqs-skinning-v1');
-  mat.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <skinning_pars_vertex>', `#include <skinning_pars_vertex>\n${DQS_PARS_GLSL}`)
-      .replace('#include <skinbase_vertex>', DQS_BASE_GLSL)
-      .replace('#include <skinnormal_vertex>', DQS_NORMAL_GLSL)
-      .replace('#include <skinning_vertex>', DQS_VERTEX_GLSL);
-    if (warmSkinSheen) {
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <lights_fragment_end>',
-        /* glsl */ `#include <lights_fragment_end>
-        {
-          float skinNdotV = clamp(dot(geometryNormal, geometryViewDir), 0.0, 1.0);
-          float skinRim = pow(1.0 - skinNdotV, 2.6);
-          vec3 skinLit = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
-          reflectedLight.directDiffuse += skinLit * vec3(1.0, 0.75, 0.64) * (skinRim * 0.34);
-        }`,
-      );
-    }
-  };
-  return mat;
-}
-
 function createHandMaterials(
   tier: MaterialTier,
   skinTex: HandSkinTextures,
@@ -902,20 +780,23 @@ function createHandMaterials(
   }
 
   return {
-    handSkin: applyDualQuaternionSkinning(new THREE.MeshPhysicalMaterial({
-      color: handSkinColor,
-      map: skinTex.map,
-      normalMap: skinTex.normalMap,
-      normalScale: new THREE.Vector2(HAND_SKIN_NORMAL_SCALE, HAND_SKIN_NORMAL_SCALE),
-      roughnessMap: skinTex.roughnessMap,
-      roughness: skinTex.roughnessMap ? 0.92 : 0.64,
-      metalness: 0,
-      clearcoat: 0.08,
-      clearcoatRoughness: 0.44,
-      sheen: 0.34,
-      sheenRoughness: 0.72,
-      sheenColor: new THREE.Color(0xffbfa3),
-    })),
+    handSkin: applySkinSubsurfaceShader(
+      applyDualQuaternionSkinning(new THREE.MeshPhysicalMaterial({
+        color: handSkinColor,
+        map: skinTex.map,
+        normalMap: skinTex.normalMap,
+        normalScale: new THREE.Vector2(HAND_SKIN_NORMAL_SCALE, HAND_SKIN_NORMAL_SCALE),
+        roughnessMap: skinTex.roughnessMap,
+        roughness: skinTex.roughnessMap ? 0.92 : 0.64,
+        metalness: 0,
+        clearcoat: 0.08,
+        clearcoatRoughness: 0.44,
+        sheen: 0.34,
+        sheenRoughness: 0.72,
+        sheenColor: new THREE.Color(0xffbfa3),
+      })),
+      { strength: 0.34, bounceFill: 0.12, cacheTag: 'hand-phys' },
+    ),
     wristSkin: new THREE.MeshPhysicalMaterial({
       color: wristSkinColor,
       roughness: 0.72,
@@ -1876,9 +1757,7 @@ export class BridgeHandView {
   private readonly chalkLabelTexture: THREE.Texture | null;
   private readonly tapMotion = new FingerTapMotion();
   private readonly inertializer = new HandPoseInertializer();
-  private readonly dqsDepthMaterial = applyDualQuaternionSkinning(
-    new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }),
-  );
+  private readonly dqsDepthMaterial = createDqsDepthMaterial('hand-depth');
 
   private tier: MaterialTier;
   private skinTextures: HandSkinTextures = EMPTY_SKIN_TEXTURES;

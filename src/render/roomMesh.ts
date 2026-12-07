@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
-import { BED_HEIGHT, ROOM_H, ROOM_HX, ROOM_HZ } from '../../shared/constants.ts';
+import { BED_HEIGHT, FLOOR_Y, ROOM_H, ROOM_HX, ROOM_HZ } from '../../shared/constants.ts';
 import type { ExamGrade, TrophyId } from '../../shared/modes.ts';
 import { getCueStyle } from '../../shared/progression.ts';
 import type { CueStyleId } from '../../shared/progression.ts';
@@ -23,7 +23,7 @@ import { box, worldUV } from './geo.ts';
 import type { Materials } from './materials.ts';
 import { paintingTexture, plaqueTexture } from './textures.ts';
 
-export const FLOOR_Y = -BED_HEIGHT;
+export { FLOOR_Y };
 export const CEILING_Y = ROOM_H - BED_HEIGHT;
 /** Height of the table lamps above the bed. */
 export const LAMP_H = 1.15;
@@ -227,6 +227,7 @@ export interface Room {
   lampBasePos: readonly (readonly [number, number])[];
   lampBaseIntensity: number[];
   wallLights: THREE.PointLight[];
+  facialFill: THREE.PointLight;
   hemi: THREE.HemisphereLight;
   scoreboard: Scoreboard;
   staticShadowReceivers: THREE.Mesh[];
@@ -763,8 +764,12 @@ export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Roo
     lampBaseIntensity.push(baseCd);
   }
 
-  const hemi = new THREE.HemisphereLight(0x888076, 0x3c2c20, 1.15);
+  const hemi = new THREE.HemisphereLight(0x8c847a, 0x4e4234, 1.18);
   group.add(hemi);
+  const facialFill = new THREE.PointLight(0xffe8cc, 0.52, 4.8, 1.6);
+  facialFill.position.set(0, 0.24, 0);
+  facialFill.castShadow = false;
+  group.add(facialFill);
   const wallLights: THREE.PointLight[] = [];
   const shades: THREE.BufferGeometry[] = [];
   const arms: THREE.BufferGeometry[] = [];
@@ -1005,6 +1010,7 @@ export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Roo
     lampBasePos,
     lampBaseIntensity,
     wallLights,
+    facialFill,
     hemi,
     scoreboard,
     staticShadowReceivers,

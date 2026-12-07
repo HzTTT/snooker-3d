@@ -7,7 +7,21 @@ import type { TriangleStyle } from '../game/refereeQueue.ts';
 import { clampOutsideTable } from '../game/smartZones.ts';
 import { HUMANOID_BONES, HUMANOID_PARENTS } from './avatarKinematics.ts';
 import type { HumanoidBoneName } from './avatarKinematics.ts';
+import {
+  createEmptySampledClipPose,
+  getActiveHumanoidClipLibrary,
+} from './animationRetarget.ts';
+import type { SampledClipPose } from './animationRetarget.ts';
+import { evaluateStanceMotionWarp } from './humanoidAnimator.ts';
+import type { FootLockLocomotionSolver } from './humanoidAnimator.ts';
+import { clamp } from './kinematicsMath.ts';
 import type { RiggedRefereeAsset, SpringColliderDef } from './refereeAssets.ts';
+
+let _refVrmaSample: SampledClipPose | null = null;
+const _refVrmaEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+function getRefVrmaSample(): SampledClipPose {
+  return (_refVrmaSample ??= createEmptySampledClipPose());
+}
 
 export const REFEREE_DIMENSIONS = {
   floorY: -BED_HEIGHT,
@@ -52,11 +66,31 @@ export interface SolvedRefereePose {
     readonly quat: THREE.Quaternion;
   };
   readonly lookAngles: { readonly yaw: number; readonly pitch: number };
-  readonly expressions: { readonly blink: number; readonly smile: number; readonly attentive: number };
+  readonly expressions: {
+    readonly blink: number;
+    readonly smile: number;
+    readonly attentive: number;
+    readonly blinkLeft?: number;
+    readonly blinkRight?: number;
+    readonly browDown?: number;
+    readonly cheekSquint?: number;
+    readonly jawOpen?: number;
+  };
 }
 
-function clamp(v: number, lo: number, hi: number): number {
-  return v < lo ? lo : v > hi ? hi : v;
+export interface RefereeGazeOverride {
+  readonly headTarget: THREE.Vector3;
+  readonly eyeTarget: THREE.Vector3;
+  readonly expressions?: {
+    readonly blink: number;
+    readonly smile: number;
+    readonly attentive: number;
+    readonly blinkLeft?: number;
+    readonly blinkRight?: number;
+    readonly browDown?: number;
+    readonly cheekSquint?: number;
+    readonly jawOpen?: number;
+  };
 }
 
 function smoothstep01(t: number): number {
@@ -349,6 +383,7 @@ function applyLookAt(
   boneWorldPos: Record<HumanoidBoneName, THREE.Vector3>,
   boneWorldQuat: Record<HumanoidBoneName, THREE.Quaternion>,
   gazePoint: THREE.Vector3,
+  eyeGazePoint?: THREE.Vector3 | null,
 ): { yaw: number; pitch: number } {
   const headPos = boneWorldPos.head;
   const chestQuat = boneWorldQuat.chest;
@@ -357,7 +392,8 @@ function applyLookAt(
   if (toTarget.lengthSq() < 1e-6) return { yaw: 0, pitch: 0 };
   toTarget.normalize();
 
-  const localDir = toTarget.clone().applyQuaternion(chestQuat.clone().invert()).normalize();
+  const chestInv = chestQuat.clone().invert();
+  const localDir = toTarget.clone().applyQuaternion(chestInv).normalize();
   const yaw = clamp(Math.atan2(localDir.x, localDir.z), -LOOK_MAX_YAW, LOOK_MAX_YAW);
   const pitch = clamp(Math.asin(clamp(-localDir.y, -1, 1)), -LOOK_MAX_PITCH, LOOK_MAX_PITCH);
 
@@ -371,7 +407,20 @@ function applyLookAt(
     .add(boneWorldPos.neck);
   boneWorldQuat.head = boneWorldQuat.neck.clone().multiply(new THREE.Quaternion().setFromEuler(headEuler)).normalize();
 
-  const eyeQ = boneWorldQuat.head.clone().multiply(new THREE.Quaternion().setFromEuler(eyeEuler)).normalize();
+  let eyeQ: THREE.Quaternion;
+  if (eyeGazePoint) {
+    const toEye = eyeGazePoint.clone().sub(eyeCenter);
+    if (toEye.lengthSq() > 1e-6) {
+      const localEye = toEye.normalize().applyQuaternion(boneWorldQuat.head.clone().invert()).normalize();
+      const eYaw = clamp(Math.atan2(localEye.x, localEye.z), -0.42, 0.42);
+      const ePitch = clamp(Math.asin(clamp(-localEye.y, -1, 1)), -0.26, 0.26);
+      eyeQ = boneWorldQuat.head.clone().multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(ePitch, eYaw, 0, 'YXZ'))).normalize();
+    } else {
+      eyeQ = boneWorldQuat.head.clone().multiply(new THREE.Quaternion().setFromEuler(eyeEuler)).normalize();
+    }
+  } else {
+    eyeQ = boneWorldQuat.head.clone().multiply(new THREE.Quaternion().setFromEuler(eyeEuler)).normalize();
+  }
   boneWorldPos.leftEye = new THREE.Vector3(0.029, 0.092, 0.078).applyQuaternion(boneWorldQuat.head).add(boneWorldPos.head);
   boneWorldPos.rightEye = new THREE.Vector3(-0.029, 0.092, 0.078).applyQuaternion(boneWorldQuat.head).add(boneWorldPos.head);
   boneWorldQuat.leftEye = eyeQ;
@@ -395,6 +444,9 @@ function deriveLocalQuats(
 export function solveRefereeFullBodyIK(
   state: RefereeMotionState,
   spec: TableSpec,
+  locomotionSolver?: FootLockLocomotionSolver | null,
+  dt = 0,
+  gazeOverride?: RefereeGazeOverride | null,
 ): SolvedRefereePose {
   const boneWorldPos = {} as Record<HumanoidBoneName, THREE.Vector3>;
   const boneWorldQuat = {} as Record<HumanoidBoneName, THREE.Quaternion>;
@@ -405,11 +457,57 @@ export function solveRefereeFullBodyIK(
   const reachBlend = smoothstep01(state.reachWeight);
 
   const [safeHx, safeHz] = clampOutsideTable(state.x, state.z, spec, 0.16);
+  if (walkAmt <= 0.02 && locomotionSolver) {
+    locomotionSolver.reset();
+  }
+  const footLock = walkAmt > 0.02 && locomotionSolver
+    ? locomotionSolver.step({
+        dt,
+        rootX: safeHx,
+        rootZ: safeHz,
+        yaw: state.yaw,
+        speed: state.speed,
+        walkPhase: state.walkPhase,
+        ankleY: ANKLE_Y,
+        stanceHalfWidth: REFEREE_DIMENSIONS.hipHalfWidth + 0.015,
+        strideScale: 0.24,
+        footLiftHeight: 0.065,
+        clipName: 'walk_female',
+        tableMargin: 0.10,
+        spec,
+      })
+    : null;
+
+  const clipLib = getActiveHumanoidClipLibrary();
+  let vrmaRefPitchOverlay = 0;
+  let vrmaRefHipOverlay = 0;
+  if (clipLib && walkAmt <= 0.02) {
+    const refClip = state.phase === 'reachAndPlace' || state.phase === 'rackSettle'
+      ? 'referee_place_ball'
+      : state.phase === 'reachAndPick' || state.phase === 'rackLower'
+        ? 'referee_reach_spot'
+        : 'idle_female';
+    const refClipData = clipLib.get(refClip);
+    if (refClipData) {
+      const tClip = refClip === 'idle_female'
+        ? state.idleClock
+        : clamp(reachBlend, 0, 1) * refClipData.duration;
+      const refSample = getRefVrmaSample();
+      if (clipLib.sampleClip(refClip, tClip, refSample)) {
+        _refVrmaEuler.setFromQuaternion(refSample.boneLocalQuat.chest, 'YXZ');
+        vrmaRefPitchOverlay = clamp(_refVrmaEuler.x * 0.04, -0.02, 0.02);
+        vrmaRefHipOverlay = clamp(refSample.hipsOffset.y * 0.12, -0.004, 0.004);
+      }
+    }
+  }
+
   let hx = safeHx;
   let hz = safeHz;
-  let hipsY = BASE_HIP_Y + (walkAmt > 0.02 ? Math.abs(Math.sin(stride)) * 0.018 * walkAmt : Math.sin(state.idleClock * 1.4) * 0.003);
-  let spinePitch = 0.035 + 0.03 * walkAmt;
-  let torsoTurnYaw = 0;
+  let hipsY = BASE_HIP_Y + (footLock
+    ? footLock.hipBobY
+    : (walkAmt > 0.02 ? Math.abs(Math.sin(stride)) * 0.018 * walkAmt : Math.sin(state.idleClock * 1.4) * 0.003 + vrmaRefHipOverlay));
+  let spinePitch = 0.035 + 0.03 * walkAmt + (footLock ? Math.max(0, footLock.torsoPitchOverlay * 0.5) : vrmaRefPitchOverlay);
+  let torsoTurnYaw = footLock ? footLock.torsoYawOverlay * (1 - reachBlend) : 0;
   let torsoRoll = 0;
   let leftProtract = 0.04;
   let rightProtract = 0.04;
@@ -474,7 +572,17 @@ export function solveRefereeFullBodyIK(
       const toLen = Math.hypot(toX, toZ);
       if (toLen > 1e-4) {
         const pull = Math.min(0.12, maxOver * 1.15);
-        [hx, hz] = clampOutsideTable(hx + (toX / toLen) * pull, hz + (toZ / toLen) * pull, spec, 0.125);
+        const warped = evaluateStanceMotionWarp({
+          startPos: [hx, hz],
+          startYaw: state.yaw,
+          targetPos: [hx + (toX / toLen) * pull, hz + (toZ / toLen) * pull],
+          targetYaw: state.yaw,
+          progress: 1,
+          spec,
+          tableMargin: 0.125,
+        });
+        hx = warped.x;
+        hz = warped.z;
       }
       const reqChestClear = spec.railTopH + 0.14;
       if (torso.chestPos.y < reqChestClear) {
@@ -509,8 +617,8 @@ export function solveRefereeFullBodyIK(
   boneWorldQuat.rightShoulder = rightClav.shoulderQuat;
   boneWorldPos.rightUpperArm = rightClav.upperArmPos;
 
-  const swingL = Math.sin(stride) * 0.18 * walkAmt;
-  const swingR = -Math.sin(stride) * 0.18 * walkAmt;
+  const swingL = footLock ? -footLock.rightArmSwing * 1.15 : Math.sin(stride) * 0.18 * walkAmt;
+  const swingR = footLock ? -footLock.leftArmSwing * 1.15 : -Math.sin(stride) * 0.18 * walkAmt;
 
   const restLeftHand = leftClav.upperArmPos.clone()
     .addScaledVector(WORLD_UP, -(REFEREE_DIMENSIONS.upperArmLen + REFEREE_DIMENSIONS.forearmLen - 0.035))
@@ -609,14 +717,18 @@ export function solveRefereeFullBodyIK(
   const liftL = Math.max(0, Math.sin(stride)) * 0.065 * walkAmt;
   const liftR = Math.max(0, -Math.sin(stride)) * 0.065 * walkAmt;
 
-  const leftAnkleTarget = leftHipPos.clone()
-    .setY(ANKLE_Y + liftL)
-    .addScaledVector(fwd, Math.sin(stride) * strideLen - 0.04 * reachBlend)
-    .addScaledVector(left, 0.015);
-  const rightAnkleTarget = rightHipPos.clone()
-    .setY(ANKLE_Y + liftR)
-    .addScaledVector(fwd, -Math.sin(stride) * strideLen - 0.04 * reachBlend)
-    .addScaledVector(right, 0.015);
+  const leftAnkleTarget = footLock && reachBlend < 0.05
+    ? footLock.leftFootTarget.clone()
+    : leftHipPos.clone()
+        .setY(ANKLE_Y + liftL)
+        .addScaledVector(fwd, Math.sin(stride) * strideLen - 0.04 * reachBlend)
+        .addScaledVector(left, 0.015);
+  const rightAnkleTarget = footLock && reachBlend < 0.05
+    ? footLock.rightFootTarget.clone()
+    : rightHipPos.clone()
+        .setY(ANKLE_Y + liftR)
+        .addScaledVector(fwd, -Math.sin(stride) * strideLen - 0.04 * reachBlend)
+        .addScaledVector(right, 0.015);
 
   const leftKneePole = fwd.clone().addScaledVector(left, 0.14).normalize();
   const rightKneePole = fwd.clone().addScaledVector(right, 0.14).normalize();
@@ -635,8 +747,10 @@ export function solveRefereeFullBodyIK(
   boneWorldPos.rightFoot = rightLeg.footPos;
   boneWorldQuat.rightFoot = rightLeg.footQuat;
 
-  const gazeVec = new THREE.Vector3(state.gazeTarget[0], state.gazeTarget[1], state.gazeTarget[2]);
-  const lookAngles = applyLookAt(boneWorldPos, boneWorldQuat, gazeVec);
+  const gazeVec = gazeOverride
+    ? gazeOverride.headTarget
+    : new THREE.Vector3(state.gazeTarget[0], state.gazeTarget[1], state.gazeTarget[2]);
+  const lookAngles = applyLookAt(boneWorldPos, boneWorldQuat, gazeVec, gazeOverride?.eyeTarget ?? null);
   const boneLocalQuat = deriveLocalQuats(boneWorldQuat);
 
   const leftHandSocketPos = new THREE.Vector3(0, REFEREE_DIMENSIONS.handPalmOffset, 0)
@@ -677,7 +791,7 @@ export function solveRefereeFullBodyIK(
       quat: triQuat,
     },
     lookAngles,
-    expressions: state.expressions,
+    expressions: gazeOverride?.expressions ?? state.expressions,
   };
 }
 
@@ -962,7 +1076,7 @@ export class RefereePoseInertializer {
   notifyTransition(halfLife = 0.085): void {
     const safeHl = Number.isFinite(halfLife) ? clamp(halfLife, 0.04, 0.28) : 0.085;
     this.halfLife = Math.max(this.halfLife, safeHl);
-    this.transitionRemaining = Math.max(this.transitionRemaining, safeHl * 4.0);
+    this.transitionRemaining = Math.max(this.transitionRemaining, clamp(safeHl * 2.2, 0.08, 0.22));
   }
 
   step(target: SolvedRefereePose, dt: number, spec?: TableSpec): SolvedRefereePose {
@@ -981,7 +1095,9 @@ export class RefereePoseInertializer {
         this.transitionRemaining = Math.max(0, this.transitionRemaining - safeDt);
         if (this.transitionRemaining <= 0) this.halfLife = 0.075;
       }
-      const alpha = 1 - Math.exp((-safeDt * Math.LN2) / Math.max(0.02, this.halfLife));
+      const rootDist = this.curRootPos.distanceTo(target.rootPos);
+      const effHalfLife = this.transitionRemaining > 0 || rootDist > 0.04 ? this.halfLife : 0.016;
+      const alpha = 1 - Math.exp((-safeDt * Math.LN2) / Math.max(0.012, effHalfLife));
       this.curRootPos.lerp(target.rootPos, alpha);
       if (spec) {
         const [sx, sz] = clampOutsideTable(this.curRootPos.x, this.curRootPos.z, spec, 0.125);
@@ -1014,12 +1130,19 @@ export class RefereePoseInertializer {
       .applyQuaternion(fk.boneWorldQuat.rightHand)
       .add(fk.boneWorldPos.rightHand);
 
+    const chestUp = new THREE.Vector3(0, 1, 0).applyQuaternion(fk.boneWorldQuat.chest);
+    const hipsFwd = new THREE.Vector3(0, 0, 1).applyQuaternion(fk.boneWorldQuat.hips);
+    hipsFwd.y = 0;
+    if (hipsFwd.lengthSq() < 1e-8) hipsFwd.set(1, 0, 0);
+    else hipsFwd.normalize();
+    const smoothSpinePitchRad = Math.atan2(chestUp.dot(hipsFwd), Math.max(1e-4, chestUp.y));
+
     return {
       rootPos: this.curRootPos.clone(),
       boneWorldPos: fk.boneWorldPos,
       boneWorldQuat: fk.boneWorldQuat,
       boneLocalQuat,
-      spinePitchRad: target.spinePitchRad,
+      spinePitchRad: smoothSpinePitchRad,
       leftHandSocketPos,
       rightHandSocketPos,
       triangleProp: target.triangleProp,

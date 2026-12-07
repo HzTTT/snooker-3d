@@ -10,40 +10,54 @@ import {
 } from './avatarMesh.ts';
 import type { BayerFadeUniforms } from './avatarMesh.ts';
 import type { MaterialTier, QualityName } from './engine.ts';
+import { SHADOW_FADE_CUTOFF } from './kinematicsMath.ts';
 import {
   REFEREE_MODEL_URL,
   loadRiggedReferee,
   parseRefereeGlbBuffer,
 } from './refereeAssets.ts';
-import type { RiggedRefereeAsset } from './refereeAssets.ts';
+import type { PbrTextureBundle, RiggedRefereeAsset } from './refereeAssets.ts';
 import { SpringBoneSolver } from './refereeKinematics.ts';
 import type { SolvedRefereePose } from './refereeKinematics.ts';
+import {
+  applyBodyPsdToMeshes,
+  applyDualQuaternionSkinning,
+  applySkinSubsurfaceShader,
+  computeBodyPsdWeights,
+  createDqsDepthMaterial,
+} from './skinningShaders.ts';
 
-const SHADOW_FADE_CUTOFF = 0.72;
 const CONTACT_SHADOW_SIZE = 0.74;
 
 interface MatSpec {
   readonly color: number;
+  readonly texturedColor?: number;
   readonly roughness: number;
   readonly metalness: number;
   readonly sheen?: number;
   readonly sheenColor?: number;
   readonly sheenRoughness?: number;
+  readonly clearcoat?: number;
+  readonly clearcoatRoughness?: number;
   readonly shininess?: number;
   readonly envMapIntensity: number;
 }
 
 const REFEREE_MAT_SPECS: Readonly<Record<string, MatSpec>> = {
-  waistcoat: { color: 0x222630, roughness: 0.74, metalness: 0.0, sheen: 0.52, sheenColor: 0x626b80, sheenRoughness: 0.54, shininess: 22, envMapIntensity: 0.34 },
-  lapel: { color: 0x101218, roughness: 0.32, metalness: 0.06, sheen: 0.42, sheenColor: 0x6b7488, sheenRoughness: 0.34, shininess: 52, envMapIntensity: 0.52 },
-  blouse: { color: 0xf6f3ec, roughness: 0.80, metalness: 0.0, sheen: 0.24, sheenColor: 0xffffff, sheenRoughness: 0.68, shininess: 16, envMapIntensity: 0.24 },
-  bowtie: { color: 0x7c1524, roughness: 0.30, metalness: 0.06, sheen: 0.48, sheenColor: 0xd45a6c, sheenRoughness: 0.30, shininess: 56, envMapIntensity: 0.54 },
-  trousers: { color: 0x1c1e26, roughness: 0.80, metalness: 0.0, sheen: 0.32, sheenColor: 0x525868, sheenRoughness: 0.64, shininess: 16, envMapIntensity: 0.24 },
-  shoes: { color: 0x121014, roughness: 0.22, metalness: 0.08, shininess: 78, envMapIntensity: 0.68 },
-  glove: { color: 0xf4f1ea, roughness: 0.86, metalness: 0.0, sheen: 0.36, sheenColor: 0xffffff, sheenRoughness: 0.74, shininess: 12, envMapIntensity: 0.24 },
-  skin: { color: 0xedc1a3, roughness: 0.58, metalness: 0.0, sheen: 0.16, sheenColor: 0xffd5bd, sheenRoughness: 0.70, shininess: 18, envMapIntensity: 0.28 },
-  lip: { color: 0xc95a62, roughness: 0.40, metalness: 0.0, shininess: 40, envMapIntensity: 0.34 },
-  hair: { color: 0x241612, roughness: 0.44, metalness: 0.02, sheen: 0.34, sheenColor: 0x6b4e40, sheenRoughness: 0.44, shininess: 38, envMapIntensity: 0.42 },
+  waistcoat: { color: 0x222630, texturedColor: 0xffffff, roughness: 0.82, metalness: 0.0, sheen: 0.48, sheenColor: 0x626b80, sheenRoughness: 0.56, shininess: 22, envMapIntensity: 0.30 },
+  lapel: { color: 0x101218, texturedColor: 0x303440, roughness: 0.34, metalness: 0.06, sheen: 0.42, sheenColor: 0x6b7488, sheenRoughness: 0.34, shininess: 52, envMapIntensity: 0.48 },
+  blouse: { color: 0xe6e2da, texturedColor: 0xe2ded6, roughness: 0.84, metalness: 0.0, sheen: 0.10, sheenColor: 0xe8e4dc, sheenRoughness: 0.78, shininess: 14, envMapIntensity: 0.18 },
+  collarTie: { color: 0xe6e2da, texturedColor: 0xffffff, roughness: 0.72, metalness: 0.0, sheen: 0.14, sheenColor: 0xe8e4dc, sheenRoughness: 0.62, shininess: 32, envMapIntensity: 0.24 },
+  bowtie: { color: 0x7c1524, texturedColor: 0x8e1b2c, roughness: 0.32, metalness: 0.06, sheen: 0.46, sheenColor: 0xd45a6c, sheenRoughness: 0.30, shininess: 56, envMapIntensity: 0.50 },
+  trousers: { color: 0x1c1e26, texturedColor: 0xffffff, roughness: 0.84, metalness: 0.0, sheen: 0.30, sheenColor: 0x525868, sheenRoughness: 0.64, shininess: 16, envMapIntensity: 0.24 },
+  shoes: { color: 0x121014, texturedColor: 0xffffff, roughness: 0.28, metalness: 0.06, clearcoat: 0.45, clearcoatRoughness: 0.22, shininess: 78, envMapIntensity: 0.62 },
+  glove: { color: 0xe4e0d8, texturedColor: 0xe6e2da, roughness: 0.86, metalness: 0.0, sheen: 0.14, sheenColor: 0xeae6de, sheenRoughness: 0.78, shininess: 12, envMapIntensity: 0.18 },
+  skin: { color: 0xedc1a3, texturedColor: 0xffffff, roughness: 0.60, metalness: 0.0, sheen: 0.20, sheenColor: 0xffcbb0, sheenRoughness: 0.72, shininess: 16, envMapIntensity: 0.24 },
+  lip: { color: 0xc95a62, texturedColor: 0xffffff, roughness: 0.40, metalness: 0.0, shininess: 40, envMapIntensity: 0.32 },
+  hair: { color: 0x241612, texturedColor: 0xffffff, roughness: 0.68, metalness: 0.0, sheen: 0.14, sheenColor: 0x6c4e3e, sheenRoughness: 0.62, shininess: 24, envMapIntensity: 0.24 },
+  eye: { color: 0xf6f5f0, texturedColor: 0xffffff, roughness: 0.12, metalness: 0.0, clearcoat: 0.78, clearcoatRoughness: 0.08, shininess: 96, envMapIntensity: 0.42 },
+  eyebrow: { color: 0x241612, texturedColor: 0x3b2a22, roughness: 0.70, metalness: 0.0, shininess: 14, envMapIntensity: 0.20 },
+  eyelash: { color: 0x16100e, texturedColor: 0x221815, roughness: 0.60, metalness: 0.0, shininess: 18, envMapIntensity: 0.20 },
   eyeWhite: { color: 0xf6f5f0, roughness: 0.14, metalness: 0.0, shininess: 90, envMapIntensity: 0.72 },
   iris: { color: 0x39506b, roughness: 0.14, metalness: 0.0, shininess: 100, envMapIntensity: 0.78 },
   pupil: { color: 0x0a0a0c, roughness: 0.08, metalness: 0.0, shininess: 120, envMapIntensity: 0.82 },
@@ -55,38 +69,84 @@ function createRefereeMaterial(
   name: string,
   tier: MaterialTier,
   uniforms: BayerFadeUniforms,
+  textures: PbrTextureBundle | null,
+  skinned: boolean,
 ): THREE.Material {
   const spec = REFEREE_MAT_SPECS[name] ?? REFEREE_MAT_SPECS.waistcoat;
-  const tag = tier;
+  const hasMap = Boolean(textures?.map);
+  const color = hasMap ? (spec.texturedColor ?? 0xffffff) : spec.color;
+  const side = textures?.doubleSided ? THREE.DoubleSide : THREE.FrontSide;
+  const alphaTest = textures?.alphaTest ?? 0;
+  const isSkin = name === 'skin';
+
+  let mat: THREE.Material;
   if (tier === 'fast') {
-    const mat = spec.metalness > 0.3 || (spec.shininess ?? 0) >= 34
+    mat = spec.metalness > 0.3 || (spec.shininess ?? 0) >= 34
       ? new THREE.MeshPhongMaterial({
-          color: spec.color,
+          color,
+          map: textures?.map ?? null,
           specular: spec.metalness > 0.3 ? 0xffeeb4 : 0x3a3a3e,
           shininess: spec.shininess ?? 42,
+          alphaTest,
+          side,
         })
-      : new THREE.MeshLambertMaterial({ color: spec.color });
-    return applyBayerDitherShader(mat, uniforms, tag);
-  }
-  if (tier === 'standard' || spec.sheen === undefined) {
-    const mat = new THREE.MeshStandardMaterial({
-      color: spec.color,
-      roughness: spec.roughness,
+      : new THREE.MeshLambertMaterial({
+          color,
+          map: textures?.map ?? null,
+          alphaTest,
+          side,
+        });
+  } else if (tier === 'standard' || (spec.sheen === undefined && spec.clearcoat === undefined)) {
+    mat = new THREE.MeshStandardMaterial({
+      color,
+      map: textures?.map ?? null,
+      normalMap: textures?.normalMap ?? null,
+      normalScale: textures?.normalScale.clone() ?? new THREE.Vector2(1, 1),
+      roughnessMap: textures?.roughnessMap ?? null,
+      metalnessMap: textures?.metalnessMap ?? null,
+      aoMap: textures?.aoMap ?? null,
+      aoMapIntensity: textures?.aoMapIntensity ?? 0.75,
+      roughness: textures?.roughnessMap ? 1.0 : spec.roughness,
       metalness: spec.metalness,
       envMapIntensity: spec.envMapIntensity,
+      alphaTest,
+      side,
     });
-    return applyBayerDitherShader(mat, uniforms, tag);
+  } else {
+    mat = new THREE.MeshPhysicalMaterial({
+      color,
+      map: textures?.map ?? null,
+      normalMap: textures?.normalMap ?? null,
+      normalScale: textures?.normalScale.clone() ?? new THREE.Vector2(1, 1),
+      roughnessMap: textures?.roughnessMap ?? null,
+      metalnessMap: textures?.metalnessMap ?? null,
+      aoMap: textures?.aoMap ?? null,
+      aoMapIntensity: textures?.aoMapIntensity ?? 0.75,
+      roughness: textures?.roughnessMap ? 1.0 : spec.roughness,
+      metalness: spec.metalness,
+      envMapIntensity: spec.envMapIntensity,
+      sheen: spec.sheen ?? 0,
+      sheenColor: new THREE.Color(spec.sheenColor ?? 0xffffff),
+      sheenRoughness: spec.sheenRoughness ?? 0.6,
+      clearcoat: spec.clearcoat ?? 0,
+      clearcoatRoughness: spec.clearcoatRoughness ?? 0.25,
+      alphaTest,
+      side,
+    });
   }
-  const mat = new THREE.MeshPhysicalMaterial({
-    color: spec.color,
-    roughness: spec.roughness,
-    metalness: spec.metalness,
-    envMapIntensity: spec.envMapIntensity,
-    sheen: spec.sheen,
-    sheenColor: new THREE.Color(spec.sheenColor ?? 0xffffff),
-    sheenRoughness: spec.sheenRoughness ?? 0.6,
-  });
-  return applyBayerDitherShader(mat, uniforms, tag);
+
+  if (skinned) {
+    applyDualQuaternionSkinning(mat, { cacheTag: `ref-${tier}` });
+  }
+  if (isSkin && tier === 'physical') {
+    applySkinSubsurfaceShader(mat, {
+      strength: 0.44,
+      warmTint: [1.0, 0.44, 0.29],
+      bounceFill: 0.17,
+      cacheTag: 'ref-skin',
+    });
+  }
+  return applyBayerDitherShader(mat, uniforms, tier);
 }
 
 function createContactShadowTex(): THREE.Texture | null {
@@ -188,6 +248,11 @@ export class RefereeView {
   private readonly contactShadow: THREE.Mesh;
   private readonly contactShadowMat: THREE.MeshBasicMaterial;
   private readonly contactShadowTex: THREE.Texture | null;
+  private readonly dqsDepthMaterial = applyBayerDitherShader(
+    createDqsDepthMaterial('referee-depth'),
+    this.fadeUniforms,
+    'depth',
+  );
 
   private tier: MaterialTier;
   private quality: QualityName;
@@ -219,11 +284,11 @@ export class RefereeView {
     this.group.add(this.bodyMount);
     this.group.add(this.triangleGroup);
 
-    this.rackWoodMat = createRefereeMaterial('rackWood', tier, this.fadeUniforms);
+    this.rackWoodMat = createRefereeMaterial('rackWood', tier, this.fadeUniforms, null, false);
     this.rebuildTriangleMeshes();
 
     const fallbackGeo = new THREE.CapsuleGeometry(0.11, 0.9, 6, 12);
-    const fallbackMat = createRefereeMaterial('waistcoat', tier, this.fadeUniforms);
+    const fallbackMat = createRefereeMaterial('waistcoat', tier, this.fadeUniforms, null, false);
     this.fallbackMesh = new THREE.Mesh(fallbackGeo, fallbackMat);
     this.fallbackMesh.position.set(0, -BED_HEIGHT + 0.85, 0);
     this.bodyMount.add(this.fallbackMesh);
@@ -284,22 +349,27 @@ export class RefereeView {
     if (!this.asset) return;
     for (const m of this.assetMaterials) m.dispose();
     this.assetMaterials = [];
-    const byName = new Map<string, THREE.Material>();
+    const byKey = new Map<string, THREE.Material>();
 
     for (const mesh of this.asset.skinnedMeshes) {
-      const matName = String(mesh.userData.refereeMaterialName || 'waistcoat');
-      let mat = byName.get(matName);
+      const matName = String(mesh.userData.vrmMaterialName || mesh.userData.refereeMaterialName || 'waistcoat');
+      const texBundle = this.asset.meshTextures.get(mesh) ?? null;
+      const cacheKey = `${matName}|${texBundle?.map?.uuid ?? 'none'}|${texBundle?.alphaTest ?? 0}`;
+      let mat = byKey.get(cacheKey);
       if (!mat) {
-        mat = createRefereeMaterial(matName, this.tier, this.fadeUniforms);
+        mat = createRefereeMaterial(matName, this.tier, this.fadeUniforms, texBundle, true);
         if (mat instanceof THREE.MeshStandardMaterial && this.currentEnvMap && this.tier !== 'fast') {
           mat.envMap = this.currentEnvMap;
           mat.needsUpdate = true;
         }
-        byName.set(matName, mat);
+        byKey.set(cacheKey, mat);
         this.assetMaterials.push(mat);
       }
       mesh.material = mat;
-      mesh.castShadow = this.effectiveCastShadow;
+      mesh.customDepthMaterial = this.dqsDepthMaterial;
+      const isAlphaCard = (texBundle?.alphaTest ?? 0) > 0;
+      mesh.userData.skipShadowCast = isAlphaCard;
+      mesh.castShadow = this.effectiveCastShadow && !isAlphaCard;
       mesh.receiveShadow = true;
     }
   }
@@ -327,6 +397,10 @@ export class RefereeView {
     return this.asset !== null;
   }
 
+  getSkinnedMeshes(): readonly THREE.SkinnedMesh[] {
+    return this.asset?.skinnedMeshes ?? [];
+  }
+
   setVisible(visible: boolean): void {
     this.group.visible = visible;
     if (!visible) {
@@ -348,11 +422,13 @@ export class RefereeView {
     const fade = Math.min(1, Math.max(0, options.fade));
     this.fadeUniforms.uFade.value = fade;
 
-    const wantShadow = this.castShadowsAllowed && fade < SHADOW_FADE_CUTOFF;
+    const wantShadow = this.castShadowsAllowed && fade <= SHADOW_FADE_CUTOFF;
     if (wantShadow !== this.effectiveCastShadow) {
       this.effectiveCastShadow = wantShadow;
       if (this.asset) {
-        for (const m of this.asset.skinnedMeshes) m.castShadow = wantShadow;
+        for (const m of this.asset.skinnedMeshes) {
+          m.castShadow = wantShadow && m.userData.skipShadowCast !== true;
+        }
       }
       for (const m of this.triangleMeshes.values()) m.castShadow = wantShadow;
       this.fallbackMesh.castShadow = wantShadow;
@@ -390,6 +466,13 @@ export class RefereeView {
       applyExpr(this.asset.expressions.blink, pose.expressions.blink);
       applyExpr(this.asset.expressions.smile, pose.expressions.smile);
       applyExpr(this.asset.expressions.attentive, pose.expressions.attentive);
+      const exprExtra = pose.expressions as Partial<Record<'browDown' | 'cheekSquint' | 'blinkLeft' | 'blinkRight' | 'jawOpen', number>>;
+      if (exprExtra.browDown !== undefined) applyExpr(this.asset.expressions.browDown, exprExtra.browDown);
+      if (exprExtra.cheekSquint !== undefined) applyExpr(this.asset.expressions.cheekSquint, exprExtra.cheekSquint);
+      if (exprExtra.blinkLeft !== undefined) applyExpr(this.asset.expressions.blinkLeft, exprExtra.blinkLeft);
+      if (exprExtra.blinkRight !== undefined) applyExpr(this.asset.expressions.blinkRight, exprExtra.blinkRight);
+
+      applyBodyPsdToMeshes(this.asset.psdBindings, computeBodyPsdWeights(pose));
 
       this.asset.root.updateMatrixWorld(true);
       this.springSolver?.step(this.asset.root, options.dt, this.quality !== 'low');
@@ -455,20 +538,22 @@ export class RefereeView {
     if (tier !== this.tier) {
       this.tier = tier;
       const oldWood = this.rackWoodMat;
-      this.rackWoodMat = createRefereeMaterial('rackWood', tier, this.fadeUniforms);
+      this.rackWoodMat = createRefereeMaterial('rackWood', tier, this.fadeUniforms, null, false);
       for (const m of this.triangleMeshes.values()) m.material = this.rackWoodMat;
       oldWood.dispose();
 
       const oldFb = this.fallbackMesh.material as THREE.Material;
-      this.fallbackMesh.material = createRefereeMaterial('waistcoat', tier, this.fadeUniforms);
+      this.fallbackMesh.material = createRefereeMaterial('waistcoat', tier, this.fadeUniforms, null, false);
       oldFb.dispose();
 
       this.rebuildAssetMaterials();
     }
-    const wantShadow = this.castShadowsAllowed && this.fadeUniforms.uFade.value < SHADOW_FADE_CUTOFF;
+    const wantShadow = this.castShadowsAllowed && this.fadeUniforms.uFade.value <= SHADOW_FADE_CUTOFF;
     this.effectiveCastShadow = wantShadow;
     if (this.asset) {
-      for (const m of this.asset.skinnedMeshes) m.castShadow = wantShadow;
+      for (const m of this.asset.skinnedMeshes) {
+        m.castShadow = wantShadow && m.userData.skipShadowCast !== true;
+      }
     }
     for (const m of this.triangleMeshes.values()) m.castShadow = wantShadow;
     this.fallbackMesh.castShadow = wantShadow;
@@ -511,6 +596,7 @@ export class RefereeView {
     }
     for (const m of this.assetMaterials) m.dispose();
     this.assetMaterials = [];
+    this.dqsDepthMaterial.dispose();
     for (const m of this.triangleMeshes.values()) m.geometry.dispose();
     this.triangleMeshes.clear();
     this.rackWoodMat.dispose();

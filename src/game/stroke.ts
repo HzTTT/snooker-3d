@@ -3,6 +3,15 @@ import { MIN_CUE_SPEED } from '../../shared/match.ts';
 
 export type StrokeStage = 'backswing' | 'deliver' | 'followThrough' | 'recover' | 'done';
 
+export type StrokeSubPhase =
+  | 'draw'
+  | 'apexPause'
+  | 'deliver'
+  | 'followDrive'
+  | 'movingHold'
+  | 'staggerStandUp'
+  | 'done';
+
 export interface StrokeConfig {
   speed: number;
   startPull: number;
@@ -12,6 +21,7 @@ export interface StrokeConfig {
 
 export interface StrokeFrame {
   stage: StrokeStage;
+  subPhase: StrokeSubPhase;
   pull: number;
   tipDip: number;
   handLift: number;
@@ -21,24 +31,32 @@ export interface StrokeFrame {
   impactTriggered: boolean;
   cameraCanFollow: boolean;
   done: boolean;
+  apexPauseProgress: number;
+  movingHoldOffset: number;
+  wristCockRad: number;
+  standUpCueLead: number;
+  standUpChestLead: number;
+  standUpHipLead: number;
+  standUpHeadLag: number;
+  quietEyeLock: boolean;
 }
 
 const MIN_PEAK_PULL = 0.09;
 const MAX_PEAK_PULL = 0.36;
-const DRAWN_PAUSE_DURATION = 0.055;
+const DRAWN_PAUSE_DURATION = 0.065;
 const MIN_DRAW_DURATION = 0.18;
 const MAX_DRAW_DURATION = 0.28;
-const APEX_PAUSE_DURATION = 0.05;
+const APEX_PAUSE_DURATION = 0.075;
 const SLOW_DELIVER_DURATION = 0.095;
 const FAST_DELIVER_DURATION = 0.055;
-const MIN_FOLLOW_DURATION = 0.13;
-const MAX_FOLLOW_DURATION = 0.2;
-const FOLLOW_HOLD_TAIL = 0.06;
+const MIN_FOLLOW_DURATION = 0.15;
+const MAX_FOLLOW_DURATION = 0.22;
+const FOLLOW_HOLD_TAIL = 0.075;
 const MIN_FOLLOW_DEPTH = 0.085;
 const MAX_FOLLOW_DEPTH = 0.21;
 const MAX_TIP_DIP = 0.014;
 const CAMERA_FOLLOW_RATIO = 0.55;
-const RECOVER_DURATION = 0.26;
+const RECOVER_DURATION = 0.32;
 const RECOVER_CUE_LIFT = 0.14;
 const RECOVER_HAND_LIFT = 0.11;
 const RECOVER_RETRACT = 0.075;
@@ -75,6 +93,11 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
+function smoothstep01(t: number): number {
+  const u = clamp(t, 0, 1);
+  return u * u * (3 - 2 * u);
+}
+
 function easeOutCubic(t: number): number {
   const u = 1 - clamp(t, 0, 1);
   return 1 - u * u * u;
@@ -95,6 +118,7 @@ export class StrokeMotion {
   readonly followDepth: number;
   readonly impactTime: number;
   readonly totalDuration: number;
+  readonly apexPauseDuration: number;
 
   private readonly startPull: number;
   private readonly alreadyDrawn: boolean;
@@ -126,9 +150,11 @@ export class StrokeMotion {
 
     if (this.alreadyDrawn) {
       this.drawDuration = 0;
+      this.apexPauseDuration = DRAWN_PAUSE_DURATION;
       this.backswingDuration = DRAWN_PAUSE_DURATION;
     } else {
       this.drawDuration = lerp(MIN_DRAW_DURATION, MAX_DRAW_DURATION, speedNorm);
+      this.apexPauseDuration = APEX_PAUSE_DURATION;
       this.backswingDuration = this.drawDuration + APEX_PAUSE_DURATION;
     }
 
@@ -151,14 +177,21 @@ export class StrokeMotion {
     }
 
     if (this.elapsed < this.backswingDuration) {
+      const inApexPause = this.alreadyDrawn || this.elapsed >= this.drawDuration;
+      const apexPauseProgress = inApexPause
+        ? clamp((this.elapsed - this.drawDuration) / Math.max(1e-4, this.apexPauseDuration), 0, 1)
+        : 0;
+      const movingHoldOffset = inApexPause ? Math.sin(apexPauseProgress * Math.PI) * 0.0018 : 0;
       const pull = this.alreadyDrawn
-        ? lerp(this.startPull, this.peakPull, easeOutCubic(this.elapsed / this.backswingDuration))
+        ? lerp(this.startPull, this.peakPull, easeOutCubic(apexPauseProgress)) + movingHoldOffset
         : this.elapsed < this.drawDuration
           ? lerp(this.startPull, this.peakPull, easeOutCubic(this.elapsed / this.drawDuration))
-          : this.peakPull;
+          : this.peakPull + movingHoldOffset;
+      const drawRatio = this.peakPull > 1e-4 ? clamp(pull / this.peakPull, 0, 1) : 1;
 
       return {
         stage: 'backswing',
+        subPhase: inApexPause ? 'apexPause' : 'draw',
         pull,
         tipDip: 0,
         handLift: 0,
@@ -168,14 +201,24 @@ export class StrokeMotion {
         impactTriggered,
         cameraCanFollow: false,
         done: false,
+        apexPauseProgress,
+        movingHoldOffset,
+        wristCockRad: 0.085 * drawRatio,
+        standUpCueLead: 0,
+        standUpChestLead: 0,
+        standUpHipLead: 0,
+        standUpHeadLag: 0,
+        quietEyeLock: true,
       };
     }
 
     if (this.elapsed < this.impactTime) {
       const u = (this.elapsed - this.backswingDuration) / this.deliverDuration;
+      const accel = easeInCubic(u);
       return {
         stage: 'deliver',
-        pull: this.peakPull * (1 - easeInCubic(u)),
+        subPhase: 'deliver',
+        pull: this.peakPull * (1 - accel),
         tipDip: 0,
         handLift: 0,
         cueLift: 0,
@@ -184,6 +227,14 @@ export class StrokeMotion {
         impactTriggered,
         cameraCanFollow: false,
         done: false,
+        apexPauseProgress: 1,
+        movingHoldOffset: 0,
+        wristCockRad: 0.085 * (1 - accel),
+        standUpCueLead: 0,
+        standUpChestLead: 0,
+        standUpHipLead: 0,
+        standUpHeadLag: 0,
+        quietEyeLock: true,
       };
     }
 
@@ -191,13 +242,17 @@ export class StrokeMotion {
       const localT = this.elapsed - this.impactTime;
       const progress = localT / this.followDuration;
       const moveDuration = Math.max(0.01, this.followDuration - FOLLOW_HOLD_TAIL);
+      const inMovingHold = localT >= moveDuration;
       const moveProgress = clamp(localT / moveDuration, 0, 1);
-      const pull = -this.followDepth * easeOutCubic(moveProgress);
+      const holdU = inMovingHold ? clamp((localT - moveDuration) / Math.max(1e-4, FOLLOW_HOLD_TAIL), 0, 1) : 0;
+      const movingHoldOffset = inMovingHold ? -Math.sin(holdU * Math.PI) * 0.0022 : 0;
+      const pull = -this.followDepth * easeOutCubic(moveProgress) + movingHoldOffset;
       const dipProgress = clamp((progress - 0.35) / 0.65, 0, 1);
       const tipDip = MAX_TIP_DIP * easeInOutCubic(dipProgress);
 
       return {
         stage: 'followThrough',
+        subPhase: inMovingHold ? 'movingHold' : 'followDrive',
         pull,
         tipDip,
         handLift: 0,
@@ -207,28 +262,51 @@ export class StrokeMotion {
         impactTriggered,
         cameraCanFollow: progress >= CAMERA_FOLLOW_RATIO,
         done: false,
+        apexPauseProgress: 0,
+        movingHoldOffset,
+        wristCockRad: -0.14 * easeOutCubic(moveProgress),
+        standUpCueLead: 0,
+        standUpChestLead: 0,
+        standUpHipLead: 0,
+        standUpHeadLag: 0,
+        quietEyeLock: progress < CAMERA_FOLLOW_RATIO,
       };
     }
 
     if (this.elapsed < this.totalDuration) {
       const u = (this.elapsed - this.followEnd) / RECOVER_DURATION;
+      const standUpCueLead = smoothstep01(u / 0.62);
+      const standUpChestLead = smoothstep01((u - 0.14) / 0.68);
+      const standUpHipLead = smoothstep01((u - 0.28) / 0.72);
+      const standUpHeadLag = smoothstep01((u - 0.42) / 0.58);
       const eased = easeInOutCubic(u);
+
       return {
         stage: 'recover',
-        pull: -this.followDepth + RECOVER_RETRACT * eased,
-        tipDip: MAX_TIP_DIP * (1 - eased),
-        handLift: RECOVER_HAND_LIFT * eased,
+        subPhase: 'staggerStandUp',
+        pull: -this.followDepth + RECOVER_RETRACT * standUpCueLead,
+        tipDip: MAX_TIP_DIP * (1 - standUpCueLead),
+        handLift: RECOVER_HAND_LIFT * standUpCueLead,
         cueLift: RECOVER_CUE_LIFT * eased,
         cueVisible: true,
         handVisible: true,
         impactTriggered,
         cameraCanFollow: true,
         done: false,
+        apexPauseProgress: 0,
+        movingHoldOffset: 0,
+        wristCockRad: -0.14 * (1 - standUpCueLead),
+        standUpCueLead,
+        standUpChestLead,
+        standUpHipLead,
+        standUpHeadLag,
+        quietEyeLock: false,
       };
     }
 
     return {
       stage: 'done',
+      subPhase: 'done',
       pull: -this.followDepth + RECOVER_RETRACT,
       tipDip: 0,
       handLift: RECOVER_HAND_LIFT,
@@ -238,6 +316,14 @@ export class StrokeMotion {
       impactTriggered,
       cameraCanFollow: true,
       done: true,
+      apexPauseProgress: 0,
+      movingHoldOffset: 0,
+      wristCockRad: 0,
+      standUpCueLead: 1,
+      standUpChestLead: 1,
+      standUpHipLead: 1,
+      standUpHeadLag: 1,
+      quietEyeLock: false,
     };
   }
 }
@@ -248,6 +334,10 @@ export class FeatherMotion {
 
   get active(): boolean {
     return this.isActive;
+  }
+
+  get progress(): number {
+    return this.isActive ? clamp(this.elapsed / FEATHER_DURATION, 0, 1) : 0;
   }
 
   start(): void {
@@ -271,7 +361,9 @@ export class FeatherMotion {
       return FEATHER_REST_PULL;
     }
     const u = this.elapsed / FEATHER_DURATION;
-    const wave = 0.5 * (1 - Math.cos(u * Math.PI * 4));
+    const cyclePhase = (u * 2) % 1;
+    const warped = Math.pow(cyclePhase, 0.88);
+    const wave = Math.pow(0.5 * (1 - Math.cos(warped * Math.PI * 2)), 0.72);
     return FEATHER_MIN_PULL + (FEATHER_MAX_PULL - FEATHER_MIN_PULL) * wave;
   }
 }
@@ -283,7 +375,6 @@ function computeShiftPullTravelPx(anchorY: number, viewportHeight: number): numb
   return clamp(Math.min(preferred, available), 96, 320);
 }
 
-/** State machine for hold-Shift backward mouse pull-to-charge stroke. */
 export class ShiftPullStroke {
   private isActive = false;
   private anchorY: number | null = null;

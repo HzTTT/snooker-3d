@@ -124,6 +124,27 @@ test('RefereeView loads real skinned GLB, retargets bones accurately, toggles Sp
       view.clearEnvMap();
       assert.ok(view.getEnvMaterials().every((m) => m.envMap === null));
       dummyTex.dispose();
+
+      const skinnedKeys = new Set<string>();
+      view.group.traverse((obj) => {
+        if (obj instanceof THREE.SkinnedMesh && obj.material instanceof THREE.Material) {
+          skinnedKeys.add(obj.material.customProgramCacheKey());
+        }
+      });
+      assert.ok(
+        skinnedKeys.size <= 2,
+        `${tc.tier}/${tc.quality} referee skinned shader cache keys must stay bounded (got ${skinnedKeys.size}: ${[...skinnedKeys].join(', ')})`,
+      );
+
+      if (tc.shadow) {
+        view.applyPose(reachPose, { fade: 0, dt: 1 / 60 });
+        view.applyQuality(tc.tier, 1, tc.quality);
+        view.group.traverse((obj) => {
+          if (obj instanceof THREE.SkinnedMesh && obj.userData.skipShadowCast === true) {
+            assert.equal(obj.castShadow, false, `${tc.quality} applyQuality must keep alpha-card ${obj.name} skipShadowCast`);
+          }
+        });
+      }
     } finally {
       view.dispose();
     }

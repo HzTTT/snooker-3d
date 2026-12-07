@@ -33,7 +33,7 @@ export type GlslKeySpec =
   | { readonly kind: 'lit'; readonly dampDown: boolean }
   | { readonly kind: 'cue'; readonly attenuateIbl: boolean; readonly fiberSheen: boolean }
   | { readonly kind: 'wallSconceLambert' }
-  | { readonly kind: 'bayerDither'; readonly tier: MaterialTier }
+  | { readonly kind: 'bayerDither'; readonly tier: MaterialTier | 'depth' }
   | { readonly kind: 'dqs'; readonly warmSkinSheen: boolean }
   | { readonly kind: 'skinSss' };
 

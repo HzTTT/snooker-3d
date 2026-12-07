@@ -3,11 +3,14 @@ import fs from 'node:fs';
 import { join } from 'node:path';
 import puppeteer from 'puppeteer-core';
 import type { Page } from 'puppeteer-core';
+import { MEME_USERNAMES } from '../shared/memeNames.ts';
 
 const BASE_URL = process.env.VERIFY_URL ?? 'http://127.0.0.1:8787';
 const OUT_DIR = process.env.OUT_DIR ?? '/tmp/snooker-verify';
 const CHROME = process.env.CHROME_PATH ?? '/usr/bin/google-chrome';
+const CDP_URL = process.env.CDP_URL ?? '';
 const VERIFY_ONLY = process.env.VERIFY_ONLY ?? '';
+const MEME_NAME_SET = new Set(MEME_USERNAMES);
 
 interface Diag {
   frames: number;
@@ -24,6 +27,7 @@ interface Diag {
   cameraMode?: string;
   inputContext?: string;
   viewmodelActive?: boolean;
+  cueViewmodelActive?: boolean;
   downBlend?: number;
   tipHealth?: number;
   walkPos?: [number, number, number];
@@ -95,7 +99,7 @@ async function leaveToMenu(page: Page): Promise<void> {
 }
 
 async function openClient(
-  browser: Awaited<ReturnType<typeof puppeteer.launch>>,
+  ctx: { newPage(): Promise<Page> },
   url: string,
   errors: string[],
   viewport: { width: number; height: number; deviceScaleFactor: number; isMobile?: boolean; hasTouch?: boolean } = {
@@ -105,7 +109,7 @@ async function openClient(
   },
   waitAuthenticated = true,
 ): Promise<Page> {
-  const page = await browser.newPage();
+  const page = await ctx.newPage();
   await page.setViewport(viewport);
   page.on('console', (m) => {
     if (m.type() === 'error') errors.push(`console.error: ${m.text()}`);
@@ -138,24 +142,27 @@ function rectsOverlap(a: Rect, b: Rect): boolean {
 
 async function run(): Promise<void> {
   fs.mkdirSync(OUT_DIR, { recursive: true });
-  const browser = await puppeteer.launch({
-    executablePath: CHROME,
-    headless: true,
-    args: [
-      '--no-sandbox',
-      '--disable-setuid-sandbox',
-      '--use-gl=angle',
-      '--use-angle=swiftshader',
-      '--enable-webgl',
-      '--ignore-gpu-blocklist',
-      '--window-size=1280,720',
-    ],
-  });
+  const browser = CDP_URL
+    ? await puppeteer.connect({ browserURL: CDP_URL, defaultViewport: null })
+    : await puppeteer.launch({
+        executablePath: CHROME,
+        headless: true,
+        args: [
+          '--no-sandbox',
+          '--disable-setuid-sandbox',
+          '--use-gl=angle',
+          '--use-angle=swiftshader',
+          '--enable-webgl',
+          '--ignore-gpu-blocklist',
+          '--window-size=1280,720',
+        ],
+      });
 
   const errors: string[] = [];
+  const mainCtx = CDP_URL ? await browser.createBrowserContext() : browser.defaultBrowserContext();
   try {
     const p1 = await openClient(
-      browser,
+      mainCtx,
       `${BASE_URL}/?q=${VERIFY_ONLY === 'spectator' ? 'low' : 'high'}`,
       errors,
       undefined,
@@ -186,14 +193,14 @@ async function run(): Promise<void> {
       'input[data-input="login-username"]',
       (el) => (el as HTMLInputElement).value,
     );
-    assert.match(initialName, /^球手\d{6}$/, 'auth gate prefills valid random username');
+    assert.ok(MEME_NAME_SET.has(initialName), `auth gate prefills valid random username, got: ${initialName}`);
 
     await p1.click('button[data-act="reroll-username"]');
     const chosenName = await p1.$eval(
       'input[data-input="login-username"]',
       (el) => (el as HTMLInputElement).value,
     );
-    assert.match(chosenName, /^球手\d{6}$/, 'rerolled username matches random format');
+    assert.ok(MEME_NAME_SET.has(chosenName), `rerolled username matches random pool, got: ${chosenName}`);
     assert.notEqual(chosenName, initialName, 'reroll must generate a different username');
     await p1.screenshot({ path: join(OUT_DIR, 'verify-auth-gate.png') });
 
@@ -211,7 +218,7 @@ async function run(): Promise<void> {
       'menu becomes visible after login',
     );
 
-    const reloadPage = await openClient(browser, `${BASE_URL}/?q=low`, errors);
+    const reloadPage = await openClient(mainCtx, `${BASE_URL}/?q=low`, errors);
     assert.equal((await getDiag(reloadPage)).user, chosenName, 'new tab restores authenticated session');
     await reloadPage.reload({ waitUntil: 'networkidle0', timeout: 60000 });
     await reloadPage.waitForFunction(
@@ -236,7 +243,7 @@ async function run(): Promise<void> {
       'input[data-input="login-username"]',
       (el) => (el as HTMLInputElement).value,
     );
-    assert.match(postLogoutName, /^球手\d{6}$/, 'logout prefills fresh random username');
+    assert.ok(MEME_NAME_SET.has(postLogoutName), `logout prefills fresh random username, got: ${postLogoutName}`);
     assert.notEqual(postLogoutName, chosenName, 'logout prefills a different random username');
 
     await p1.$eval(
@@ -336,7 +343,7 @@ async function run(): Promise<void> {
     await waitFrames(p1, 4);
     const dAimDown = await getDiag(p1);
     assert.equal(dAimDown.inputContext, 'aimDown', 'entering down posture must switch to aimDown input context');
-    assert.equal(dAimDown.viewmodelActive, false, 'settled down posture must render world-space cue');
+    assert.equal(dAimDown.cueViewmodelActive, false, 'settled down posture must render world-space cue');
 
     assert.equal(await p1.$('[data-role="hud"] [data-act="cycle-bridge"]'), null, 'no cycle-bridge button in live HUD');
     assert.equal(await p1.$('[data-role="hud"] [data-act="cycle-cue"]'), null, 'no cycle-cue button in live HUD');
@@ -581,7 +588,7 @@ async function run(): Promise<void> {
     assert.equal(roomCode.length, 5, '5-char online room code generated');
     await p1.screenshot({ path: join(OUT_DIR, 'verify-lobby.png') });
 
-    const p2 = await openClient(browser, `${BASE_URL}/?q=low&room=${roomCode}`, errors);
+    const p2 = await openClient(mainCtx, `${BASE_URL}/?q=low&room=${roomCode}`, errors);
     await p2.click('button[data-act="join-online"]');
     await Promise.all([
       p1.waitForFunction(() => window.__snooker?.diag().screen === 'table', { polling: 100, timeout: 20000 }),
@@ -741,12 +748,12 @@ async function run(): Promise<void> {
     assert.equal(dLobby3.variant, 'chase9');
     assert.equal(dLobby3.playerCount, 3);
 
-    const p2c = await openClient(browser, `${BASE_URL}/?q=low&room=${roomCode3}`, errors);
+    const p2c = await openClient(mainCtx, `${BASE_URL}/?q=low&room=${roomCode3}`, errors);
     await p2c.click('button[data-act="join-online"]');
     await p2c.waitForFunction(() => window.__snooker?.diag().screen === 'lobby', { polling: 100, timeout: 15000 });
     assert.equal((await getDiag(p1)).screen, 'lobby', 'room stays in lobby with 2/3 players');
 
-    const p3c = await openClient(browser, `${BASE_URL}/?q=low&room=${roomCode3}`, errors);
+    const p3c = await openClient(mainCtx, `${BASE_URL}/?q=low&room=${roomCode3}`, errors);
     await p3c.click('button[data-act="join-online"]');
     await Promise.all([
       p1.waitForFunction(() => window.__snooker?.diag().screen === 'table', { polling: 100, timeout: 20000 }),
@@ -810,7 +817,7 @@ async function run(): Promise<void> {
     const roomCodeSpec = (await getDiag(p1)).roomCode;
     assert.equal(roomCodeSpec.length, 5, '5-char spectator room code generated');
 
-    const spec = await openClient(browser, `${BASE_URL}/?q=low&watch=${roomCodeSpec}`, errors);
+    const spec = await openClient(mainCtx, `${BASE_URL}/?q=low&watch=${roomCodeSpec}`, errors);
     const watchPrimary = await spec.$eval('button[data-act="spectate-online"]', (el) =>
       el.classList.contains('ui-btn--primary'),
     );
@@ -853,7 +860,7 @@ async function run(): Promise<void> {
         'input[data-input="login-username"]',
         (el) => (el as HTMLInputElement).value,
       );
-      assert.match(invitePrefill, /^球手\d{6}$/, 'invite auth gate prefills random username');
+      assert.ok(MEME_NAME_SET.has(invitePrefill), `invite auth gate prefills random username, got: ${invitePrefill}`);
       await invitePage.click('button[data-act="login"]');
       await invitePage.waitForFunction(() => window.__snooker?.diag().authStatus === 'authenticated', {
         timeout: 15000,
@@ -867,7 +874,7 @@ async function run(): Promise<void> {
       await freshCtx.close();
     }
 
-    const guest = await openClient(browser, `${BASE_URL}/?q=low&room=${roomCodeSpec}`, errors);
+    const guest = await openClient(mainCtx, `${BASE_URL}/?q=low&room=${roomCodeSpec}`, errors);
     const joinPrimary = await guest.$eval('button[data-act="join-online"]', (el) =>
       el.classList.contains('ui-btn--primary'),
     );
@@ -986,7 +993,7 @@ async function run(): Promise<void> {
     await spec.close();
     await guest.close();
 
-    const mobile = await openClient(browser, `${BASE_URL}/?q=low`, errors, {
+    const mobile = await openClient(mainCtx, `${BASE_URL}/?q=low`, errors, {
       width: 390,
       height: 844,
       deviceScaleFactor: 2,
@@ -1156,7 +1163,12 @@ async function run(): Promise<void> {
     assert.equal(errors.length, 0, `unexpected browser errors: ${errors.join('; ')}`);
     console.log('ALL E2E CHECKS PASSED WITH ZERO ERRORS');
   } finally {
-    await browser.close();
+    if (CDP_URL) {
+      await mainCtx.close().catch(() => {});
+      await browser.disconnect();
+    } else {
+      await browser.close();
+    }
   }
 }
 

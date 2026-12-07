@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import * as THREE from 'three';
 
@@ -282,20 +284,20 @@ test('computeAvatarFade ramps monotonically with camera proximity and enforces s
 test('applyBayerDitherShader sets deterministic cache key, keeps material opaque, and injects GLSL Bayer discard', () => {
   const uniforms: BayerFadeUniforms = { uFade: { value: 0.5 } };
   const cases = [
-    { name: 'lambert', mat: new THREE.MeshLambertMaterial(), lib: THREE.ShaderLib.lambert },
-    { name: 'phong', mat: new THREE.MeshPhongMaterial(), lib: THREE.ShaderLib.phong },
-    { name: 'standard', mat: new THREE.MeshStandardMaterial(), lib: THREE.ShaderLib.standard },
-    { name: 'physical', mat: new THREE.MeshPhysicalMaterial(), lib: THREE.ShaderLib.physical },
+    { tier: 'fast', mat: new THREE.MeshLambertMaterial(), lib: THREE.ShaderLib.lambert },
+    { tier: 'fast', mat: new THREE.MeshPhongMaterial(), lib: THREE.ShaderLib.phong },
+    { tier: 'standard', mat: new THREE.MeshStandardMaterial(), lib: THREE.ShaderLib.standard },
+    { tier: 'physical', mat: new THREE.MeshPhysicalMaterial(), lib: THREE.ShaderLib.physical },
   ] as const;
 
   for (const c of cases) {
     c.mat.transparent = true;
     c.mat.depthWrite = false;
-    applyBayerDitherShader(c.mat, uniforms, c.name);
+    applyBayerDitherShader(c.mat, uniforms, c.tier);
 
-    assert.equal(c.mat.transparent, false, `${c.name}: must stay opaque`);
-    assert.equal(c.mat.depthWrite, true, `${c.name}: must keep depthWrite enabled`);
-    assert.equal(c.mat.customProgramCacheKey(), `avatar-bayer-fade-v1-${c.name}`);
+    assert.equal(c.mat.transparent, false, `${c.tier}: must stay opaque`);
+    assert.equal(c.mat.depthWrite, true, `${c.tier}: must keep depthWrite enabled`);
+    assert.equal(c.mat.customProgramCacheKey(), `bayer_${c.tier}`);
 
     const shader = {
       uniforms: {} as Record<string, THREE.IUniform>,
@@ -304,17 +306,17 @@ test('applyBayerDitherShader sets deterministic cache key, keeps material opaque
     };
     c.mat.onBeforeCompile(shader as unknown as THREE.WebGLProgramParametersWithUniforms, {} as THREE.WebGLRenderer);
 
-    assert.strictEqual(shader.uniforms.uFade, uniforms.uFade, `${c.name}: uFade uniform bound`);
-    assert.ok(shader.fragmentShader.includes('uniform float uFade;'), `${c.name}: declares uFade`);
-    assert.ok(shader.fragmentShader.includes('gl_FragCoord.xy'), `${c.name}: uses gl_FragCoord.xy`);
-    assert.ok(shader.fragmentShader.includes('discard;'), `${c.name}: injects discard`);
+    assert.strictEqual(shader.uniforms.uFade, uniforms.uFade, `${c.tier}: uFade uniform bound`);
+    assert.ok(shader.fragmentShader.includes('uniform float uFade;'), `${c.tier}: declares uFade`);
+    assert.ok(shader.fragmentShader.includes('gl_FragCoord.xy'), `${c.tier}: uses gl_FragCoord.xy`);
+    assert.ok(shader.fragmentShader.includes('discard;'), `${c.tier}: injects discard`);
     c.mat.dispose();
   }
 
   const chained = new THREE.MeshStandardMaterial();
   chained.customProgramCacheKey = () => 'custom-base';
-  applyBayerDitherShader(chained, uniforms, 'chained');
-  assert.equal(chained.customProgramCacheKey(), 'custom-base|avatar-bayer-fade-v1-chained');
+  applyBayerDitherShader(chained, uniforms, 'standard');
+  assert.equal(chained.customProgramCacheKey(), 'custom-base|bayer_standard');
   chained.dispose();
 });
 
@@ -621,6 +623,81 @@ test('AvatarPool supports 4 players with 4 distinct waistcoat colors and correct
       waistcoatColors.add(mat.color.getHex());
     }
     assert.equal(waistcoatColors.size, 4, 'all 4 seats must have distinct waistcoat colors');
+  } finally {
+    pool.dispose();
+  }
+});
+
+test('AvatarPool loads real VRM 1.0 player-humanoid.glb with DQS, PSD, PBR maps, and high/ultra SSS gating', async () => {
+  const glbRaw = fs.readFileSync(path.resolve(process.cwd(), 'public/models/player-humanoid.glb'));
+  const ab = glbRaw.buffer.slice(glbRaw.byteOffset, glbRaw.byteOffset + glbRaw.byteLength);
+  const pool = new AvatarPool('physical', 1, 'high');
+  try {
+    await pool.loadFromBuffer(ab);
+    assert.equal(pool.isAssetLoaded(), true, 'all 4 player seats must load skinned GLB');
+
+    const seat0 = pool.getSeat(0)!;
+    const meshes = seat0.getSkinnedMeshes();
+    assert.ok(meshes.length >= 6, `expected skinned player meshes, got ${meshes.length}`);
+
+    const fakeEnv = new THREE.Texture();
+    pool.setEnvMap(fakeEnv);
+    for (const mat of pool.getEnvMaterials()) {
+      assert.strictEqual(mat.envMap, fakeEnv, 'AvatarPool.setEnvMap must bind envMap to all loaded PBR materials');
+    }
+    const uniqueSkinnedKeys = new Set(
+      meshes.map((sm) => (sm.material as THREE.Material).customProgramCacheKey()),
+    );
+    assert.ok(
+      uniqueSkinnedKeys.size <= 2,
+      `skinned player materials in one tier must share bounded shader cache keys (got ${uniqueSkinnedKeys.size}: ${[...uniqueSkinnedKeys].join(', ')})`,
+    );
+    fakeEnv.dispose();
+
+    const waistcoatColors = new Set<number>();
+    for (let i = 0; i < 4; i++) {
+      const m = pool.getSeat(i)!.getSkinnedMeshes().find((sm) => sm.userData.vrmMaterialName === 'waistcoat')!;
+      assert.ok(m, `seat ${i} missing waistcoat SkinnedMesh`);
+      assert.ok(m.customDepthMaterial, `seat ${i} missing DQS customDepthMaterial`);
+      const mat = m.material as THREE.MeshPhysicalMaterial;
+      assert.ok(mat.map && mat.normalMap && mat.roughnessMap && mat.aoMap, 'high tier waistcoat must bind all glTF 2.0 PBR maps');
+      assert.ok(mat.customProgramCacheKey().includes('dqs_0'), 'waistcoat must use DQS shader');
+      waistcoatColors.add(mat.color.getHex());
+    }
+    assert.equal(waistcoatColors.size, 4, 'skinned player seats must keep 4 distinct waistcoat colors');
+
+    const skinMeshHigh = meshes.find((sm) => sm.name === 'PlayerFaceMesh')!;
+    assert.ok(skinMeshHigh, 'PlayerFaceMesh missing');
+    const skinMatHigh = skinMeshHigh.material as THREE.MeshPhysicalMaterial;
+    assert.ok(skinMatHigh.customProgramCacheKey().includes('skinSss'), 'high tier skin must enable SSS');
+    assert.ok(skinMatHigh.map && skinMatHigh.normalMap && skinMatHigh.roughnessMap && skinMatHigh.aoMap, 'skin missing PBR maps');
+
+    const aimPose = solveAvatarKinematics(
+      makeMotion({ activity: 'aiming', aimCueX: -1.35, aimCueZ: 0, aimDirX: 1, aimDirZ: 0, pull: 0 }),
+      TABLE_SPECS.snooker12,
+    );
+    pool.applySeatPose(0, aimPose, {
+      fade: 0,
+      activeEmoteLabel: null,
+      dt: 1 / 60,
+      expressions: { blink: 0.35, browDown: 0.4, cheekSquint: 0.25 },
+    });
+    const waistcoat = meshes.find((sm) => sm.name === 'PlayerWaistcoatMesh')!;
+    const hipIdx = waistcoat.morphTargetDictionary?.psd_hip_deep_lean;
+    assert.ok(hipIdx !== undefined, 'PlayerWaistcoatMesh missing psd_hip_deep_lean');
+    assert.ok((waistcoat.morphTargetInfluences?.[hipIdx] ?? 0) > 0.5, 'deep aiming lean must drive PSD morph target');
+    const blinkIdx = skinMeshHigh.morphTargetDictionary?.blink;
+    assert.ok(blinkIdx !== undefined && Math.abs((skinMeshHigh.morphTargetInfluences?.[blinkIdx] ?? 0) - 0.35) < 1e-5);
+
+    pool.applyQuality('standard', 0.5, 'medium');
+    const skinMatMed = skinMeshHigh.material as THREE.MeshStandardMaterial;
+    assert.ok(!skinMatMed.customProgramCacheKey().includes('skinSss'), 'medium tier must disable skin SSS');
+    assert.ok(skinMatMed.customProgramCacheKey().includes('dqs_0'), 'medium tier must retain DQS');
+
+    pool.applyQuality('fast', 0.5, 'low');
+    const skinMatLow = skinMeshHigh.material as THREE.MeshLambertMaterial;
+    assert.ok(!skinMatLow.customProgramCacheKey().includes('skinSss'), 'low tier must disable skin SSS');
+    assert.equal(pool.getEnvMaterials().length, 0, 'low tier must expose 0 env materials');
   } finally {
     pool.dispose();
   }

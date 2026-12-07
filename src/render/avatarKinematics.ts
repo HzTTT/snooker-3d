@@ -8,6 +8,20 @@ import type { ResolvedSeatMotion } from '../game/avatarMotion.ts';
 import { computeBridgePlacement } from '../game/bridge.ts';
 import type { BridgePlacement } from '../game/bridge.ts';
 import { ARMCHAIR_SEAT_H, clampOutsideTable } from '../game/smartZones.ts';
+import {
+  createEmptySampledClipPose,
+  getActiveHumanoidClipLibrary,
+} from './animationRetarget.ts';
+import type { SampledClipPose } from './animationRetarget.ts';
+import { evaluateStanceMotionWarp } from './humanoidAnimator.ts';
+import type { FootLockLocomotionSolver } from './humanoidAnimator.ts';
+import { clamp } from './kinematicsMath.ts';
+
+let _vrmaSampleBuf: SampledClipPose | null = null;
+const _vrmaEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+function getVrmaSampleBuf(): SampledClipPose {
+  return (_vrmaSampleBuf ??= createEmptySampledClipPose());
+}
 
 export const HUMANOID_BONES = [
   'hips',
@@ -178,7 +192,7 @@ export const DEFAULT_HALF_LIFE = 0.085;
 const SPRING_HALF_LIFE_K = 1.6783469900166605;
 const PROP_BLEND_TAU = 0.075;
 const CHALK_PALM_LOCAL = new THREE.Vector3(0, 0.052, 0.006);
-const MOUTH_SOCKET_LOCAL_POS = new THREE.Vector3(0.011, 0.041, 0.074);
+const MOUTH_SOCKET_LOCAL_POS = new THREE.Vector3(0.011, 0.022, 0.086);
 const MOUTH_SOCKET_LOCAL_QUAT = new THREE.Quaternion().setFromUnitVectors(
   new THREE.Vector3(0, 1, 0),
   new THREE.Vector3(0.28, -0.06, 0.96).normalize(),
@@ -235,10 +249,6 @@ const _tmpOff = new THREE.Vector3();
 const _tmpQ1 = new THREE.Quaternion();
 const _tmpQ2 = new THREE.Quaternion();
 const _tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
-
-function clamp(v: number, lo: number, hi: number): number {
-  return v < lo ? lo : v > hi ? hi : v;
-}
 
 function quatFromYAndHintZ(axisY: THREE.Vector3, hintZ: THREE.Vector3, out = new THREE.Quaternion()): THREE.Quaternion {
   _tmpY.copy(axisY);
@@ -590,6 +600,72 @@ function applyClavicleAdjustment(
   return { shoulderQuat, upperArmPos };
 }
 
+export interface AvatarGazeOverride {
+  readonly headTarget: THREE.Vector3;
+  readonly eyeTarget: THREE.Vector3;
+}
+
+export function solvePendulumRightArm(
+  shoulderPos: THREE.Vector3,
+  neutralGripPos: THREE.Vector3,
+  liveGripPos: THREE.Vector3,
+  cueDir: THREE.Vector3,
+  cueRight: THREE.Vector3,
+  pull: number,
+  wristCockRad = 0,
+): {
+  upperArmQuat: THREE.Quaternion;
+  lowerArmPos: THREE.Vector3;
+  lowerArmQuat: THREE.Quaternion;
+  handPos: THREE.Vector3;
+  handQuat: THREE.Quaternion;
+} {
+  const planeUp = cueDir.clone().multiplyScalar(-0.84).addScaledVector(WORLD_UP, 0.54).normalize();
+  const neutralIk = solveTwoBoneIK(
+    shoulderPos,
+    neutralGripPos,
+    AVATAR_DIMENSIONS.upperArmLen,
+    AVATAR_DIMENSIONS.forearmLen,
+    planeUp,
+  );
+  const toNeutralElbow = neutralIk.mid.clone().sub(shoulderPos);
+  toNeutralElbow.addScaledVector(cueRight, -toNeutralElbow.dot(cueRight));
+  const pendulumPole = toNeutralElbow.lengthSq() > 1e-6
+    ? toNeutralElbow.normalize().multiplyScalar(0.82).addScaledVector(planeUp, 0.18).normalize()
+    : planeUp;
+  pendulumPole.addScaledVector(cueRight, -pendulumPole.dot(cueRight)).normalize();
+
+  const ik = solveTwoBoneIK(
+    shoulderPos,
+    liveGripPos,
+    AVATAR_DIMENSIONS.upperArmLen,
+    AVATAR_DIMENSIONS.forearmLen,
+    pendulumPole,
+  );
+  const upperDir = ik.mid.clone().sub(shoulderPos).normalize();
+  const lowerDir = ik.end.clone().sub(ik.mid).normalize();
+
+  // Right-arm T-pose bind basis maps +X to palm/medial (-cueRight = cueLeft) and +Z to olecranon/back
+  const cueLeft = cueRight.clone().negate();
+  const upperArmQuat = quatFromYAndHintX(upperDir, cueLeft);
+  const lowerArmQuat = quatFromYAndHintX(lowerDir, cueLeft);
+
+  const wristPitch = clamp(wristCockRad !== 0 ? wristCockRad : pull * 0.26, -0.22, 0.16);
+  const handAxis = cueDir.clone()
+    .multiplyScalar(0.78)
+    .addScaledVector(WORLD_UP, -0.58 + wristPitch)
+    .normalize();
+  const handQuat = quatFromYAndHintX(handAxis, cueLeft);
+
+  return {
+    upperArmQuat,
+    lowerArmPos: ik.mid,
+    lowerArmQuat,
+    handPos: ik.end,
+    handQuat,
+  };
+}
+
 export function solveArmQuaternions(
   shoulderPos: THREE.Vector3,
   targetPos: THREE.Vector3,
@@ -736,6 +812,7 @@ function applyProceduralLookAt(
   gazeTarget: THREE.Vector3,
   baseNeckPitch: number,
   extraHeadRoll: number,
+  eyeGazeTarget?: THREE.Vector3 | null,
 ): void {
   const chestQuat = boneWorldQuat.chest;
   const neckPos = boneWorldPos.neck;
@@ -743,45 +820,55 @@ function applyProceduralLookAt(
     .applyQuaternion(chestQuat)
     .add(neckPos);
 
-  const toTarget = gazeTarget.clone().sub(headEstPos);
-  let yaw = 0;
-  let pitch = 0;
-  if (toTarget.lengthSq() > 1e-6) {
-    const baseFrame = chestQuat.clone();
-    if (Math.abs(baseNeckPitch) > 1e-6) {
-      _tmpEuler.set(baseNeckPitch, 0, 0, 'YXZ');
-      baseFrame.multiply(_tmpQ1.setFromEuler(_tmpEuler));
-    }
-    const localDir = toTarget.applyQuaternion(baseFrame.clone().invert()).normalize();
-    yaw = clamp(Math.atan2(localDir.x, localDir.z), -LOOK_MAX_YAW, LOOK_MAX_YAW);
-    const horiz = Math.hypot(localDir.x, localDir.z);
-    pitch = clamp(Math.atan2(-localDir.y, horiz), -LOOK_MAX_PITCH, LOOK_MAX_PITCH);
+  const baseFrame = chestQuat.clone();
+  if (Math.abs(baseNeckPitch) > 1e-6) {
+    _tmpEuler.set(baseNeckPitch, 0, 0, 'YXZ');
+    baseFrame.multiply(_tmpQ1.setFromEuler(_tmpEuler)).normalize();
   }
+  const baseFrameInv = baseFrame.clone().invert();
 
-  _tmpEuler.set(pitch, yaw, 0, 'YXZ');
+  const computeAngles = (target: THREE.Vector3, maxY: number, maxP: number): { yaw: number; pitch: number } => {
+    const toTarget = target.clone().sub(headEstPos);
+    if (toTarget.lengthSq() <= 1e-6) return { yaw: 0, pitch: 0 };
+    const localDir = toTarget.applyQuaternion(baseFrameInv).normalize();
+    const yaw = clamp(Math.atan2(localDir.x, localDir.z), -maxY, maxY);
+    const horiz = Math.hypot(localDir.x, localDir.z);
+    const pitch = clamp(Math.atan2(-localDir.y, horiz), -maxP, maxP);
+    return { yaw, pitch };
+  };
+
+  const headAngles = computeAngles(gazeTarget, LOOK_MAX_YAW, LOOK_MAX_PITCH);
+  _tmpEuler.set(headAngles.pitch, headAngles.yaw, 0, 'YXZ');
   const fullLook = new THREE.Quaternion().setFromEuler(_tmpEuler).normalize();
   const identQ = new THREE.Quaternion();
   const neckLook = identQ.clone().slerp(fullLook, 0.35).normalize();
   const headCumLook = identQ.clone().slerp(fullLook, 0.85).normalize();
 
-  const neckBase = chestQuat.clone();
-  if (Math.abs(baseNeckPitch) > 1e-6) {
-    _tmpEuler.set(baseNeckPitch, 0, 0, 'YXZ');
-    neckBase.multiply(_tmpQ1.setFromEuler(_tmpEuler)).normalize();
-  }
-
-  boneWorldQuat.neck = neckBase.clone().multiply(neckLook).normalize();
+  boneWorldQuat.neck = baseFrame.clone().multiply(neckLook).normalize();
   boneWorldPos.head = new THREE.Vector3(0, AVATAR_DIMENSIONS.neckLen, 0)
     .applyQuaternion(boneWorldQuat.neck)
     .add(neckPos);
 
-  boneWorldQuat.head = neckBase.clone().multiply(headCumLook).normalize();
+  boneWorldQuat.head = baseFrame.clone().multiply(headCumLook).normalize();
   if (Math.abs(extraHeadRoll) > 1e-6) {
     _tmpEuler.set(0, 0, extraHeadRoll, 'YXZ');
     boneWorldQuat.head.multiply(_tmpQ1.setFromEuler(_tmpEuler)).normalize();
   }
 
-  const eyeDelta = headCumLook.clone().invert().multiply(fullLook).normalize();
+  let eyeDelta: THREE.Quaternion;
+  if (eyeGazeTarget) {
+    const eyeAngles = computeAngles(eyeGazeTarget, LOOK_MAX_YAW, LOOK_MAX_PITCH);
+    _tmpEuler.set(eyeAngles.pitch, eyeAngles.yaw, 0, 'YXZ');
+    const eyeWorldTarget = baseFrame.clone().multiply(new THREE.Quaternion().setFromEuler(_tmpEuler)).normalize();
+    const relEye = boneWorldQuat.head.clone().invert().multiply(eyeWorldTarget).normalize();
+    const relEuler = new THREE.Euler().setFromQuaternion(relEye, 'YXZ');
+    relEuler.y = clamp(relEuler.y, -0.44, 0.44);
+    relEuler.x = clamp(relEuler.x, -0.28, 0.28);
+    relEuler.z = 0;
+    eyeDelta = new THREE.Quaternion().setFromEuler(relEuler).normalize();
+  } else {
+    eyeDelta = headCumLook.clone().invert().multiply(fullLook).normalize();
+  }
   boneWorldQuat.leftEye = boneWorldQuat.head.clone().multiply(eyeDelta).normalize();
   boneWorldQuat.rightEye = boneWorldQuat.head.clone().multiply(eyeDelta).normalize();
   boneWorldPos.leftEye = new THREE.Vector3(...HUMANOID_LOCAL_OFFSETS.leftEye)
@@ -798,6 +885,8 @@ export function solveAvatarKinematics(
   bridge?: BridgePlacement | null,
   prevPropWeights?: PropSpaceWeights | null,
   dt = 0,
+  locomotionSolver?: FootLockLocomotionSolver | null,
+  gazeOverride?: AvatarGazeOverride | null,
 ): SolvedAvatarPose {
   const isShooting =
     motion.activity === 'aiming'
@@ -811,8 +900,6 @@ export function solveAvatarKinematics(
   const boneWorldQuat = {} as Record<HumanoidBoneName, THREE.Quaternion>;
 
   const { ax, az, cueTip: aimCueTip, neutralCueTip, cueDir: aimCueDir } = computeCueAimFrame(motion, spec);
-  const emote = !isShooting && !isChalking ? motion.activeEmote : null;
-  const emoteWeight = emote ? clamp(emote.weight, 0, 1) : 0;
 
   let rootPos = new THREE.Vector3();
   let refFwdXZ = new THREE.Vector3(Math.cos(motion.yaw), 0, Math.sin(motion.yaw));
@@ -862,6 +949,38 @@ export function solveAvatarKinematics(
         spec,
         restPreference: motion.usingRest ? 'rest' : 'hand',
       });
+
+    if (locomotionSolver) {
+      locomotionSolver.reset();
+    }
+    const clipLib = getActiveHumanoidClipLibrary();
+    let vrmaShotPitchDelta = 0;
+    if (clipLib) {
+      const clipName = (motion.standUpChestLead ?? 0) > 0.02
+        ? 'stand_up_staggered'
+        : motion.activity === 'stroking'
+          ? 'deliver_stroke'
+          : motion.activity === 'feathering'
+            ? 'feather_stroke'
+            : 'step_into_stance';
+      const clipData = clipLib.get(clipName);
+      if (clipData) {
+        const tSample = clipName === 'stand_up_staggered'
+          ? clamp(motion.standUpChestLead ?? 0, 0, 1) * clipData.duration
+          : clipName === 'step_into_stance'
+            ? clipData.duration
+            : motion.idleClock;
+        const sampleBuf = getVrmaSampleBuf();
+        if (clipLib.sampleClip(clipName, tSample, sampleBuf)) {
+          _vrmaEuler.setFromQuaternion(sampleBuf.boneLocalQuat.chest, 'YXZ');
+          vrmaShotPitchDelta = clamp(_vrmaEuler.x * 0.015, -0.015, 0.015);
+        }
+      }
+    }
+    const cueLiftAmount = clamp(motion.cueLift ?? 0, 0, 0.22);
+    if (cueLiftAmount > 1e-4) {
+      aimCueTip.y += cueLiftAmount;
+    }
 
     const bridgeTarget = new THREE.Vector3(bp.x, bp.surfaceY + bp.archHeight, bp.z);
     const useRest = motion.usingRest;
@@ -954,15 +1073,56 @@ export function solveAvatarKinematics(
         rightClav = applyClavicleAdjustment(torso.chestQuat, torso.rightShoulderPos, false, 0.04, rightProtract);
       }
 
-      const drawRetract = clamp(motion.pull * 0.95, -0.10, 0.32);
+      const standChestLead = clamp(motion.standUpChestLead ?? 0, 0, 1);
+      const standHipLead = clamp(motion.standUpHipLead ?? 0, 0, 1);
+      const standCueLead = clamp(motion.standUpCueLead ?? 0, 0, 1);
+      const movingHoldBreath = motion.activity === 'stroking'
+        ? 0
+        : Math.sin(motion.idleClock * 1.55) * 0.004;
+      const effectiveSpinePitch = Math.max(0.18, spinePitch * (1 - standChestLead * 0.65) + movingHoldBreath + vrmaShotPitchDelta);
+      const effectiveHipsY = hipsY + standHipLead * 0.065;
+      if (standHipLead > 1e-4) {
+        const warped = evaluateStanceMotionWarp({
+          startPos: [hx, hz],
+          startYaw: aimYaw,
+          targetPos: [hx - ax * 0.08, hz - az * 0.08],
+          targetYaw: aimYaw,
+          progress: standHipLead,
+          spec,
+          tableMargin: 0.15,
+        });
+        hx = warped.x;
+        hz = warped.z;
+      }
+
+      torso = solveTorsoChain(
+        new THREE.Vector3(hx, effectiveHipsY, hz),
+        hipsQuat,
+        effectiveSpinePitch,
+        stanceTurn * (1 - standHipLead * 0.5),
+        0,
+        aimFwd,
+      );
+      leftClav = applyClavicleAdjustment(torso.chestQuat, torso.leftShoulderPos, true, -0.05 + standCueLead * 0.12, leftProtract * (1 - standCueLead * 0.4));
+
+      const subtleScapula = clamp(motion.pull * 0.16, -0.04, 0.07);
       rightClav = applyClavicleAdjustment(
         torso.chestQuat,
         torso.rightShoulderPos,
         false,
-        0.04 + clamp(motion.pull * 0.18, 0, 0.08),
-        rightProtract - drawRetract,
+        0.04 + clamp(motion.pull * 0.06, -0.02, 0.03) + standCueLead * 0.10,
+        rightProtract - subtleScapula,
       );
 
+      const neutralGripCheck = projectReachablePointOnRay(
+        rightClav.upperArmPos,
+        neutralCueTip,
+        aimCueDir,
+        0.64,
+        1.42,
+        neutralGripDist,
+        MAX_ARM_LEN - 0.004,
+      );
       const liveGripCheck = projectReachablePointOnRay(
         rightClav.upperArmPos,
         aimCueTip,
@@ -972,10 +1132,13 @@ export function solveAvatarKinematics(
         neutralGripDist,
         MAX_ARM_LEN - 0.004,
       );
-      const gripTarget = liveGripCheck.point;
+      const handLiftOffset = Math.max(standCueLead * 0.09, clamp(motion.handLift ?? 0, 0, 0.16));
+      const gripTarget = liveGripCheck.point.clone().addScaledVector(WORLD_UP, Math.max(standCueLead * 0.10, cueLiftAmount * 0.72));
+      const bridgeLiftTarget = bridgeTarget.clone().addScaledVector(WORLD_UP, handLiftOffset);
 
-      rootPos = new THREE.Vector3(hx, hipsY, hz);
-      baseNeckPitch = -clamp(spinePitch * 0.42, 0.25, 0.48);
+      rootPos = new THREE.Vector3(hx, effectiveHipsY, hz);
+      const standHeadLag = clamp(motion.standUpHeadLag ?? 0, 0, 1);
+      baseNeckPitch = -clamp(effectiveSpinePitch * 0.42, 0.20, 0.48) * (1 - standHeadLag * 0.45);
 
       boneWorldPos.hips = rootPos.clone();
       boneWorldQuat.hips = hipsQuat;
@@ -995,12 +1158,17 @@ export function solveAvatarKinematics(
       boneWorldPos.rightUpperArm = rightClav.upperArmPos;
 
       const leftElbowPole = aimLeft.clone().multiplyScalar(0.75).addScaledVector(aimFwd, -0.45).addScaledVector(WORLD_UP, -0.22);
-      const rightElbowPole = WORLD_UP.clone().multiplyScalar(0.92).addScaledVector(aimFwd, -0.35).addScaledVector(aimRight, 0.16);
-
       const leftBridgeHint = aimFwd.clone().multiplyScalar(0.85).addScaledVector(WORLD_UP, -0.35).normalize();
-      const rightGripHint = aimCueDir.clone().multiplyScalar(0.82).addScaledVector(WORLD_UP, -0.45).normalize();
-      const leftArm = solveArmQuaternions(leftClav.upperArmPos, bridgeTarget, leftElbowPole, leftBridgeHint);
-      const rightArm = solveArmQuaternions(rightClav.upperArmPos, gripTarget, rightElbowPole, rightGripHint);
+      const leftArm = solveArmQuaternions(leftClav.upperArmPos, bridgeLiftTarget, leftElbowPole, leftBridgeHint);
+      const rightArm = solvePendulumRightArm(
+        rightClav.upperArmPos,
+        neutralGripCheck.point,
+        gripTarget,
+        aimCueDir,
+        aimRight,
+        motion.pull,
+        motion.wristCockRad ?? 0,
+      );
 
       boneWorldQuat.leftUpperArm = leftArm.upperArmQuat;
       boneWorldPos.leftLowerArm = leftArm.lowerArmPos;
@@ -1236,7 +1404,42 @@ export function solveAvatarKinematics(
 
     const [safeX, safeZ] = clampOutsideTable(motion.x, motion.z, spec, 0.16);
     const breath = Math.sin(motion.idleClock * 1.45);
-    const walkBob = isWalking ? Math.abs(Math.cos(motion.walkPhase)) * 0.018 : 0;
+    if (!isWalking && locomotionSolver) {
+      locomotionSolver.reset();
+    }
+    const footLock = isWalking && locomotionSolver
+      ? locomotionSolver.step({
+          dt,
+          rootX: safeX,
+          rootZ: safeZ,
+          yaw: motion.yaw,
+          speed: motion.speed,
+          walkPhase: motion.walkPhase,
+          ankleY: ANKLE_Y,
+          stanceHalfWidth: 0.12,
+          strideScale: 0.23,
+          footLiftHeight: 0.058,
+          clipName: 'walk_male',
+          tableMargin: 0.10,
+          spec,
+        })
+      : null;
+    const clipLib = getActiveHumanoidClipLibrary();
+    let clipIdlePitch = 0;
+    let clipIdleBob = 0;
+    if (!isWalking && clipLib) {
+      const clipName = isChalking ? 'chalk_cue' : 'idle_male';
+      const tClip = isChalking ? motion.chalkPhase * 1.2 : motion.idleClock;
+      const sampleBuf = getVrmaSampleBuf();
+      if (clipLib.sampleClip(clipName, tClip, sampleBuf)) {
+        _vrmaEuler.setFromQuaternion(sampleBuf.boneLocalQuat.chest, 'YXZ');
+        clipIdlePitch = clamp(_vrmaEuler.x * 0.08, -0.02, 0.02);
+        clipIdleBob = clamp(sampleBuf.hipsOffset.y * 0.15, -0.004, 0.004);
+      }
+    }
+    const walkBob = footLock
+      ? footLock.hipBobY
+      : (isWalking ? Math.abs(Math.cos(motion.walkPhase)) * 0.018 : 0);
 
     let hipsY: number;
     let baseSpinePitch: number;
@@ -1246,20 +1449,24 @@ export function solveAvatarKinematics(
       baseSpinePitch = -0.06 + breath * 0.01;
       targetPropSpace = 'chairSide';
     } else if (isChalking) {
-      hipsY = 0.030;
-      baseSpinePitch = 0.10;
+      hipsY = 0.030 + clipIdleBob;
+      baseSpinePitch = 0.10 + clipIdlePitch;
       targetPropSpace = 'chalkUpright';
     } else if (isWalking) {
-      hipsY = 0.008 + walkBob;
-      baseSpinePitch = 0.06 + breath * 0.012;
+      hipsY = 0.014 + walkBob;
+      baseSpinePitch = 0.06 + (footLock?.torsoPitchOverlay ?? 0) + breath * 0.012;
       targetPropSpace = 'idleRest';
     } else {
-      hipsY = 0.032;
-      baseSpinePitch = 0.02 + breath * 0.012;
+      hipsY = 0.032 + clipIdleBob;
+      baseSpinePitch = 0.02 + breath * 0.012 + clipIdlePitch;
       targetPropSpace = 'idleRest';
     }
 
-    rootPos = new THREE.Vector3(safeX, hipsY, safeZ);
+    const swayLat = footLock ? footLock.hipSwayLat : 0;
+    const [rootSafeX, rootSafeZ] = swayLat !== 0
+      ? clampOutsideTable(safeX + left.x * swayLat, safeZ + left.z * swayLat, spec, 0.16)
+      : [safeX, safeZ];
+    rootPos = new THREE.Vector3(rootSafeX, hipsY, rootSafeZ);
     const hipsQuat = quatFromYAndHintZ(WORLD_UP, fwd);
 
     const emote = !isShooting && !isChalking ? motion.activeEmote : null;
@@ -1301,7 +1508,8 @@ export function solveAvatarKinematics(
     }
 
     const spinePitch = baseSpinePitch + emoteSpineDelta;
-    const torso = solveTorsoChain(rootPos, hipsQuat, spinePitch, 0, emoteTorsoRoll, fwd);
+    const walkTorsoYaw = footLock ? footLock.torsoYawOverlay : 0;
+    const torso = solveTorsoChain(rootPos, hipsQuat, spinePitch, walkTorsoYaw, emoteTorsoRoll, fwd);
     const leftClav = applyClavicleAdjustment(torso.chestQuat, torso.leftShoulderPos, true, leftShElev, 0);
     const rightClav = applyClavicleAdjustment(torso.chestQuat, torso.rightShoulderPos, false, rightShElev, 0);
 
@@ -1349,6 +1557,15 @@ export function solveAvatarKinematics(
         spec,
         0.10,
       );
+    } else if (isWalking && footLock) {
+      const keepLockedOrClamp = (hip: THREE.Vector3, target: THREE.Vector3, lockWeight: number): THREE.Vector3 => {
+        if (lockWeight > 0.9 && hip.distanceTo(target) <= MAX_LEG_LEN * 0.995) {
+          return target.clone();
+        }
+        return clampFootToLegReach(hip, target.x, target.z, target.y, spec, 0.10);
+      };
+      leftFootTarget = keepLockedOrClamp(leftHipPos, footLock.leftFootTarget, footLock.leftPlantWeight);
+      rightFootTarget = keepLockedOrClamp(rightHipPos, footLock.rightFootTarget, footLock.rightPlantWeight);
     } else if (isWalking) {
       const strideScale = clamp(motion.speed / 1.8, 0.2, 1.0);
       const stride = 0.22 * strideScale;
@@ -1491,7 +1708,9 @@ export function solveAvatarKinematics(
       leftElbowPole = left.clone().multiplyScalar(0.68).addScaledVector(WORLD_UP, -0.05).addScaledVector(fwd, -0.52);
       rightElbowPole = right.clone().multiplyScalar(0.72).addScaledVector(WORLD_UP, 0.14).addScaledVector(fwd, -0.45);
     } else {
-      const armSwing = isWalking ? Math.sin(motion.walkPhase) * 0.14 : breath * 0.014;
+      const armSwing = footLock
+        ? -footLock.leftArmSwing
+        : (isWalking ? Math.sin(motion.walkPhase) * 0.14 : breath * 0.014);
       baseLeftHandTarget = leftClav.upperArmPos
         .clone()
         .addScaledVector(WORLD_UP, -0.49)
@@ -1579,7 +1798,14 @@ export function solveAvatarKinematics(
       }
     }
 
-    applyProceduralLookAt(boneWorldPos, boneWorldQuat, gazePoint, baseNeckPitch, extraHeadRoll);
+    applyProceduralLookAt(
+      boneWorldPos,
+      boneWorldQuat,
+      gazeOverride ? gazeOverride.headTarget : gazePoint,
+      baseNeckPitch,
+      extraHeadRoll,
+      gazeOverride?.eyeTarget ?? null,
+    );
 
     let chalkDustBlend = 0;
     if (smokeEval) {
@@ -1656,7 +1882,14 @@ export function solveAvatarKinematics(
   }
 
   if (isShooting) {
-    applyProceduralLookAt(boneWorldPos, boneWorldQuat, gazePoint, baseNeckPitch, extraHeadRoll);
+    applyProceduralLookAt(
+      boneWorldPos,
+      boneWorldQuat,
+      gazeOverride ? gazeOverride.headTarget : gazePoint,
+      baseNeckPitch,
+      extraHeadRoll,
+      gazeOverride?.eyeTarget ?? null,
+    );
   }
 
   const boneLocalQuat = deriveLocalQuats(boneWorldQuat);
@@ -1837,7 +2070,7 @@ export class SkeletonInertializer {
   notifyTransition(halfLife = DEFAULT_HALF_LIFE): void {
     const safeHl = Number.isFinite(halfLife) ? clamp(halfLife, 0.04, 0.35) : DEFAULT_HALF_LIFE;
     this.activeHalfLife = Math.max(this.activeHalfLife, safeHl);
-    this.transitionRemaining = Math.max(this.transitionRemaining, safeHl * 4.5);
+    this.transitionRemaining = Math.max(this.transitionRemaining, clamp(safeHl * 2.4, 0.08, 0.24));
   }
 
   step(target: SolvedAvatarPose, dt: number, spec?: TableSpec): SolvedAvatarPose {
@@ -1910,7 +2143,13 @@ export class SkeletonInertializer {
         }
       }
 
-      const posHalfLife = Math.max(this.activeHalfLife, Math.min(0.22, this.rootOff.length() * 0.04));
+      const rootDist = this.rootOff.length();
+      const inActiveCut = this.transitionRemaining > 0 || maxRotAngle > 0.22 || rootDist > 0.05;
+      const steadyHl = 0.014;
+      const baseHl = inActiveCut ? this.activeHalfLife : steadyHl;
+      const posHalfLife = inActiveCut
+        ? Math.max(baseHl, Math.min(0.20, rootDist * 0.04))
+        : steadyHl;
       decaySpringVec3(this.rootOff, this.rootVel, posHalfLife, safeDt);
       this.curRootPos.copy(target.rootPos).add(this.rootOff);
       if (spec) {
@@ -1922,7 +2161,7 @@ export class SkeletonInertializer {
       decaySpringVec3(this.cueTipOff, this.cueTipVel, posHalfLife, safeDt);
       this.curCueTip.copy(target.cue.tipPos).add(this.cueTipOff);
 
-      decaySpringVec3(this.cueDirOff, this.cueDirVel, this.activeHalfLife, safeDt);
+      decaySpringVec3(this.cueDirOff, this.cueDirVel, baseHl, safeDt);
       this.curCueDir.copy(target.cue.dir).add(this.cueDirOff);
       if (this.curCueDir.lengthSq() < 1e-8) this.curCueDir.copy(target.cue.dir);
       else this.curCueDir.normalize();
@@ -1930,7 +2169,7 @@ export class SkeletonInertializer {
       if (target.restProp.visible) {
         decaySpringVec3(this.restTipOff, this.restTipVel, posHalfLife, safeDt);
         this.curRestTip.copy(target.restProp.tipPos).add(this.restTipOff);
-        decaySpringVec3(this.restDirOff, this.restDirVel, this.activeHalfLife, safeDt);
+        decaySpringVec3(this.restDirOff, this.restDirVel, baseHl, safeDt);
         this.curRestDir.copy(target.restProp.dir).add(this.restDirOff);
         if (this.curRestDir.lengthSq() < 1e-8) this.curRestDir.copy(target.restProp.dir);
         else this.curRestDir.normalize();
@@ -1939,7 +2178,7 @@ export class SkeletonInertializer {
       for (const name of HUMANOID_BONES) {
         const b = this.bones[name];
         const ang = b.rotOff.length();
-        const boneHalfLife = Math.max(this.activeHalfLife, ang * 0.095);
+        const boneHalfLife = inActiveCut ? Math.max(baseHl, ang * 0.095) : steadyHl;
         decaySpringVec3(b.rotOff, b.rotVel, boneHalfLife, safeDt);
         rotVecToQuat(b.rotOff, _tmpQ2);
         b.curQuat.copy(_tmpQ2).multiply(target.boneLocalQuat[name]).normalize();
@@ -2004,7 +2243,7 @@ export class SkeletonInertializer {
       restProp: {
         tipPos: target.restProp.visible ? this.curRestTip.clone() : target.restProp.tipPos.clone(),
         dir: target.restProp.visible ? this.curRestDir.clone() : target.restProp.dir.clone(),
-        visible: target.restProp.visible,
+        visible: target.restProp.visible && this.rootOff.length() <= 0.28,
         spider: target.restProp.spider,
       },
       mouthSocketPos: cigSolved.mouthSocketPos,

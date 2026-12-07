@@ -102,6 +102,10 @@ export class Stage {
       this.smokeViewmodel.group, this.rivalTag,
     );
     this.collectEnvMaterials();
+    this.engine.onResize((dpr) => {
+      this.disruption.setPixelRatio(dpr);
+      this.effects.setPixelRatio(dpr);
+    });
     this.applyQuality();
   }
 
@@ -172,6 +176,7 @@ export class Stage {
       this.captureEnvironment(q.envMapSize);
     } else {
       this.referee.clearEnvMap();
+      this.avatars.clearEnvMap();
       for (const m of this.envMaterials) {
         if (m.envMap !== null) {
           m.envMap = null;
@@ -250,6 +255,7 @@ export class Stage {
       this.captureEnvironment(q.envMapSize);
     } else {
       const envTex = this.environment?.texture ?? null;
+      this.avatars.setEnvMap(envTex);
       this.referee.setEnvMap(envTex);
       for (const m of this.envMaterials) {
         if (m.envMap !== envTex) {
@@ -298,6 +304,10 @@ export class Stage {
 
   isViewmodelActive(): boolean {
     return this.viewmodelActive;
+  }
+
+  isCueViewmodelActive(): boolean {
+    return this.viewmodelCueLayer;
   }
 
   private enableViewmodelLighting(): void {
@@ -375,12 +385,7 @@ export class Stage {
   refreshAvatarEnvMaterials(): void {
     this.collectEnvMaterials();
     const envTex = this.envSize > 0 && this.environment ? this.environment.texture : null;
-    for (const m of this.avatars.getEnvMaterials()) {
-      if (m.envMap !== envTex) {
-        m.envMap = envTex;
-        m.needsUpdate = true;
-      }
-    }
+    this.avatars.setEnvMap(envTex);
     this.referee.setEnvMap(envTex);
   }
 
@@ -410,7 +415,7 @@ export class Stage {
 
   /** Adds/removes lights in the scene graph so Three.js compiles shaders for the exact active light count. */
   private configureLights(q: Quality): void {
-    const { group, lamps, lampBasePos, lampBaseIntensity, wallLights, hemi, staticShadowReceivers } = this.room;
+    const { group, lamps, lampBasePos, lampBaseIntensity, wallLights, facialFill, hemi, staticShadowReceivers } = this.room;
     const xScale = this.variant.table.hl / TABLE_SPECS.snooker12.hl;
 
     let activeOrder: number[];
@@ -486,9 +491,9 @@ export class Stage {
           lamp.shadow.aspect = 1;
           lamp.shadow.camera.near = 0.25;
           lamp.shadow.camera.far = shadowFar;
-          lamp.shadow.bias = -0.00025;
-          lamp.shadow.normalBias = 0.0035;
-          lamp.shadow.radius = 2.4;
+          lamp.shadow.bias = -0.00035;
+          lamp.shadow.normalBias = 0.0062;
+          lamp.shadow.radius = 3.0;
         }
         lamp.shadow.camera.updateProjectionMatrix();
         if (lamp.shadow.mapSize.x !== mapW || lamp.shadow.mapSize.y !== mapH) {
@@ -510,6 +515,13 @@ export class Stage {
       }
     }
 
+    if (q.wallLights) {
+      if (facialFill.parent !== group) group.add(facialFill);
+      facialFill.intensity = q.shadowLamps >= 4 ? 0.56 : 0.52;
+    } else if (facialFill.parent === group) {
+      group.remove(facialFill);
+    }
+
     const fullRoomShadows = q.shadowLamps > 1;
     for (const m of staticShadowReceivers) {
       m.receiveShadow = fullRoomShadows;
@@ -521,13 +533,13 @@ export class Stage {
     });
 
     if (q.wallLights) {
-      hemi.intensity = 1.15;
-      hemi.color.setHex(0x888076);
-      hemi.groundColor.setHex(0x3c2c20);
+      hemi.intensity = 1.18;
+      hemi.color.setHex(0x8c847a);
+      hemi.groundColor.setHex(0x4e4234);
     } else if (q.materialTier !== 'fast') {
       hemi.intensity = 1.24;
       hemi.color.setHex(0x90887e);
-      hemi.groundColor.setHex(0x3e2d21);
+      hemi.groundColor.setHex(0x46392c);
     } else {
       hemi.intensity = 1.55;
       hemi.color.setHex(0x9a8f82);
@@ -573,10 +585,12 @@ export class Stage {
         o.visible = was[i];
       });
     }
+    this.avatars.clearEnvMap();
     this.referee.clearEnvMap();
     this.environment?.dispose();
     this.environment = target;
     this.envSize = size;
+    this.avatars.setEnvMap(target.texture);
     this.referee.setEnvMap(target.texture);
     for (const m of this.envMaterials) {
       m.envMap = target.texture;
@@ -587,6 +601,8 @@ export class Stage {
   dispose(): void {
     this.disruption.dispose();
     this.smokeViewmodel.dispose();
+    this.avatars.dispose();
+    this.referee.dispose();
     this.environment?.dispose();
     this.cuePreviewBaker?.dispose();
     this.rivalTag.material.map?.dispose();

@@ -3,6 +3,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 import type { CigaretteBrandId } from '../../shared/cigarettes.ts';
+import { CHALK_CUBE_SIZE } from '../../shared/constants.ts';
 import type { SeatDisruptionState } from '../../shared/disruption.ts';
 import type { CueStyleId } from '../../shared/progression.ts';
 import type { PlayerInfo } from '../../shared/protocol.ts';
@@ -12,6 +13,7 @@ import type { SightlineQuery } from '../game/smartZones.ts';
 import {
   AVATAR_DIMENSIONS,
   HUMANOID_BONES,
+  HUMANOID_PARENTS,
   REST_SHAFT_LEN,
 } from './avatarKinematics.ts';
 import type { HumanoidBoneName, SolvedAvatarPose } from './avatarKinematics.ts';
@@ -24,16 +26,28 @@ import {
 } from './disruptionEffects.ts';
 import type { CigarettePropHandles } from './disruptionEffects.ts';
 import type { MaterialTier, QualityName } from './engine.ts';
+import { SHADOW_FADE_CUTOFF, clamp01 } from './kinematicsMath.ts';
+import {
+  PLAYER_MODEL_URL,
+  loadRiggedPlayer,
+  parsePlayerGlbBuffer,
+} from './refereeAssets.ts';
+import { composeMaterialShader } from './shaderComposer.ts';
+import {
+  applyBodyPsdToMeshes,
+  applyDualQuaternionSkinning,
+  applySkinSubsurfaceShader,
+  computeBodyPsdWeights,
+  createDqsDepthMaterial,
+} from './skinningShaders.ts';
 import { labelTexture } from './textures.ts';
+import type { ExpressionChannelName, PbrTextureBundle, RiggedHumanoidAsset } from './vrmHumanoidAsset.ts';
 
 export const MAX_AVATAR_SEATS = MAX_PLAYERS;
 
 const FADE_START_DIST = 0.68;
 const FADE_END_DIST = 0.28;
 const SIGHTLINE_MIN_FADE = 0.84;
-const SHADOW_FADE_CUTOFF = 0.72;
-const CHALK_CUBE_DIM = 0.023;
-const CLAVICLE_LEN = AVATAR_DIMENSIONS.shoulderHalfWidth - 0.045;
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 
 const _restY = new THREE.Vector3();
@@ -73,7 +87,7 @@ if (uFade > 0.001) {
 export function applyBayerDitherShader<T extends THREE.Material>(
   mat: T,
   uniforms: BayerFadeUniforms,
-  cacheTag: string,
+  tier: MaterialTier | 'depth',
 ): T {
   mat.transparent = false;
   mat.depthWrite = true;
@@ -82,26 +96,17 @@ export function applyBayerDitherShader<T extends THREE.Material>(
   }
   mat.userData.bayerDitherPatched = true;
 
-  const prevCompile = mat.onBeforeCompile;
-  const hasCustomPrevKey =
-    typeof mat.customProgramCacheKey === 'function'
-    && mat.customProgramCacheKey !== THREE.Material.prototype.customProgramCacheKey;
-  const prevKey = hasCustomPrevKey ? mat.customProgramCacheKey : null;
-
-  mat.onBeforeCompile = (shader, renderer) => {
-    prevCompile?.call(mat, shader, renderer);
-    shader.uniforms.uFade = uniforms.uFade;
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${BAYER_DITHER_PARS}`)
-      .replace('#include <dithering_fragment>', `${BAYER_DITHER_DISCARD}\n#include <dithering_fragment>`);
-  };
-
-  mat.customProgramCacheKey = () => {
-    const base = prevKey ? prevKey.call(mat) : '';
-    return base ? `${base}|avatar-bayer-fade-v1-${cacheTag}` : `avatar-bayer-fade-v1-${cacheTag}`;
-  };
-
-  return mat;
+  return composeMaterialShader(mat, {
+    patchId: 'bayer-dither',
+    glslKey: { kind: 'bayerDither', tier },
+    apply: (shader) => {
+      shader.uniforms.uFade = uniforms.uFade;
+      const fragWithPars = shader.fragmentShader.replace('#include <common>', `#include <common>\n${BAYER_DITHER_PARS}`);
+      shader.fragmentShader = fragWithPars.includes('#include <dithering_fragment>')
+        ? fragWithPars.replace('#include <dithering_fragment>', `${BAYER_DITHER_DISCARD}\n#include <dithering_fragment>`)
+        : fragWithPars.replace('#include <alphatest_fragment>', `${BAYER_DITHER_DISCARD}\n#include <alphatest_fragment>`);
+    },
+  });
 }
 
 export interface AvatarFadeParams {
@@ -110,10 +115,6 @@ export interface AvatarFadeParams {
   readonly cameraPos: readonly [number, number, number];
   readonly isActiveShooter: boolean;
   readonly activeSight: SightlineQuery | null;
-}
-
-function clamp01(v: number): number {
-  return v <= 0 ? 0 : v >= 1 ? 1 : v;
 }
 
 function dist3(a: readonly [number, number, number], b: readonly [number, number, number]): number {
@@ -152,91 +153,59 @@ export function shouldAvatarCastShadow(quality: QualityName): boolean {
 interface SeatPalette {
   readonly waistcoat: number;
   readonly waistcoatSheen: number;
-  readonly lapel: number;
   readonly shirt: number;
   readonly bowtie: number;
   readonly trousers: number;
   readonly shoe: number;
-  readonly brass: number;
-  readonly skin: number;
-  readonly lip: number;
-  readonly hair: number;
-  readonly iris: number;
+  readonly skinTint: number;
+  readonly hairTint: number;
 }
 
 const SEAT_PALETTES: readonly SeatPalette[] = [
   {
     waistcoat: 0x5c1420,
     waistcoatSheen: 0xa43448,
-    lapel: 0x3a0b13,
-    shirt: 0xf2ecdf,
+    shirt: 0xdcd8d0,
     bowtie: 0x141d30,
-    trousers: 0x1b1d22,
-    shoe: 0x161212,
-    brass: 0xd4aa4f,
-    skin: 0xdcb092,
-    lip: 0xb67b67,
-    hair: 0x261a14,
-    iris: 0x4d3522,
+    trousers: 0xffffff,
+    shoe: 0xffffff,
+    skinTint: 0xfff8f2,
+    hairTint: 0xffffff,
   },
   {
     waistcoat: 0x15233c,
     waistcoatSheen: 0x3b588c,
-    lapel: 0x0d1628,
-    shirt: 0xf7f7f5,
+    shirt: 0xdedbd4,
     bowtie: 0xb8923e,
-    trousers: 0x16181c,
-    shoe: 0x121215,
-    brass: 0xd8be78,
-    skin: 0xd29f7e,
-    lip: 0xab715d,
-    hair: 0x17171a,
-    iris: 0x252c36,
+    trousers: 0xf2f4fa,
+    shoe: 0xf6f6f8,
+    skinTint: 0xf8e9dc,
+    hairTint: 0x908680,
   },
   {
     waistcoat: 0x114232,
     waistcoatSheen: 0x2d7d62,
-    lapel: 0x09291f,
-    shirt: 0xf3eee3,
+    shirt: 0xdad5cc,
     bowtie: 0x6b1724,
-    trousers: 0x1a1c20,
-    shoe: 0x1b1410,
-    brass: 0xcfa248,
-    skin: 0xc28966,
-    lip: 0x9c624e,
-    hair: 0x342117,
-    iris: 0x3d281a,
+    trousers: 0xf4f5f2,
+    shoe: 0xfff4ea,
+    skinTint: 0xf1d9c6,
+    hairTint: 0xc29e86,
   },
   {
     waistcoat: 0x3e1e4c,
     waistcoatSheen: 0x75408c,
-    lapel: 0x251030,
-    shirt: 0xf5f0e6,
+    shirt: 0xdcd7ce,
     bowtie: 0xc9a65b,
-    trousers: 0x18191e,
-    shoe: 0x141215,
-    brass: 0xdab965,
-    skin: 0xcda080,
-    lip: 0xa66f5b,
-    hair: 0x1f1916,
-    iris: 0x362a24,
+    trousers: 0xf6f4f8,
+    shoe: 0xf5f2f6,
+    skinTint: 0xf6e4d6,
+    hairTint: 0x9b8b80,
   },
 ];
 
-interface AvatarMaterialSet {
-  readonly waistcoat: THREE.Material;
-  readonly lapel: THREE.Material;
-  readonly shirt: THREE.Material;
-  readonly bowtie: THREE.Material;
-  readonly trousers: THREE.Material;
-  readonly shoe: THREE.Material;
-  readonly brass: THREE.Material;
-  readonly skin: THREE.Material;
-  readonly lip: THREE.Material;
-  readonly hair: THREE.Material;
-  readonly eyeWhite: THREE.Material;
-  readonly iris: THREE.Material;
-  readonly pupil: THREE.Material;
+interface PropMaterialSet {
+  readonly waistcoatMarker: THREE.Material;
   readonly chalkBody: THREE.Material;
   readonly chalkPaper: THREE.Material;
   readonly restBrass: THREE.Material;
@@ -244,11 +213,11 @@ interface AvatarMaterialSet {
   readonly restWood: THREE.Material;
 }
 
-type AvatarMaterialSlot = keyof AvatarMaterialSet;
+type PropMaterialSlot = keyof PropMaterialSet;
 
-interface AvatarMeshBinding {
+interface PropMeshBinding {
   readonly mesh: THREE.Mesh;
-  readonly slot: AvatarMaterialSlot;
+  readonly slot: PropMaterialSlot;
 }
 
 function mergeParts(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
@@ -343,192 +312,47 @@ function createEmoteBadgeTexture(text: string): THREE.Texture | null {
   return tex;
 }
 
-function createAvatarMaterials(
+function createPropMaterials(
   tier: MaterialTier,
   palette: SeatPalette,
   uniforms: BayerFadeUniforms,
   chalkHex: number,
-): AvatarMaterialSet {
-  const tag = (_name: string): string => tier;
-
+): PropMaterialSet {
+  const tag = tier;
   if (tier === 'fast') {
     return {
-      waistcoat: applyBayerDitherShader(new THREE.MeshLambertMaterial({ color: palette.waistcoat }), uniforms, tag('cloth')),
-      lapel: applyBayerDitherShader(new THREE.MeshPhongMaterial({ color: palette.lapel, specular: 0x2e2e34, shininess: 35 }), uniforms, tag('satin')),
-      shirt: applyBayerDitherShader(new THREE.MeshLambertMaterial({ color: palette.shirt }), uniforms, tag('cloth')),
-      bowtie: applyBayerDitherShader(new THREE.MeshPhongMaterial({ color: palette.bowtie, specular: 0x3c3a32, shininess: 48 }), uniforms, tag('satin')),
-      trousers: applyBayerDitherShader(new THREE.MeshLambertMaterial({ color: palette.trousers }), uniforms, tag('cloth')),
-      shoe: applyBayerDitherShader(new THREE.MeshPhongMaterial({ color: palette.shoe, specular: 0x484644, shininess: 68 }), uniforms, tag('leather')),
-      brass: applyBayerDitherShader(new THREE.MeshPhongMaterial({ color: palette.brass, specular: 0xffeeb4, shininess: 110 }), uniforms, tag('metal')),
-      skin: applyBayerDitherShader(new THREE.MeshLambertMaterial({ color: palette.skin }), uniforms, tag('skin')),
-      lip: applyBayerDitherShader(new THREE.MeshLambertMaterial({ color: palette.lip }), uniforms, tag('skin')),
-      hair: applyBayerDitherShader(new THREE.MeshPhongMaterial({ color: palette.hair, specular: 0x342c28, shininess: 26 }), uniforms, tag('hair')),
-      eyeWhite: applyBayerDitherShader(new THREE.MeshPhongMaterial({ color: 0xf6f5f0, specular: 0x888888, shininess: 90 }), uniforms, tag('eye')),
-      iris: applyBayerDitherShader(new THREE.MeshPhongMaterial({ color: palette.iris, specular: 0x777777, shininess: 100 }), uniforms, tag('eye')),
-      pupil: applyBayerDitherShader(new THREE.MeshPhongMaterial({ color: 0x0b0b0d, specular: 0x999999, shininess: 120 }), uniforms, tag('eye')),
-      chalkBody: applyBayerDitherShader(new THREE.MeshLambertMaterial({ color: chalkHex }), uniforms, tag('chalk')),
-      chalkPaper: applyBayerDitherShader(new THREE.MeshLambertMaterial({ color: 0xebe4d4 }), uniforms, tag('chalk')),
-      restBrass: applyBayerDitherShader(new THREE.MeshPhongMaterial({ color: 0xd4aa4e, specular: 0xffeeb4, shininess: 110 }), uniforms, tag('metal')),
-      restFoot: applyBayerDitherShader(new THREE.MeshLambertMaterial({ color: 0x1b1c1f }), uniforms, tag('cloth')),
-      restWood: applyBayerDitherShader(new THREE.MeshPhongMaterial({ color: 0xc99c66, specular: 0x4e3c2a, shininess: 45 }), uniforms, tag('wood')),
+      waistcoatMarker: applyBayerDitherShader(new THREE.MeshLambertMaterial({ color: palette.waistcoat }), uniforms, tag),
+      chalkBody: applyBayerDitherShader(new THREE.MeshLambertMaterial({ color: chalkHex }), uniforms, tag),
+      chalkPaper: applyBayerDitherShader(new THREE.MeshLambertMaterial({ color: 0xebe4d4 }), uniforms, tag),
+      restBrass: applyBayerDitherShader(new THREE.MeshPhongMaterial({ color: 0xd4aa4e, specular: 0xffeeb4, shininess: 110 }), uniforms, tag),
+      restFoot: applyBayerDitherShader(new THREE.MeshLambertMaterial({ color: 0x1b1c1f }), uniforms, tag),
+      restWood: applyBayerDitherShader(new THREE.MeshPhongMaterial({ color: 0xc99c66, specular: 0x4e3c2a, shininess: 45 }), uniforms, tag),
     };
   }
-
   if (tier === 'standard') {
     return {
-      waistcoat: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: palette.waistcoat, roughness: 0.86, metalness: 0.0, envMapIntensity: 0.25 }), uniforms, tag('cloth')),
-      lapel: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: palette.lapel, roughness: 0.42, metalness: 0.06, envMapIntensity: 0.45 }), uniforms, tag('satin')),
-      shirt: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: palette.shirt, roughness: 0.88, metalness: 0.0, envMapIntensity: 0.22 }), uniforms, tag('cloth')),
-      bowtie: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: palette.bowtie, roughness: 0.36, metalness: 0.08, envMapIntensity: 0.52 }), uniforms, tag('satin')),
-      trousers: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: palette.trousers, roughness: 0.90, metalness: 0.0, envMapIntensity: 0.20 }), uniforms, tag('cloth')),
-      shoe: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: palette.shoe, roughness: 0.26, metalness: 0.08, envMapIntensity: 0.65 }), uniforms, tag('leather')),
-      brass: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: palette.brass, roughness: 0.28, metalness: 0.88, envMapIntensity: 0.72 }), uniforms, tag('metal')),
-      skin: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: palette.skin, roughness: 0.68, metalness: 0.0, envMapIntensity: 0.24 }), uniforms, tag('skin')),
-      lip: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: palette.lip, roughness: 0.56, metalness: 0.0, envMapIntensity: 0.24 }), uniforms, tag('skin')),
-      hair: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: palette.hair, roughness: 0.58, metalness: 0.02, envMapIntensity: 0.35 }), uniforms, tag('hair')),
-      eyeWhite: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: 0xf6f5f0, roughness: 0.14, metalness: 0.0, envMapIntensity: 0.72 }), uniforms, tag('eye')),
-      iris: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: palette.iris, roughness: 0.14, metalness: 0.0, envMapIntensity: 0.78 }), uniforms, tag('eye')),
-      pupil: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: 0x0b0b0d, roughness: 0.08, metalness: 0.0, envMapIntensity: 0.82 }), uniforms, tag('eye')),
-      chalkBody: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: chalkHex, roughness: 0.96, metalness: 0.0, envMapIntensity: 0.16 }), uniforms, tag('chalk')),
-      chalkPaper: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: 0xebe4d4, roughness: 0.84, metalness: 0.0, envMapIntensity: 0.18 }), uniforms, tag('chalk')),
-      restBrass: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: 0xd4aa4e, roughness: 0.28, metalness: 0.88, envMapIntensity: 0.72 }), uniforms, tag('metal')),
-      restFoot: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: 0x1b1c1f, roughness: 0.82, metalness: 0.0, envMapIntensity: 0.20 }), uniforms, tag('cloth')),
-      restWood: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: 0xc99c66, roughness: 0.44, metalness: 0.0, envMapIntensity: 0.42 }), uniforms, tag('wood')),
+      waistcoatMarker: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: palette.waistcoat, roughness: 0.84, metalness: 0.0, envMapIntensity: 0.25 }), uniforms, tag),
+      chalkBody: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: chalkHex, roughness: 0.96, metalness: 0.0, envMapIntensity: 0.16 }), uniforms, tag),
+      chalkPaper: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: 0xebe4d4, roughness: 0.84, metalness: 0.0, envMapIntensity: 0.18 }), uniforms, tag),
+      restBrass: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: 0xd4aa4e, roughness: 0.28, metalness: 0.88, envMapIntensity: 0.72 }), uniforms, tag),
+      restFoot: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: 0x1b1c1f, roughness: 0.82, metalness: 0.0, envMapIntensity: 0.20 }), uniforms, tag),
+      restWood: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: 0xc99c66, roughness: 0.44, metalness: 0.0, envMapIntensity: 0.42 }), uniforms, tag),
     };
   }
-
   return {
-    waistcoat: applyBayerDitherShader(new THREE.MeshPhysicalMaterial({
+    waistcoatMarker: applyBayerDitherShader(new THREE.MeshPhysicalMaterial({
       color: palette.waistcoat,
       roughness: 0.84,
       metalness: 0.0,
-      sheen: 0.62,
+      sheen: 0.56,
       sheenColor: new THREE.Color(palette.waistcoatSheen),
       sheenRoughness: 0.56,
       envMapIntensity: 0.30,
-    }), uniforms, tag('velvet')),
-    lapel: applyBayerDitherShader(new THREE.MeshPhysicalMaterial({
-      color: palette.lapel,
-      roughness: 0.38,
-      metalness: 0.05,
-      sheen: 0.36,
-      sheenColor: new THREE.Color(palette.waistcoatSheen),
-      sheenRoughness: 0.35,
-      envMapIntensity: 0.48,
-    }), uniforms, tag('satin')),
-    shirt: applyBayerDitherShader(new THREE.MeshPhysicalMaterial({
-      color: palette.shirt,
-      roughness: 0.86,
-      metalness: 0.0,
-      sheen: 0.22,
-      sheenColor: new THREE.Color(0xffffff),
-      sheenRoughness: 0.72,
-      envMapIntensity: 0.24,
-    }), uniforms, tag('cotton')),
-    bowtie: applyBayerDitherShader(new THREE.MeshPhysicalMaterial({
-      color: palette.bowtie,
-      roughness: 0.32,
-      metalness: 0.08,
-      sheen: 0.45,
-      sheenColor: new THREE.Color(0xf6ead0),
-      sheenRoughness: 0.32,
-      envMapIntensity: 0.56,
-    }), uniforms, tag('satin')),
-    trousers: applyBayerDitherShader(new THREE.MeshPhysicalMaterial({
-      color: palette.trousers,
-      roughness: 0.88,
-      metalness: 0.0,
-      sheen: 0.28,
-      sheenColor: new THREE.Color(0x50545e),
-      sheenRoughness: 0.68,
-      envMapIntensity: 0.22,
-    }), uniforms, tag('wool')),
-    shoe: applyBayerDitherShader(new THREE.MeshPhysicalMaterial({
-      color: palette.shoe,
-      roughness: 0.24,
-      metalness: 0.05,
-      clearcoat: 0.58,
-      clearcoatRoughness: 0.18,
-      envMapIntensity: 0.72,
-    }), uniforms, tag('leather')),
-    brass: applyBayerDitherShader(new THREE.MeshStandardMaterial({
-      color: palette.brass,
-      roughness: 0.26,
-      metalness: 0.90,
-      envMapIntensity: 0.76,
-    }), uniforms, tag('metal')),
-    skin: applyBayerDitherShader(new THREE.MeshPhysicalMaterial({
-      color: palette.skin,
-      roughness: 0.64,
-      metalness: 0.0,
-      sheen: 0.16,
-      sheenColor: new THREE.Color(0xffd8c2),
-      sheenRoughness: 0.75,
-      envMapIntensity: 0.26,
-    }), uniforms, tag('skin')),
-    lip: applyBayerDitherShader(new THREE.MeshStandardMaterial({
-      color: palette.lip,
-      roughness: 0.52,
-      metalness: 0.0,
-      envMapIntensity: 0.26,
-    }), uniforms, tag('lip')),
-    hair: applyBayerDitherShader(new THREE.MeshPhysicalMaterial({
-      color: palette.hair,
-      roughness: 0.54,
-      metalness: 0.02,
-      sheen: 0.26,
-      sheenColor: new THREE.Color(0x6e5e54),
-      sheenRoughness: 0.46,
-      envMapIntensity: 0.38,
-    }), uniforms, tag('hair')),
-    eyeWhite: applyBayerDitherShader(new THREE.MeshPhysicalMaterial({
-      color: 0xf6f5f0,
-      roughness: 0.12,
-      metalness: 0.0,
-      clearcoat: 0.85,
-      clearcoatRoughness: 0.08,
-      envMapIntensity: 0.78,
-    }), uniforms, tag('eye')),
-    iris: applyBayerDitherShader(new THREE.MeshPhysicalMaterial({
-      color: palette.iris,
-      roughness: 0.12,
-      metalness: 0.0,
-      clearcoat: 0.92,
-      clearcoatRoughness: 0.06,
-      envMapIntensity: 0.82,
-    }), uniforms, tag('eye')),
-    pupil: applyBayerDitherShader(new THREE.MeshPhysicalMaterial({
-      color: 0x0b0b0d,
-      roughness: 0.06,
-      metalness: 0.0,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
-      envMapIntensity: 0.88,
-    }), uniforms, tag('eye')),
-    chalkBody: applyBayerDitherShader(new THREE.MeshStandardMaterial({
-      color: chalkHex,
-      roughness: 0.96,
-      metalness: 0.0,
-      envMapIntensity: 0.16,
-    }), uniforms, tag('chalk')),
-    chalkPaper: applyBayerDitherShader(new THREE.MeshStandardMaterial({
-      color: 0xebe4d4,
-      roughness: 0.84,
-      metalness: 0.0,
-      envMapIntensity: 0.18,
-    }), uniforms, tag('chalk')),
-    restBrass: applyBayerDitherShader(new THREE.MeshStandardMaterial({
-      color: 0xd4aa4e,
-      roughness: 0.26,
-      metalness: 0.90,
-      envMapIntensity: 0.76,
-    }), uniforms, tag('metal')),
-    restFoot: applyBayerDitherShader(new THREE.MeshStandardMaterial({
-      color: 0x1b1c1f,
-      roughness: 0.82,
-      metalness: 0.0,
-      envMapIntensity: 0.20,
-    }), uniforms, tag('foot')),
+    }), uniforms, tag),
+    chalkBody: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: chalkHex, roughness: 0.96, metalness: 0.0, envMapIntensity: 0.16 }), uniforms, tag),
+    chalkPaper: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: 0xebe4d4, roughness: 0.84, metalness: 0.0, envMapIntensity: 0.18 }), uniforms, tag),
+    restBrass: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: 0xd4aa4e, roughness: 0.26, metalness: 0.90, envMapIntensity: 0.76 }), uniforms, tag),
+    restFoot: applyBayerDitherShader(new THREE.MeshStandardMaterial({ color: 0x1b1c1f, roughness: 0.82, metalness: 0.0, envMapIntensity: 0.20 }), uniforms, tag),
     restWood: applyBayerDitherShader(new THREE.MeshPhysicalMaterial({
       color: 0xc99c66,
       roughness: 0.42,
@@ -536,11 +360,191 @@ function createAvatarMaterials(
       clearcoat: 0.34,
       clearcoatRoughness: 0.28,
       envMapIntensity: 0.48,
-    }), uniforms, tag('wood')),
+    }), uniforms, tag),
   };
 }
 
-function disposeAvatarMaterials(set: AvatarMaterialSet): void {
+function createPlayerSkinnedMaterial(
+  matName: string,
+  tier: MaterialTier,
+  palette: SeatPalette,
+  uniforms: BayerFadeUniforms,
+  textures: PbrTextureBundle | null,
+): THREE.Material {
+  const isSkin = matName === 'skin';
+  const side = textures?.doubleSided ? THREE.DoubleSide : THREE.FrontSide;
+  const alphaTest = textures?.alphaTest ?? 0;
+
+  let color = 0xffffff;
+  let roughness = 0.76;
+  let metalness = 0.0;
+  let sheen = 0;
+  let sheenColor = 0xffffff;
+  let sheenRoughness = 0.65;
+  let clearcoat = 0;
+  let clearcoatRoughness = 0.22;
+  let envMapIntensity = 0.26;
+  let shininess = 24;
+
+  switch (matName) {
+    case 'waistcoat':
+      color = palette.waistcoat;
+      roughness = 0.84;
+      sheen = 0.56;
+      sheenColor = palette.waistcoatSheen;
+      sheenRoughness = 0.56;
+      envMapIntensity = 0.30;
+      break;
+    case 'shirt':
+      color = palette.shirt;
+      roughness = 0.84;
+      sheen = 0.10;
+      sheenColor = 0xe8e4dc;
+      sheenRoughness = 0.78;
+      envMapIntensity = 0.18;
+      break;
+    case 'collarTie':
+      color = 0xffffff;
+      roughness = 0.72;
+      sheen = 0.14;
+      sheenColor = 0xe8e4dc;
+      sheenRoughness = 0.62;
+      envMapIntensity = 0.24;
+      shininess = 32;
+      break;
+    case 'bowtie':
+      color = palette.bowtie;
+      roughness = 0.34;
+      metalness = 0.06;
+      sheen = 0.46;
+      sheenColor = 0xf4e4c4;
+      sheenRoughness = 0.32;
+      envMapIntensity = 0.52;
+      shininess = 54;
+      break;
+    case 'trousers':
+      color = palette.trousers;
+      roughness = 0.86;
+      sheen = 0.28;
+      sheenColor = 0x525866;
+      sheenRoughness = 0.66;
+      envMapIntensity = 0.22;
+      break;
+    case 'shoes':
+      color = palette.shoe;
+      roughness = 0.28;
+      metalness = 0.06;
+      clearcoat = 0.52;
+      clearcoatRoughness = 0.20;
+      envMapIntensity = 0.65;
+      shininess = 74;
+      break;
+    case 'skin':
+      color = palette.skinTint;
+      roughness = 0.62;
+      sheen = 0.20;
+      sheenColor = 0xffcab0;
+      sheenRoughness = 0.72;
+      envMapIntensity = 0.24;
+      break;
+    case 'eye':
+      color = 0xffffff;
+      roughness = 0.12;
+      clearcoat = 0.78;
+      clearcoatRoughness = 0.08;
+      envMapIntensity = 0.42;
+      shininess = 96;
+      break;
+    case 'hair':
+      color = palette.hairTint;
+      roughness = 0.68;
+      metalness = 0.0;
+      sheen = 0.12;
+      sheenColor = 0x5c4b40;
+      sheenRoughness = 0.64;
+      envMapIntensity = 0.22;
+      shininess = 24;
+      break;
+    case 'eyebrow':
+    case 'eyelash':
+      color = 0x261a14;
+      roughness = 0.68;
+      envMapIntensity = 0.20;
+      break;
+    default:
+      color = palette.waistcoat;
+      break;
+  }
+
+  let mat: THREE.Material;
+  if (tier === 'fast') {
+    mat = shininess >= 40
+      ? new THREE.MeshPhongMaterial({
+          color,
+          map: textures?.map ?? null,
+          specular: 0x3e3e44,
+          shininess,
+          alphaTest,
+          side,
+        })
+      : new THREE.MeshLambertMaterial({
+          color,
+          map: textures?.map ?? null,
+          alphaTest,
+          side,
+        });
+  } else if (tier === 'standard' || (sheen === 0 && clearcoat === 0)) {
+    mat = new THREE.MeshStandardMaterial({
+      color,
+      map: textures?.map ?? null,
+      normalMap: textures?.normalMap ?? null,
+      normalScale: textures?.normalScale.clone() ?? new THREE.Vector2(1, 1),
+      roughnessMap: textures?.roughnessMap ?? null,
+      metalnessMap: textures?.metalnessMap ?? null,
+      aoMap: textures?.aoMap ?? null,
+      aoMapIntensity: textures?.aoMapIntensity ?? 0.78,
+      roughness: textures?.roughnessMap ? 1.0 : roughness,
+      metalness,
+      envMapIntensity,
+      alphaTest,
+      side,
+    });
+  } else {
+    mat = new THREE.MeshPhysicalMaterial({
+      color,
+      map: textures?.map ?? null,
+      normalMap: textures?.normalMap ?? null,
+      normalScale: textures?.normalScale.clone() ?? new THREE.Vector2(1, 1),
+      roughnessMap: textures?.roughnessMap ?? null,
+      metalnessMap: textures?.metalnessMap ?? null,
+      aoMap: textures?.aoMap ?? null,
+      aoMapIntensity: textures?.aoMapIntensity ?? 0.78,
+      roughness: textures?.roughnessMap ? 1.0 : roughness,
+      metalness,
+      envMapIntensity,
+      sheen,
+      sheenColor: new THREE.Color(sheenColor),
+      sheenRoughness,
+      clearcoat,
+      clearcoatRoughness,
+      alphaTest,
+      side,
+    });
+  }
+
+  applyDualQuaternionSkinning(mat, { cacheTag: `plr-${tier}` });
+  if (isSkin && tier === 'physical') {
+    applySkinSubsurfaceShader(mat, {
+      strength: 0.42,
+      warmTint: [1.0, 0.44, 0.28],
+      bounceFill: 0.16,
+      cacheTag: 'plr-skin',
+    });
+  }
+  return applyBayerDitherShader(mat, uniforms, tier);
+}
+
+function disposePropMaterials(set: PropMaterialSet): void {
   for (const mat of Object.values(set) as THREE.Material[]) {
     mat.dispose();
   }
@@ -601,10 +605,13 @@ function buildSpiderRestHeadGeometry(): { brass: THREE.BufferGeometry; feet: THR
   return { brass: mergeParts(brassParts), feet: mergeParts(feet) };
 }
 
+export type AvatarFacialExpressions = Readonly<Partial<Record<ExpressionChannelName, number>>>;
+
 export interface AvatarPoseApplyOptions {
   readonly fade: number;
   readonly activeEmoteLabel: string | null;
   readonly dt: number;
+  readonly expressions?: AvatarFacialExpressions;
 }
 
 export class AvatarWorldModel {
@@ -614,11 +621,17 @@ export class AvatarWorldModel {
   readonly cue: CueView;
 
   private readonly boneNodes = {} as Record<HumanoidBoneName, THREE.Group>;
+  private readonly skinnedMount = new THREE.Group();
   private readonly palette: SeatPalette;
   private readonly fadeUniforms: BayerFadeUniforms = { uFade: { value: 0 } };
-  private readonly bindings: AvatarMeshBinding[] = [];
+  private readonly bindings: PropMeshBinding[] = [];
   private readonly shadowMeshes: THREE.Mesh[] = [];
   private readonly geometries: THREE.BufferGeometry[] = [];
+  private readonly dqsDepthMaterial = applyBayerDitherShader(
+    createDqsDepthMaterial('player-depth'),
+    this.fadeUniforms,
+    'depth',
+  );
   private readonly chalkGroup = new THREE.Group();
   private readonly restGroup = new THREE.Group();
   private readonly crossRestGroup = new THREE.Group();
@@ -629,9 +642,13 @@ export class AvatarWorldModel {
   private readonly nameTag: THREE.Sprite;
   private readonly emoteBadge: THREE.Sprite;
   private readonly emoteTextureCache = new Map<string, THREE.Texture | null>();
+  private readonly fallbackTorsoMesh: THREE.Mesh;
   private cigaretteProp: CigarettePropHandles;
 
-  private materials: AvatarMaterialSet;
+  private materials: PropMaterialSet;
+  private asset: RiggedHumanoidAsset | null = null;
+  private assetMaterials: THREE.Material[] = [];
+  private loadingPromise: Promise<void> | null = null;
   private tier: MaterialTier;
   private textureScale: 0.5 | 1;
   private quality: QualityName;
@@ -664,10 +681,12 @@ export class AvatarWorldModel {
 
     this.group.name = `avatar-seat-${seat}`;
     this.bodyGroup.name = `avatar-body-${seat}`;
+    this.skinnedMount.name = `avatar-skinned-${seat}`;
     this.group.add(this.bodyGroup);
+    this.bodyGroup.add(this.skinnedMount);
 
     this.cue = new CueView(tier, textureScale, cueStyle, 'room', 1);
-    this.materials = createAvatarMaterials(tier, this.palette, this.fadeUniforms, this.cue.getChalkColor());
+    this.materials = createPropMaterials(tier, this.palette, this.fadeUniforms, this.cue.getChalkColor());
     this.patchCueMaterials();
     this.group.add(this.cue.group);
 
@@ -678,7 +697,10 @@ export class AvatarWorldModel {
       this.bodyGroup.add(node);
     }
 
-    this.buildBodyMeshes();
+    // Minimal placeholder shown only before player-humanoid.glb loads (also anchors spine seat color in headless Node tests)
+    const fbGeo = new THREE.CapsuleGeometry(0.11, 0.36, 6, 10).translate(0, 0.16, 0);
+    this.fallbackTorsoMesh = this.addMesh(this.boneNodes.spine, fbGeo, 'waistcoatMarker', true);
+
     this.buildChalkProp();
     this.buildRestProp();
 
@@ -725,7 +747,7 @@ export class AvatarWorldModel {
   private addMesh(
     parent: THREE.Object3D,
     geo: THREE.BufferGeometry,
-    slot: AvatarMaterialSlot,
+    slot: PropMaterialSlot,
     castsShadow = true,
   ): THREE.Mesh {
     this.geometries.push(geo);
@@ -740,326 +762,92 @@ export class AvatarWorldModel {
     return mesh;
   }
 
-  private buildBodyMeshes(): void {
-    const dim = AVATAR_DIMENSIONS;
-
-    this.addMesh(
-      this.boneNodes.hips,
-      mergeParts([
-        new THREE.CylinderGeometry(0.136, 0.130, 0.144, 18)
-          .scale(1.11, 1, 0.74)
-          .translate(0, 0.002, 0),
-        new THREE.SphereGeometry(1, 16, 10)
-          .scale(0.150, 0.052, 0.100)
-          .translate(0, 0.064, 0),
-      ]),
-      'trousers',
-    );
-    this.addMesh(
-      this.boneNodes.hips,
-      new THREE.CylinderGeometry(0.140, 0.140, 0.026, 18)
-        .scale(1.12, 1, 0.75)
-        .translate(0, 0.062, 0),
-      'lapel',
-    );
-    this.addMesh(
-      this.boneNodes.hips,
-      new RoundedBoxGeometry(0.036, 0.030, 0.012, 2, 0.003).translate(0, 0.062, 0.104),
-      'brass',
-      false,
-    );
-
-    this.addMesh(
-      this.boneNodes.spine,
-      mergeParts([
-        new THREE.CylinderGeometry(0.148, 0.139, dim.spineLen + 0.030, 18)
-          .scale(1.12, 1, 0.74)
-          .translate(0, dim.spineLen * 0.5, 0),
-        new THREE.SphereGeometry(1, 16, 10)
-          .scale(0.156, 0.050, 0.104)
-          .translate(0, 0.004, 0),
-        new THREE.SphereGeometry(1, 16, 12)
-          .scale(0.162, 0.066, 0.098)
-          .translate(0, dim.spineLen, 0),
-        new RoundedBoxGeometry(0.068, 0.036, 0.014, 2, 0.004).rotateZ(0.22).translate(0.044, 0.006, 0.095),
-        new RoundedBoxGeometry(0.068, 0.036, 0.014, 2, 0.004).rotateZ(-0.22).translate(-0.044, 0.006, 0.095),
-      ]),
-      'waistcoat',
-    );
-    this.addMesh(
-      this.boneNodes.spine,
-      mergeParts([
-        new THREE.BoxGeometry(0.064, 0.011, 0.008).rotateY(0.34).translate(0.088, 0.068, 0.092),
-        new THREE.BoxGeometry(0.064, 0.011, 0.008).rotateY(-0.34).translate(-0.088, 0.068, 0.092),
-      ]),
-      'lapel',
-      false,
-    );
-    this.addMesh(
-      this.boneNodes.spine,
-      mergeParts([
-        new THREE.CylinderGeometry(0.0065, 0.0065, 0.006, 8).rotateX(Math.PI / 2).translate(0, 0.048, 0.107),
-        new THREE.CylinderGeometry(0.0065, 0.0065, 0.006, 8).rotateX(Math.PI / 2).translate(0, 0.118, 0.109),
-        new THREE.CylinderGeometry(0.0065, 0.0065, 0.006, 8).rotateX(Math.PI / 2).translate(0, 0.188, 0.111),
-      ]),
-      'brass',
-      false,
-    );
-
-    this.addMesh(
-      this.boneNodes.chest,
-      mergeParts([
-        new THREE.CylinderGeometry(0.172, 0.149, dim.chestLen + 0.044, 18)
-          .scale(1.12, 1, 0.73)
-          .translate(0, dim.chestLen * 0.48 - 0.016, 0),
-        new THREE.SphereGeometry(1, 16, 10)
-          .scale(0.166, 0.054, 0.109)
-          .translate(0, -0.014, 0),
-        new THREE.SphereGeometry(1, 16, 12)
-          .scale(0.192, 0.050, 0.122)
-          .translate(0, dim.chestLen - 0.022, 0),
-      ]),
-      'waistcoat',
-    );
-    this.addMesh(
-      this.boneNodes.chest,
-      new THREE.CylinderGeometry(0.062, 0.010, 0.148, 4)
-        .rotateY(Math.PI / 4)
-        .scale(1.26, 1, 0.22)
-        .rotateX(-0.07)
-        .translate(0, 0.174, 0.125),
-      'shirt',
-      false,
-    );
-    this.addMesh(
-      this.boneNodes.chest,
-      mergeParts([
-        new RoundedBoxGeometry(0.026, 0.150, 0.014, 2, 0.004)
-          .rotateZ(-0.34)
-          .rotateY(0.18)
-          .translate(0.044, 0.174, 0.129),
-        new RoundedBoxGeometry(0.026, 0.150, 0.014, 2, 0.004)
-          .rotateZ(0.34)
-          .rotateY(-0.18)
-          .translate(-0.044, 0.174, 0.129),
-      ]),
-      'lapel',
-      false,
-    );
-    this.addMesh(
-      this.boneNodes.chest,
-      mergeParts([
-        new THREE.CylinderGeometry(0.0065, 0.0065, 0.006, 8).rotateX(Math.PI / 2).translate(0, 0.032, 0.122),
-        new THREE.CylinderGeometry(0.0065, 0.0065, 0.006, 8).rotateX(Math.PI / 2).translate(0, 0.088, 0.126),
-      ]),
-      'brass',
-      false,
-    );
-
-    this.addMesh(
-      this.boneNodes.neck,
-      new THREE.CylinderGeometry(0.046, 0.055, dim.neckLen + 0.024, 14).translate(0, dim.neckLen * 0.48 + 0.006, 0),
-      'skin',
-    );
-    this.addMesh(
-      this.boneNodes.neck,
-      new THREE.CylinderGeometry(0.060, 0.068, 0.042, 16).translate(0, 0.022, 0.002),
-      'shirt',
-      false,
-    );
-    this.addMesh(
-      this.boneNodes.neck,
-      mergeParts([
-        new RoundedBoxGeometry(0.016, 0.016, 0.014, 2, 0.003).translate(0, 0.022, 0.066),
-        new RoundedBoxGeometry(0.038, 0.024, 0.011, 2, 0.004).rotateY(-0.22).translate(0.024, 0.022, 0.063),
-        new RoundedBoxGeometry(0.038, 0.024, 0.011, 2, 0.004).rotateY(0.22).translate(-0.024, 0.022, 0.063),
-      ]),
-      'bowtie',
-      false,
-    );
-
-    const headProfile = [
-      new THREE.Vector2(0.0, 0.014),
-      new THREE.Vector2(0.028, 0.017),
-      new THREE.Vector2(0.049, 0.026),
-      new THREE.Vector2(0.065, 0.040),
-      new THREE.Vector2(0.076, 0.058),
-      new THREE.Vector2(0.084, 0.076),
-      new THREE.Vector2(0.0895, 0.095),
-      new THREE.Vector2(0.091, 0.118),
-      new THREE.Vector2(0.090, 0.142),
-      new THREE.Vector2(0.083, 0.164),
-      new THREE.Vector2(0.069, 0.181),
-      new THREE.Vector2(0.046, 0.192),
-      new THREE.Vector2(0.021, 0.1968),
-      new THREE.Vector2(0.0, 0.198),
-    ];
-    this.addMesh(
-      this.boneNodes.head,
-      mergeParts([
-        new THREE.LatheGeometry(headProfile, 24).scale(0.94, 1.0, 1.04).translate(0, 0, 0.0015),
-        new THREE.CylinderGeometry(0.0055, 0.0095, 0.028, 8).rotateX(0.28).translate(0, 0.077, 0.0905),
-        new THREE.SphereGeometry(0.0082, 10, 8).scale(1.06, 0.85, 0.95).translate(0, 0.066, 0.095),
-        new THREE.SphereGeometry(1, 10, 8).scale(0.012, 0.024, 0.016).translate(0.081, 0.088, -0.006),
-        new THREE.SphereGeometry(1, 10, 8).scale(0.012, 0.024, 0.016).translate(-0.081, 0.088, -0.006),
-        new RoundedBoxGeometry(0.022, 0.0064, 0.010, 2, 0.0026)
-          .rotateZ(-0.08)
-          .rotateY(0.24)
-          .translate(0.032, 0.095 + 0.0065, 0.088 + 0.004),
-        new RoundedBoxGeometry(0.022, 0.0064, 0.010, 2, 0.0026)
-          .rotateZ(0.08)
-          .rotateY(-0.24)
-          .translate(-0.032, 0.095 + 0.0065, 0.088 + 0.004),
-      ]),
-      'skin',
-    );
-    this.addMesh(
-      this.boneNodes.head,
-      new RoundedBoxGeometry(0.030, 0.0062, 0.008, 2, 0.0024).translate(0, 0.042, 0.071),
-      'lip',
-      false,
-    );
-    this.addMesh(
-      this.boneNodes.head,
-      mergeParts([
-        new THREE.SphereGeometry(1, 18, 14).scale(0.091, 0.084, 0.099).translate(0, 0.142, -0.007),
-        new THREE.SphereGeometry(1, 16, 12).scale(0.085, 0.072, 0.068).translate(0, 0.110, -0.020),
-        new THREE.SphereGeometry(1, 12, 10).scale(0.068, 0.028, 0.054).translate(0.012, 0.188, 0.036),
-        new RoundedBoxGeometry(0.014, 0.032, 0.022, 2, 0.004).translate(0.080, 0.108, 0.008),
-        new RoundedBoxGeometry(0.014, 0.032, 0.022, 2, 0.004).translate(-0.080, 0.108, 0.008),
-        new RoundedBoxGeometry(0.016, 0.0046, 0.006, 2, 0.002).rotateZ(0.10).rotateY(0.22).translate(0.025, 0.1145, 0.0915),
-        new RoundedBoxGeometry(0.015, 0.0042, 0.006, 2, 0.002).rotateZ(-0.16).rotateY(0.42).translate(0.039, 0.1135, 0.0865),
-        new RoundedBoxGeometry(0.016, 0.0046, 0.006, 2, 0.002).rotateZ(-0.10).rotateY(-0.22).translate(-0.025, 0.1145, 0.0915),
-        new RoundedBoxGeometry(0.015, 0.0042, 0.006, 2, 0.002).rotateZ(0.16).rotateY(-0.42).translate(-0.039, 0.1135, 0.0865),
-      ]),
-      'hair',
-    );
-
-    for (const eyeBone of ['leftEye', 'rightEye'] as const) {
-      const node = this.boneNodes[eyeBone];
-      this.addMesh(node, new THREE.SphereGeometry(0.0098, 12, 10).translate(0, 0, -0.008), 'eyeWhite', false);
-      this.addMesh(node, new THREE.SphereGeometry(0.0056, 10, 8).scale(1, 1, 0.48).translate(0, 0, 0.0012), 'iris', false);
-      this.addMesh(node, new THREE.SphereGeometry(0.0031, 8, 6).scale(1, 1, 0.52).translate(0, 0, 0.0032), 'pupil', false);
+  private bindAsset(nextAsset: RiggedHumanoidAsset): void {
+    if (this.disposed) {
+      nextAsset.dispose();
+      return;
     }
-
-    for (const side of [
-      { sign: 1, shoulder: 'leftShoulder', upper: 'leftUpperArm', lower: 'leftLowerArm', hand: 'leftHand' },
-      { sign: -1, shoulder: 'rightShoulder', upper: 'rightUpperArm', lower: 'rightLowerArm', hand: 'rightHand' },
-    ] as const) {
-      this.addMesh(
-        this.boneNodes[side.shoulder],
-        mergeParts([
-          new THREE.CylinderGeometry(0.046, 0.052, CLAVICLE_LEN * 0.88, 12)
-            .rotateZ(-side.sign * Math.PI * 0.5)
-            .translate(side.sign * CLAVICLE_LEN * 0.44, 0.004, -0.002),
-          new THREE.SphereGeometry(1, 12, 10)
-            .scale(0.036, 0.052, 0.058)
-            .translate(side.sign * (CLAVICLE_LEN * 0.85), 0.004, -0.002),
-        ]),
-        'waistcoat',
-      );
-      this.addMesh(
-        this.boneNodes[side.shoulder],
-        new THREE.SphereGeometry(0.047, 12, 10).translate(side.sign * (CLAVICLE_LEN - 0.004), -0.003, 0),
-        'shirt',
-      );
-
-      this.addMesh(
-        this.boneNodes[side.upper],
-        mergeParts([
-          new THREE.SphereGeometry(0.045, 12, 10),
-          new THREE.CylinderGeometry(0.040, 0.046, dim.upperArmLen, 14).translate(0, dim.upperArmLen * 0.5, 0),
-          new THREE.SphereGeometry(0.041, 12, 10).translate(0, dim.upperArmLen, 0),
-        ]),
-        'shirt',
-      );
-
-      this.addMesh(
-        this.boneNodes[side.lower],
-        mergeParts([
-          new THREE.SphereGeometry(0.039, 12, 10),
-          new THREE.CylinderGeometry(0.033, 0.039, dim.forearmLen - 0.036, 14)
-            .translate(0, (dim.forearmLen - 0.036) * 0.5, 0),
-          new THREE.CylinderGeometry(0.0365, 0.0355, 0.038, 12).translate(0, dim.forearmLen - 0.028, 0),
-        ]),
-        'shirt',
-      );
-      this.addMesh(
-        this.boneNodes[side.lower],
-        new THREE.SphereGeometry(0.005, 8, 6).translate(side.sign * 0.036, dim.forearmLen - 0.026, 0),
-        'brass',
-        false,
-      );
-      this.addMesh(
-        this.boneNodes[side.lower],
-        new THREE.CylinderGeometry(0.026, 0.028, 0.024, 10).translate(0, dim.forearmLen - 0.006, 0),
-        'skin',
-        false,
-      );
-
-      this.addMesh(
-        this.boneNodes[side.hand],
-        mergeParts([
-          new RoundedBoxGeometry(0.058, 0.062, 0.024, 2, 0.008).translate(0, 0.032, 0),
-          new RoundedBoxGeometry(0.050, 0.042, 0.018, 2, 0.006).translate(0, 0.076, 0.002),
-          new RoundedBoxGeometry(0.018, 0.034, 0.018, 2, 0.006)
-            .rotateZ(-side.sign * 0.35)
-            .translate(side.sign * 0.032, 0.042, 0.010),
-        ]),
-        'skin',
-      );
+    if (this.asset) {
+      this.skinnedMount.remove(this.asset.root);
+      this.asset.dispose();
     }
+    this.fallbackTorsoMesh.visible = false;
+    this.asset = nextAsset;
+    this.skinnedMount.add(nextAsset.root);
+    this.rebuildAssetMaterials();
+  }
 
-    for (const side of [
-      { upper: 'leftUpperLeg', lower: 'leftLowerLeg', foot: 'leftFoot' },
-      { upper: 'rightUpperLeg', lower: 'rightLowerLeg', foot: 'rightFoot' },
-    ] as const) {
-      this.addMesh(
-        this.boneNodes[side.upper],
-        mergeParts([
-          new THREE.SphereGeometry(0.080, 12, 10),
-          new THREE.CylinderGeometry(0.058, 0.080, dim.thighLen, 14).translate(0, dim.thighLen * 0.5, 0),
-          new THREE.SphereGeometry(0.058, 12, 10).translate(0, dim.thighLen, 0),
-        ]),
-        'trousers',
-      );
+  private rebuildAssetMaterials(): void {
+    if (!this.asset) return;
+    for (const m of this.assetMaterials) m.dispose();
+    this.assetMaterials = [];
+    const byKey = new Map<string, THREE.Material>();
 
-      this.addMesh(
-        this.boneNodes[side.lower],
-        mergeParts([
-          new THREE.CylinderGeometry(0.043, 0.057, dim.shinLen - 0.008, 14).translate(0, (dim.shinLen - 0.008) * 0.5, 0),
-          new THREE.CylinderGeometry(0.046, 0.046, 0.024, 14).translate(0, dim.shinLen - 0.016, 0),
-        ]),
-        'trousers',
-      );
-
-      this.addMesh(
-        this.boneNodes[side.foot],
-        mergeParts([
-          new RoundedBoxGeometry(0.092, 0.020, 0.236, 2, 0.005).translate(0, -dim.ankleHeight + 0.010, 0.066),
-          new RoundedBoxGeometry(0.086, 0.060, 0.114, 3, 0.016).translate(0, -dim.ankleHeight + 0.046, 0.008),
-          new RoundedBoxGeometry(0.080, 0.038, 0.132, 3, 0.014).translate(0, -dim.ankleHeight + 0.034, 0.116),
-        ]),
-        'shoe',
-      );
+    for (const mesh of this.asset.skinnedMeshes) {
+      const matName = String(mesh.userData.vrmMaterialName || 'waistcoat');
+      const texBundle = this.asset.meshTextures.get(mesh) ?? null;
+      const key = `${matName}|${texBundle?.map?.uuid ?? 'none'}|${texBundle?.alphaTest ?? 0}`;
+      let mat = byKey.get(key);
+      if (!mat) {
+        mat = createPlayerSkinnedMaterial(matName, this.tier, this.palette, this.fadeUniforms, texBundle);
+        if (mat instanceof THREE.MeshStandardMaterial && this.currentEnvMap && this.tier !== 'fast') {
+          mat.envMap = this.currentEnvMap;
+          mat.needsUpdate = true;
+        }
+        byKey.set(key, mat);
+        this.assetMaterials.push(mat);
+      }
+      mesh.material = mat;
+      mesh.customDepthMaterial = this.dqsDepthMaterial;
+      const isAlphaCard = (texBundle?.alphaTest ?? 0) > 0;
+      mesh.userData.skipShadowCast = isAlphaCard;
+      mesh.castShadow = this.effectiveCastShadow && !isAlphaCard;
+      mesh.receiveShadow = true;
     }
+  }
+
+  ensureLoaded(url: string = PLAYER_MODEL_URL): Promise<void> {
+    if (this.asset) return Promise.resolve();
+    if (!this.loadingPromise) {
+      this.loadingPromise = loadRiggedPlayer(url)
+        .then((asset) => {
+          this.bindAsset(asset);
+        })
+        .catch(() => {
+          this.loadingPromise = null;
+        });
+    }
+    return this.loadingPromise;
+  }
+
+  async loadFromBuffer(buffer: ArrayBuffer): Promise<void> {
+    const asset = await parsePlayerGlbBuffer(buffer);
+    this.bindAsset(asset);
+  }
+
+  isAssetLoaded(): boolean {
+    return this.asset !== null;
+  }
+
+  getSkinnedMeshes(): readonly THREE.SkinnedMesh[] {
+    return this.asset?.skinnedMeshes ?? [];
   }
 
   private buildChalkProp(): void {
     this.chalkGroup.name = `avatar-chalk-${this.seat}`;
     this.addMesh(
       this.chalkGroup,
-      new RoundedBoxGeometry(CHALK_CUBE_DIM, CHALK_CUBE_DIM * 0.90, CHALK_CUBE_DIM, 2, 0.0018),
+      new RoundedBoxGeometry(CHALK_CUBE_SIZE, CHALK_CUBE_SIZE * 0.90, CHALK_CUBE_SIZE, 2, 0.0018),
       'chalkPaper',
       false,
     );
     this.addMesh(
       this.chalkGroup,
       mergeParts([
-        new THREE.BoxGeometry(CHALK_CUBE_DIM * 0.88, 0.0032, CHALK_CUBE_DIM * 0.88)
-          .translate(0, -CHALK_CUBE_DIM * 0.45, 0),
-        new THREE.BoxGeometry(CHALK_CUBE_DIM * 0.84, 0.0024, CHALK_CUBE_DIM * 0.84)
-          .translate(0, CHALK_CUBE_DIM * 0.45, 0),
+        new THREE.BoxGeometry(CHALK_CUBE_SIZE * 0.88, 0.0032, CHALK_CUBE_SIZE * 0.88)
+          .translate(0, -CHALK_CUBE_SIZE * 0.45, 0),
+        new THREE.BoxGeometry(CHALK_CUBE_SIZE * 0.84, 0.0024, CHALK_CUBE_SIZE * 0.84)
+          .translate(0, CHALK_CUBE_SIZE * 0.45, 0),
       ]),
       'chalkBody',
       false,
@@ -1110,7 +898,7 @@ export class AvatarWorldModel {
       p.emberCoreMat,
     ];
     for (let i = 0; i < mats.length; i++) {
-      applyBayerDitherShader(mats[i], this.fadeUniforms, `cig-${this.tier}-${i}`);
+      applyBayerDitherShader(mats[i], this.fadeUniforms, this.tier);
       if (this.currentEnvMap && mats[i] instanceof THREE.MeshStandardMaterial) {
         const std = mats[i] as THREE.MeshStandardMaterial;
         std.envMap = this.currentEnvMap;
@@ -1141,7 +929,7 @@ export class AvatarWorldModel {
   private patchCueMaterials(): void {
     const mats = this.cue.getMaterials();
     for (let i = 0; i < mats.length; i++) {
-      applyBayerDitherShader(mats[i], this.fadeUniforms, `cue-${this.tier}-${i}`);
+      applyBayerDitherShader(mats[i], this.fadeUniforms, this.tier);
       if (this.currentEnvMap && mats[i] instanceof THREE.MeshStandardMaterial) {
         const std = mats[i] as THREE.MeshStandardMaterial;
         std.envMap = this.currentEnvMap;
@@ -1163,6 +951,11 @@ export class AvatarWorldModel {
     this.effectiveCastShadow = cast;
     for (const mesh of this.shadowMeshes) {
       mesh.castShadow = cast;
+    }
+    if (this.asset) {
+      for (const m of this.asset.skinnedMeshes) {
+        m.castShadow = cast && m.userData.skipShadowCast !== true;
+      }
     }
     this.cue.setCastShadow(cast);
   }
@@ -1258,6 +1051,10 @@ export class AvatarWorldModel {
     return this.fadeUniforms.uFade.value;
   }
 
+  setFadeOverride(fade: number): void {
+    this.fadeUniforms.uFade.value = clamp01(fade);
+  }
+
   getBoneNode(name: HumanoidBoneName): THREE.Group {
     return this.boneNodes[name];
   }
@@ -1267,6 +1064,12 @@ export class AvatarWorldModel {
   }
 
   private captureCurrentEnvMap(): void {
+    for (const mat of this.assetMaterials) {
+      if (mat instanceof THREE.MeshStandardMaterial && mat.envMap) {
+        this.currentEnvMap = mat.envMap;
+        return;
+      }
+    }
     for (const mat of Object.values(this.materials) as THREE.Material[]) {
       if (mat instanceof THREE.MeshStandardMaterial && mat.envMap) {
         this.currentEnvMap = mat.envMap;
@@ -1291,15 +1094,16 @@ export class AvatarWorldModel {
       this.textureScale = textureScale;
       this.cue.applyQuality(tier, textureScale);
       const prev = this.materials;
-      const next = createAvatarMaterials(tier, this.palette, this.fadeUniforms, this.cue.getChalkColor());
+      const next = createPropMaterials(tier, this.palette, this.fadeUniforms, this.cue.getChalkColor());
       this.materials = next;
       for (const binding of this.bindings) {
         binding.mesh.material = next[binding.slot];
       }
-      disposeAvatarMaterials(prev);
+      disposePropMaterials(prev);
+      this.rebuildAssetMaterials();
       this.patchCueMaterials();
       this.rebuildCigarettePropForTier(tier);
-      if (this.currentEnvMap) {
+      if (this.currentEnvMap && tier !== 'fast') {
         for (const mat of this.getEnvMaterials()) {
           mat.envMap = this.currentEnvMap;
           mat.needsUpdate = true;
@@ -1311,14 +1115,19 @@ export class AvatarWorldModel {
     this.applyShadowCasting(this.castShadowsAllowed && fade <= SHADOW_FADE_CUTOFF);
   }
 
-  clearEnvMap(): void {
-    this.currentEnvMap = null;
+  setEnvMap(tex: THREE.Texture | null): void {
+    this.currentEnvMap = tex;
+    const applied = this.tier === 'fast' ? null : tex;
     for (const mat of this.getEnvMaterials()) {
-      if (mat.envMap !== null) {
-        mat.envMap = null;
+      if (mat.envMap !== applied) {
+        mat.envMap = applied;
         mat.needsUpdate = true;
       }
     }
+  }
+
+  clearEnvMap(): void {
+    this.setEnvMap(null);
   }
 
   refreshMaterials(): void {
@@ -1328,7 +1137,13 @@ export class AvatarWorldModel {
   }
 
   getEnvMaterials(): THREE.MeshStandardMaterial[] {
+    if (this.tier === 'fast') return [];
     const out: THREE.MeshStandardMaterial[] = [];
+    for (const mat of this.assetMaterials) {
+      if (mat instanceof THREE.MeshStandardMaterial) {
+        out.push(mat);
+      }
+    }
     for (const mat of Object.values(this.materials) as THREE.Material[]) {
       if (mat instanceof THREE.MeshStandardMaterial) {
         out.push(mat);
@@ -1359,6 +1174,40 @@ export class AvatarWorldModel {
       const node = this.boneNodes[name];
       node.position.copy(pose.boneWorldPos[name]);
       node.quaternion.copy(pose.boneWorldQuat[name]);
+    }
+
+    if (this.asset) {
+      const worldQ = {} as Record<HumanoidBoneName, THREE.Quaternion>;
+      for (const name of HUMANOID_BONES) {
+        const binding = this.asset.humanoidBones.get(name);
+        if (!binding) continue;
+        const targetW = pose.boneWorldQuat[name].clone().multiply(binding.solverToBindQuat).normalize();
+        worldQ[name] = targetW;
+        const parentName = HUMANOID_PARENTS[name];
+        if (!parentName) {
+          binding.bone.position.copy(pose.boneWorldPos.hips);
+          binding.bone.quaternion.copy(targetW);
+        } else {
+          const parentW = worldQ[parentName] ?? pose.boneWorldQuat[parentName];
+          binding.bone.position.copy(binding.restLocalPos);
+          binding.bone.quaternion.copy(parentW).invert().multiply(targetW).normalize();
+        }
+      }
+
+      const exprs = options.expressions ?? (pose as { expressions?: AvatarFacialExpressions }).expressions;
+      if (exprs) {
+        for (const [ch, list] of Object.entries(this.asset.expressions)) {
+          const val = exprs[ch as ExpressionChannelName] ?? 0;
+          for (const b of list) {
+            if (b.mesh.morphTargetInfluences && b.index < b.mesh.morphTargetInfluences.length) {
+              b.mesh.morphTargetInfluences[b.index] = val * b.weight;
+            }
+          }
+        }
+      }
+
+      applyBodyPsdToMeshes(this.asset.psdBindings, computeBodyPsdWeights(pose));
+      this.asset.root.updateMatrixWorld(true);
     }
 
     this.lastMouthWorldPos.copy(pose.mouthSocketPos);
@@ -1473,9 +1322,16 @@ export class AvatarWorldModel {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.asset) {
+      this.asset.dispose();
+      this.asset = null;
+    }
+    for (const m of this.assetMaterials) m.dispose();
+    this.assetMaterials = [];
+    this.dqsDepthMaterial.dispose();
     this.cue.dispose();
     disposeCigaretteProp(this.cigaretteProp);
-    disposeAvatarMaterials(this.materials);
+    disposePropMaterials(this.materials);
     for (const geo of this.geometries) {
       geo.dispose();
     }
@@ -1511,6 +1367,20 @@ export class AvatarPool {
       this.group.add(avatar.group);
     }
     this.seats = slots;
+  }
+
+  ensureLoaded(url: string = PLAYER_MODEL_URL): Promise<void> {
+    return Promise.all(this.seats.map((s) => s.ensureLoaded(url))).then(() => undefined);
+  }
+
+  async loadFromBuffer(buffer: ArrayBuffer): Promise<void> {
+    for (const seat of this.seats) {
+      await seat.loadFromBuffer(buffer);
+    }
+  }
+
+  isAssetLoaded(): boolean {
+    return this.seats.every((s) => s.isAssetLoaded());
   }
 
   getSeat(seat: number): AvatarWorldModel | null {
@@ -1585,6 +1455,12 @@ export class AvatarPool {
   applyQuality(tier: MaterialTier, textureScale: 0.5 | 1, quality: QualityName): void {
     for (const slot of this.seats) {
       slot.applyQuality(tier, textureScale, quality);
+    }
+  }
+
+  setEnvMap(tex: THREE.Texture | null): void {
+    for (const slot of this.seats) {
+      slot.setEnvMap(tex);
     }
   }
 

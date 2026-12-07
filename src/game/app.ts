@@ -112,12 +112,15 @@ import type { ShotTag, ShotTelemetry } from '../../shared/telemetry.ts';
 import { VARIANTS, getVariant } from '../../shared/variants.ts';
 import type { GameVariant, InHandZone, TableSpec, VariantSpec } from '../../shared/variants.ts';
 import { SoundEngine, tableStyleForVariant } from '../audio/sound.ts';
+import { getActiveHumanoidClipLibrary, loadHumanoidClipLibrary } from '../render/animationRetarget.ts';
 import { SkeletonInertializer, solveAvatarKinematics } from '../render/avatarKinematics.ts';
 import type { PropSpaceWeights } from '../render/avatarKinematics.ts';
 import { MAX_AVATAR_SEATS, computeAvatarFade, shouldAvatarCastShadow } from '../render/avatarMesh.ts';
 import type { CuePose } from '../render/cueMesh.ts';
 import { Engine, QUALITY, detectRecommendedQuality } from '../render/engine.ts';
 import type { QualityName } from '../render/engine.ts';
+import { SaccadicGazeController } from '../render/facialGaze.ts';
+import { FootLockLocomotionSolver } from '../render/humanoidAnimator.ts';
 import { RefereePoseInertializer, solveRefereeFullBodyIK } from '../render/refereeKinematics.ts';
 import { Stage } from '../render/stage.ts';
 import type { TrophyRoomState } from '../render/stage.ts';
@@ -436,7 +439,6 @@ export class SnookerApp {
   private hashMismatches = 0;
 
   private rivalPose: Pose | null = null;
-  private rivalPoseFresh = 0;
   private dryWarnedThisDraw = false;
 
   private readonly avatarMotion = new AvatarMotionController();
@@ -448,6 +450,14 @@ export class SnookerApp {
   private readonly avatarInertializers: SkeletonInertializer[] = Array.from(
     { length: MAX_AVATAR_SEATS },
     () => new SkeletonInertializer(),
+  );
+  private readonly avatarLocomotionSolvers: FootLockLocomotionSolver[] = Array.from(
+    { length: MAX_AVATAR_SEATS },
+    () => new FootLockLocomotionSolver(),
+  );
+  private readonly avatarGazeControllers: SaccadicGazeController[] = Array.from(
+    { length: MAX_AVATAR_SEATS },
+    (_, i) => new SaccadicGazeController(i + 1),
   );
   private readonly avatarPropWeights: (PropSpaceWeights | undefined)[] = Array.from(
     { length: MAX_AVATAR_SEATS },
@@ -487,6 +497,8 @@ export class SnookerApp {
 
   private readonly referee = new RefereeController();
   private readonly refereeInertializer = new RefereePoseInertializer();
+  private readonly refereeLocomotionSolver = new FootLockLocomotionSolver();
+  private readonly refereeGazeController = new SaccadicGazeController(99);
   private lastRefereePhase: RefereePhase | null = null;
   private lastRefereeMotion: RefereeMotionState | null = null;
   private lastRefereeFade = 0;
@@ -537,7 +549,9 @@ export class SnookerApp {
     this.engine = new Engine(canvas, this.settings.quality !== 'low');
     this.engine.quality = QUALITY[this.settings.quality];
     this.stage = new Stage(this.engine);
-    void this.stage.referee.ensureLoaded();
+    void this.stage.referee.ensureLoaded().then(() => this.stage.refreshAvatarEnvMaterials());
+    void this.stage.avatars.ensureLoaded().then(() => this.stage.refreshAvatarEnvMaterials());
+    void loadHumanoidClipLibrary().catch(() => {});
     this.settings = {
       ...this.settings,
       cueStyle: DEFAULT_LOADOUT.cueStyle,
@@ -853,6 +867,7 @@ export class SnookerApp {
       refereeQueueLen: this.referee.getQueueLength(),
       refereeTaskKind: this.referee.getActiveTaskKind(),
       refereeAssetReady: this.stage.referee.isAssetLoaded(),
+      vrmaLoaded: getActiveHumanoidClipLibrary() !== null,
       refereeFade: Number(this.lastRefereeFade.toFixed(3)),
       refereePos: this.lastRefereeMotion
         ? [Number(this.lastRefereeMotion.x.toFixed(3)), Number(this.lastRefereeMotion.z.toFixed(3))]
@@ -894,6 +909,7 @@ export class SnookerApp {
       tipHealth: Number(this.myTipHealth().toFixed(3)),
       inputContext: this.currentInputContext(),
       viewmodelActive: this.stage.isViewmodelActive(),
+      cueViewmodelActive: this.stage.isCueViewmodelActive(),
       downBlend: Number(this.cameraRig.getDownBlend().toFixed(3)),
       walkPos: [
         Number(this.cameraRig.walkPos.x.toFixed(3)),
@@ -1032,6 +1048,8 @@ export class SnookerApp {
   private resetRefereePresentation(): void {
     this.referee.reset(this.currentTableSpec());
     this.refereeInertializer.reset();
+    this.refereeLocomotionSolver.reset();
+    this.refereeGazeController.reset();
     this.stage.referee.resetPoseState();
     this.stage.referee.setVisible(false);
     this.stage.balls.clearVisualOverrides();
@@ -1665,6 +1683,8 @@ export class SnookerApp {
     this.avatarMotion.reset(playerCount);
     for (let i = 0; i < MAX_AVATAR_SEATS; i++) {
       this.avatarInertializers[i]?.reset();
+      this.avatarLocomotionSolvers[i]?.reset();
+      this.avatarGazeControllers[i]?.reset();
       this.avatarPropWeights[i] = undefined;
       this.lastAvatarActivity[i] = null;
       this.lastAvatarEmote[i] = null;
@@ -1875,7 +1895,6 @@ export class SnookerApp {
     this.currentUsingRest = false;
     this.simAccum = 0;
     this.rivalPose = null;
-    this.rivalPoseFresh = 0;
     this.presenceSeq = 0;
     this.localEmoteCooldownUntil = 0;
     this.pendingEtiquetteReply = false;
@@ -2689,7 +2708,6 @@ export class SnookerApp {
       onPose: (pose: Pose, seat?: number) => {
         if (seat !== undefined && this.game && seat !== this.game.turn) return;
         this.rivalPose = pose;
-        this.rivalPoseFresh = 3.0;
         if (seat !== undefined) {
           if (this.players[seat]?.name) {
             this.stage.setRivalName(this.players[seat].name);
@@ -3924,6 +3942,14 @@ export class SnookerApp {
           pull: frame.pull,
           usingRest: this.strokeBridgePlacement?.usingRest ?? false,
           stage: frame.stage,
+          wristCockRad: frame.wristCockRad,
+          standUpCueLead: frame.standUpCueLead,
+          standUpChestLead: frame.standUpChestLead,
+          standUpHipLead: frame.standUpHipLead,
+          standUpHeadLag: frame.standUpHeadLag,
+          quietEyeLock: frame.quietEyeLock,
+          cueLift: frame.cueLift,
+          handLift: frame.handLift,
         });
       } else {
         if (prevStage !== 'done') {
@@ -6607,12 +6633,56 @@ export class SnookerApp {
         this.phase.kind === 'stroke' && this.phase.seat === seatIdx && !this.phase.replay
           ? this.strokeBridgePlacement
           : null;
+      const gazeCtrl = this.avatarGazeControllers[seatIdx];
+      const cueBallGaze: readonly [number, number, number] = [motion.aimCueX, tableSpec.ballR, motion.aimCueZ];
+      let objBallGaze: readonly [number, number, number] = [
+        THREE.MathUtils.clamp(motion.aimCueX + motion.aimDirX * 1.15, -tableSpec.hl, tableSpec.hl),
+        tableSpec.ballR,
+        THREE.MathUtils.clamp(motion.aimCueZ + motion.aimDirZ * 1.15, -tableSpec.hw, tableSpec.hw),
+      ];
+      let bestRayT = Number.POSITIVE_INFINITY;
+      const aimLen = Math.hypot(motion.aimDirX, motion.aimDirZ);
+      if (aimLen > 1e-4) {
+        const adx = motion.aimDirX / aimLen;
+        const adz = motion.aimDirZ / aimLen;
+        for (let bi = 1; bi < this.world.numBalls; bi++) {
+          if (this.world.state[bi] === ST_POTTED) continue;
+          const bx = this.world.pos[bi * 3];
+          const bz = this.world.pos[bi * 3 + 2];
+          const rx = bx - motion.aimCueX;
+          const rz = bz - motion.aimCueZ;
+          const along = rx * adx + rz * adz;
+          if (along <= tableSpec.ballR * 1.5 || along >= bestRayT) continue;
+          const perp = Math.abs(rx * -adz + rz * adx);
+          if (perp <= tableSpec.ballR * 4.5) {
+            bestRayT = along;
+            objBallGaze = [bx, tableSpec.ballR, bz];
+          }
+        }
+      }
+      const preBackswingQuietEye =
+        Boolean(motion.quietEyeLock)
+        || (seatIdx === this.seat && this.shiftPull.active)
+        || (motion.activity === 'feathering' && motion.pull > 0.05);
+      const gazeOut = gazeCtrl.stepPlayer({
+        dt,
+        activity: motion.activity,
+        cueBallPos: cueBallGaze,
+        objectBallPos: objBallGaze,
+        worldFocusPos: motion.gazeTarget,
+        quietEyeLock: preBackswingQuietEye,
+        emote: motion.activeEmote?.emote ?? null,
+        emoteWeight: motion.activeEmote?.weight ?? 0,
+      });
+
       const rawPose = solveAvatarKinematics(
         motion,
         tableSpec,
         strokeBridge,
         this.avatarPropWeights[seatIdx],
         dt,
+        this.avatarLocomotionSolvers[seatIdx],
+        { headTarget: gazeOut.headTarget, eyeTarget: gazeOut.eyeTarget },
       );
       this.avatarPropWeights[seatIdx] = rawPose.propWeights;
 
@@ -6637,6 +6707,7 @@ export class SnookerApp {
         fade,
         activeEmoteLabel,
         dt,
+        expressions: gazeOut.expressions,
       });
     }
 
@@ -6731,7 +6802,19 @@ export class SnookerApp {
     }
     this.lastRefereePhase = motion.phase;
 
-    const rawPose = solveRefereeFullBodyIK(motion, tableSpec);
+    const refGaze = this.refereeGazeController.stepReferee({
+      dt,
+      phase: motion.phase,
+      baseGazeTarget: motion.gazeTarget,
+      ballFocus,
+      shooterEye,
+      reachWeight: motion.reachWeight,
+    });
+    const rawPose = solveRefereeFullBodyIK(motion, tableSpec, this.refereeLocomotionSolver, dt, {
+      headTarget: refGaze.headTarget,
+      eyeTarget: refGaze.eyeTarget,
+      expressions: refGaze.expressions,
+    });
     const smoothPose = this.refereeInertializer.step(rawPose, dt, tableSpec);
     const hips = smoothPose.boneWorldPos.hips;
     const head = smoothPose.boneWorldPos.head;

@@ -360,6 +360,14 @@ export interface ResolvedSeatMotion {
   readonly handGesture?: HandGestureId;
   readonly gazeTarget: readonly [number, number, number];
   readonly idleClock: number;
+  readonly wristCockRad?: number;
+  readonly standUpCueLead?: number;
+  readonly standUpChestLead?: number;
+  readonly standUpHipLead?: number;
+  readonly standUpHeadLag?: number;
+  readonly quietEyeLock?: boolean;
+  readonly cueLift?: number;
+  readonly handLift?: number;
 }
 
 export interface StrokeOverride {
@@ -373,6 +381,14 @@ export interface StrokeOverride {
   readonly pull: number;
   readonly usingRest: boolean;
   readonly stage: string;
+  readonly wristCockRad?: number;
+  readonly standUpCueLead?: number;
+  readonly standUpChestLead?: number;
+  readonly standUpHipLead?: number;
+  readonly standUpHeadLag?: number;
+  readonly quietEyeLock?: boolean;
+  readonly cueLift?: number;
+  readonly handLift?: number;
 }
 
 export interface AvatarMotionStepParams {
@@ -1180,6 +1196,18 @@ export class AvatarMotionController {
         handGesture: state.handGesture,
         gazeTarget,
         idleClock: state.idleClock,
+        ...(state.strokeOverride
+          ? {
+              wristCockRad: state.strokeOverride.wristCockRad,
+              standUpCueLead: state.strokeOverride.standUpCueLead,
+              standUpChestLead: state.strokeOverride.standUpChestLead,
+              standUpHipLead: state.strokeOverride.standUpHipLead,
+              standUpHeadLag: state.strokeOverride.standUpHeadLag,
+              quietEyeLock: state.strokeOverride.quietEyeLock,
+              cueLift: state.strokeOverride.cueLift,
+              handLift: state.strokeOverride.handLift,
+            }
+          : {}),
       });
     }
 
