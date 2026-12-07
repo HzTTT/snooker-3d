@@ -332,12 +332,6 @@ function checkSimDeterminism(rootDir: string, violations: Violation[]): void {
 // ---------------------------------------------------------------------------
 // 2. shader-composer
 // ---------------------------------------------------------------------------
-const SHADER_LEGACY_CAPS: Readonly<Record<string, { onBeforeCompile: number; customProgramCacheKey: number }>> = {
-  'src/render/avatarMesh.ts': { onBeforeCompile: 1, customProgramCacheKey: 1 },
-  'src/render/bridgeHand.ts': { onBeforeCompile: 1, customProgramCacheKey: 1 },
-  'src/render/refereeMesh.ts': { onBeforeCompile: 0, customProgramCacheKey: 0 },
-};
-
 function checkShaderComposer(rootDir: string, violations: Violation[]): void {
   const fix =
     'Use composeMaterialShader in src/render/shaderComposer.ts instead of assigning .onBeforeCompile or .customProgramCacheKey directly.';
@@ -347,53 +341,26 @@ function checkShaderComposer(rootDir: string, violations: Violation[]): void {
     const raw = fs.readFileSync(path.join(rootDir, relFile), 'utf8');
     const stripped = stripJsSource(raw, true);
 
-    const obcLines: number[] = [];
-    const cpkLines: number[] = [];
     const obcRe = /\.onBeforeCompile\s*=(?!=)/g;
     const cpkRe = /\.customProgramCacheKey\s*=(?!=)/g;
     let m: RegExpExecArray | null;
-    while ((m = obcRe.exec(stripped)) !== null) obcLines.push(lineOfOffset(stripped, m.index));
-    while ((m = cpkRe.exec(stripped)) !== null) cpkLines.push(lineOfOffset(stripped, m.index));
-
-    const cap = SHADER_LEGACY_CAPS[relFile];
-    if (!cap) {
-      for (const line of obcLines) {
-        violations.push({
-          rule: 'shader-composer',
-          file: relFile,
-          line,
-          detail: 'raw .onBeforeCompile assignment outside src/render/shaderComposer.ts',
-          fix,
-        });
-      }
-      for (const line of cpkLines) {
-        violations.push({
-          rule: 'shader-composer',
-          file: relFile,
-          line,
-          detail: 'raw .customProgramCacheKey assignment outside src/render/shaderComposer.ts',
-          fix,
-        });
-      }
-    } else {
-      if (obcLines.length > cap.onBeforeCompile) {
-        violations.push({
-          rule: 'shader-composer',
-          file: relFile,
-          line: obcLines[cap.onBeforeCompile],
-          detail: `legacy .onBeforeCompile count ${obcLines.length} exceeds ratchet cap ${cap.onBeforeCompile}`,
-          fix,
-        });
-      }
-      if (cpkLines.length > cap.customProgramCacheKey) {
-        violations.push({
-          rule: 'shader-composer',
-          file: relFile,
-          line: cpkLines[cap.customProgramCacheKey],
-          detail: `legacy .customProgramCacheKey count ${cpkLines.length} exceeds ratchet cap ${cap.customProgramCacheKey}`,
-          fix,
-        });
-      }
+    while ((m = obcRe.exec(stripped)) !== null) {
+      violations.push({
+        rule: 'shader-composer',
+        file: relFile,
+        line: lineOfOffset(stripped, m.index),
+        detail: 'raw .onBeforeCompile assignment outside src/render/shaderComposer.ts',
+        fix,
+      });
+    }
+    while ((m = cpkRe.exec(stripped)) !== null) {
+      violations.push({
+        rule: 'shader-composer',
+        file: relFile,
+        line: lineOfOffset(stripped, m.index),
+        detail: 'raw .customProgramCacheKey assignment outside src/render/shaderComposer.ts',
+        fix,
+      });
     }
   }
 }
@@ -401,12 +368,6 @@ function checkShaderComposer(rootDir: string, violations: Violation[]): void {
 // ---------------------------------------------------------------------------
 // 3. nan-safe-clamp
 // ---------------------------------------------------------------------------
-const CLAMP_LEGACY_CAPS: Readonly<Record<string, number>> = {
-  'src/render/avatarKinematics.ts': 1,
-  'src/render/refereeKinematics.ts': 1,
-  'src/render/avatarMesh.ts': 1,
-};
-
 function checkNanSafeClamp(rootDir: string, violations: Violation[]): void {
   const fix =
     'Import NaN-safe clamp / clamp01 from src/render/kinematicsMath.ts instead of defining an unguarded local clamp.';
@@ -448,8 +409,7 @@ function checkNanSafeClamp(rootDir: string, violations: Violation[]): void {
         body = block.body;
       } else {
         const semi = stripped.indexOf(';', bodyStart);
-        const nl = stripped.indexOf('\n', bodyStart);
-        const end = semi >= 0 && (nl < 0 || semi < nl) ? semi : nl >= 0 ? nl : stripped.length;
+        const end = semi >= 0 ? semi : Math.min(stripped.length, bodyStart + 240);
         body = stripped.slice(bodyStart, end);
       }
       const hasFiniteGuard = /\bisFinite\b/.test(body);
@@ -460,23 +420,12 @@ function checkNanSafeClamp(rootDir: string, violations: Violation[]): void {
     }
 
     hitLines.sort((a, b) => a - b);
-    const cap = CLAMP_LEGACY_CAPS[relFile];
-    if (cap === undefined) {
-      for (const line of hitLines) {
-        violations.push({
-          rule: 'nan-safe-clamp',
-          file: relFile,
-          line,
-          detail: 'unguarded local clamp/clamp01 implementation lacking Number.isFinite check',
-          fix,
-        });
-      }
-    } else if (hitLines.length > cap) {
+    for (const line of hitLines) {
       violations.push({
         rule: 'nan-safe-clamp',
         file: relFile,
-        line: hitLines[cap],
-        detail: `legacy unguarded clamp count ${hitLines.length} exceeds ratchet cap ${cap}`,
+        line,
+        detail: 'unguarded local clamp/clamp01 implementation lacking Number.isFinite check',
         fix,
       });
     }
@@ -489,44 +438,32 @@ function checkNanSafeClamp(rootDir: string, violations: Violation[]): void {
 interface ConstantOwnerSpec {
   readonly canonicalFile: string;
   readonly canonicalSymbol: string;
-  readonly legacyCaps: Readonly<Record<string, number>>;
 }
 
 const CANONICAL_CONSTANTS: Readonly<Record<string, ConstantOwnerSpec>> = {
   FLOOR_Y: {
     canonicalFile: 'shared/constants.ts',
     canonicalSymbol: 'FLOOR_Y',
-    legacyCaps: {
-      'src/render/roomMesh.ts': 1,
-      'tools/build-referee-glb.mjs': 1,
-    },
   },
   CHALK_CUBE_SIZE: {
     canonicalFile: 'shared/constants.ts',
     canonicalSymbol: 'CHALK_CUBE_SIZE',
-    legacyCaps: {},
   },
   CHALK_CUBE_DIM: {
     canonicalFile: 'shared/constants.ts',
     canonicalSymbol: 'CHALK_CUBE_SIZE',
-    legacyCaps: {
-      'src/render/avatarMesh.ts': 1,
-    },
   },
   ARMCHAIR_Z: {
     canonicalFile: 'src/game/smartZones.ts',
     canonicalSymbol: 'ARMCHAIR_Z',
-    legacyCaps: {},
   },
   SIDE_TABLE_XS: {
     canonicalFile: 'src/game/smartZones.ts',
     canonicalSymbol: 'SIDE_TABLE_XS',
-    legacyCaps: {},
   },
   SIDE_TABLE_Z: {
     canonicalFile: 'src/game/smartZones.ts',
     canonicalSymbol: 'SIDE_TABLE_Z',
-    legacyCaps: {},
   },
 };
 
@@ -549,40 +486,18 @@ function checkCanonicalConstants(rootDir: string, violations: Violation[]): void
   for (const relFile of files) {
     const raw = fs.readFileSync(path.join(rootDir, relFile), 'utf8');
     const stripped = stripJsSource(raw, true);
-    const countsByName = new Map<string, number[]>();
     let m: RegExpExecArray | null;
     while ((m = declRe.exec(stripped)) !== null) {
       const name = m[1];
       const spec = CANONICAL_CONSTANTS[name];
       if (!spec || relFile === spec.canonicalFile) continue;
-      const arr = countsByName.get(name) ?? [];
-      arr.push(lineOfOffset(stripped, m.index));
-      countsByName.set(name, arr);
-    }
-
-    for (const [name, lines] of countsByName) {
-      const spec = CANONICAL_CONSTANTS[name];
-      const cap = spec.legacyCaps[relFile];
-      const fix = `Import ${spec.canonicalSymbol} from ${spec.canonicalFile} instead of re-declaring ${name}.`;
-      if (cap === undefined) {
-        for (const line of lines) {
-          violations.push({
-            rule: 'canonical-constants',
-            file: relFile,
-            line,
-            detail: `local re-declaration of ${name} outside ${spec.canonicalFile}`,
-            fix,
-          });
-        }
-      } else if (lines.length > cap) {
-        violations.push({
-          rule: 'canonical-constants',
-          file: relFile,
-          line: lines[cap],
-          detail: `legacy ${name} re-declaration count ${lines.length} exceeds ratchet cap ${cap}`,
-          fix,
-        });
-      }
+      violations.push({
+        rule: 'canonical-constants',
+        file: relFile,
+        line: lineOfOffset(stripped, m.index),
+        detail: `local re-declaration of ${name} outside ${spec.canonicalFile}`,
+        fix: `Import ${spec.canonicalSymbol} from ${spec.canonicalFile} instead of re-declaring ${name}.`,
+      });
     }
   }
 }

@@ -10,7 +10,7 @@ Run this exact command before opening a PR or marking work done (matches `.githu
 npm run typecheck && npm run check && npm test && npm run audit && npm run build
 ```
 
-- `npm run typecheck`: TypeScript type check (`tsc --noEmit -p tsconfig.json`).
+- `npm run typecheck`: TypeScript type check (`tsc --noEmit -p tsconfig.json`, with `strict: true` and `noUnusedLocals: true`).
 - `npm run check`: Static invariant checker (`node tools/check-invariants.ts`, 8 repo-wide rules; accepts `--root <dir>`).
 - `npm test`: Full Node unit/integration test suite (`node --test "tests/**/*.test.ts"`).
 - `npm run audit`: Headless 3D geometry & kinematics audits (`tools/audit-avatar.ts`, `tools/audit-hand.ts`, `tools/audit-referee.ts`).
@@ -38,17 +38,6 @@ npm run typecheck && npm run check && npm test && npm run audit && npm run build
 | **Exhaustive mode capabilities & collision-free keybindings** (no duplicated `exam \|\| ghost \|\| daily` predicates; single keybinding table) | **L1 Architecture + L2 Type + L3 Tests**: `MODE_CAPABILITIES`, `KEYBINDINGS`, `tests/keybindings.test.ts`, `tests/session.test.ts` | `MODE_CAPABILITIES` (`src/game/types.ts`); `KEYBINDINGS` (`src/game/keybindings.ts`) |
 | **Deterministic, DI-driven tests** (no raw `Promise(setTimeout)` sleeps, no unseeded `LocalSession('ai')`, no `as unknown as {` private-field poking) | **L1 Test Seams + L2 Static Check**: `npm run check` rule `test-hygiene` | `t.mock.timers.enable(...)`, `makeSeededRng` / `strokeFor` / `sparseSnooker` (`tests/helpers.ts`), `LobbyHooks.createMatch` (`server/lobby.ts`) |
 | **Staging preflight & CI parity** (every server/shared entry module must cleanly `import()` on Node 24) | **L2 CI Gate**: `.github/workflows/ci.yml`, `.github/workflows/deploy.yml` | `package.json` scripts (`typecheck`, `check`, `test`, `audit`, `build`) |
-
-## Time-Boxed Legacy Ratchet Exceptions
-
-The files below were frozen due to concurrent uncommitted digital-human WIP during `/correct` hardening. Ratchet caps in `tools/check-invariants.ts` strictly forbid increasing counts or adding new files; remove each exception as soon as the digital-human WIP lands. **Do not extend expiry dates or raise caps without explicit human approval.**
-
-| Check / Gate | Frozen Legacy Files & Current Cap | Expiry Date | Required Follow-Up After WIP Lands |
-| --- | --- | --- | --- |
-| `shader-composer` (`tools/check-invariants.ts`) | `src/render/avatarMesh.ts` (`onBeforeCompile`: 1, `customProgramCacheKey`: 1); `src/render/bridgeHand.ts` (`1`, `1`); `src/render/refereeMesh.ts` (`0`, `0`) | `2026-12-31` | Migrate `avatarMesh.ts`, `bridgeHand.ts`, and WIP `skinningShaders.ts` onto `composeMaterialShader`, then delete `SHADER_LEGACY_CAPS`. |
-| `nan-safe-clamp` (`tools/check-invariants.ts`) | `src/render/avatarKinematics.ts` (`1`); `src/render/refereeKinematics.ts` (`1`); `src/render/avatarMesh.ts` (`1`) | `2026-12-31` | Replace local `clamp`/`clamp01` in those 3 files (plus WIP `facialGaze.ts`, `humanoidAnimator.ts`, `skinningShaders.ts`) with imports from `src/render/kinematicsMath.ts`, then delete `CLAMP_LEGACY_CAPS`. |
-| `canonical-constants` (`tools/check-invariants.ts`) | `src/render/roomMesh.ts` (`FLOOR_Y`: 1); `src/render/avatarMesh.ts` (`CHALK_CUBE_DIM`: 1); `tools/build-referee-glb.mjs` (`FLOOR_Y`: 1) | `2026-12-31` | Import `FLOOR_Y` and `CHALK_CUBE_SIZE` from `shared/constants.ts` (and remove obsolete `build-referee-glb.mjs`), then empty `legacyCaps`. |
-| `tsconfig.json` (`"noUnusedLocals": false`) | `src/game/app.ts:439` (`rivalPoseFresh`); `src/render/avatarKinematics.ts:815` (`emoteWeight`) | `2026-12-31` | All 11 non-WIP files are already clean. Remove these 2 unused locals once WIP lands and flip `"noUnusedLocals": true` in `tsconfig.json`. |
 
 ## Judgment Calls (Not Mechanically Enforceable)
 
