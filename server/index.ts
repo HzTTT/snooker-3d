@@ -21,6 +21,7 @@ import {
 import { WS_CLOSE_REPLACED } from '../shared/protocol.ts';
 import { Lobby } from './lobby.ts';
 import type { Conn, LobbyHooks } from './lobby.ts';
+import { SweepRegistry, SweepableRateLimiter } from './rateLimiter.ts';
 import { ProfileStore } from './store.ts';
 
 const PORT = Number(process.env.PORT ?? 8787);
@@ -52,7 +53,12 @@ const MAX_MESSAGE_BYTES = 8 * 1024;
 const HEARTBEAT_MS = 30_000;
 const MAX_API_BODY_BYTES = 16 * 1024;
 const MAX_API_DISCARD_BYTES = 256 * 1024;
+const DEFAULT_BODY_READ_TIMEOUT_MS = 10_000;
 const MAX_LEADERBOARD_LIMIT = 200;
+const DEFAULT_API_RATE_WINDOW_MS = 60_000;
+const DEFAULT_API_RATE_MAX_REQUESTS = 240;
+const DEFAULT_API_RATE_MAX_ENTRIES = 10_000;
+const MAX_ETIQUETTE_LIMITER_ENTRIES = 10_000;
 
 interface Entry {
   mtimeMs: number;
@@ -62,12 +68,20 @@ interface Entry {
 
 type JsonBodyResult =
   | { ok: true; value: unknown }
-  | { ok: false; status: 400 | 413; error: string; closeConnection?: boolean };
+  | { ok: false; status: 400 | 408 | 413; error: string; closeConnection?: boolean };
+
+export interface ApiRateLimitConfig {
+  readonly windowMs?: number;
+  readonly maxRequests?: number;
+  readonly maxEntries?: number;
+}
 
 export interface AppServerOptions {
   dataDir?: string;
   distDir?: string;
   now?: () => number;
+  apiRateLimit?: ApiRateLimitConfig;
+  bodyReadTimeoutMs?: number;
 }
 
 export interface AppServer {
@@ -97,7 +111,14 @@ function decodeSegment(raw: string): string | null {
   }
 }
 
-function readJsonBody(req: IncomingMessage): Promise<JsonBodyResult> {
+function extractClientIp(req: IncomingMessage): string {
+  return req.socket?.remoteAddress ?? 'unknown';
+}
+
+export function readJsonBody(
+  req: IncomingMessage,
+  timeoutMs: number = DEFAULT_BODY_READ_TIMEOUT_MS,
+): Promise<JsonBodyResult> {
   return new Promise((resolveBody) => {
     const chunks: Buffer[] = [];
     let total = 0;
@@ -107,11 +128,18 @@ function readJsonBody(req: IncomingMessage): Promise<JsonBodyResult> {
     const finish = (result: JsonBodyResult): void => {
       if (done) return;
       done = true;
+      clearTimeout(timer);
       req.removeListener('data', onData);
       req.removeListener('end', onEnd);
       req.removeListener('error', onError);
+      req.removeListener('close', onClose);
       resolveBody(result);
     };
+
+    const timer = setTimeout(() => {
+      finish({ ok: false, status: 408, error: 'request_timeout', closeConnection: true });
+    }, Math.max(1, timeoutMs));
+    timer.unref?.();
 
     const onData = (chunk: Buffer | string): void => {
       const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
@@ -144,9 +172,16 @@ function readJsonBody(req: IncomingMessage): Promise<JsonBodyResult> {
       finish({ ok: false, status: 400, error: 'invalid_json' });
     };
 
+    const onClose = (): void => {
+      if (!req.complete) {
+        finish({ ok: false, status: 400, error: 'request_aborted', closeConnection: true });
+      }
+    };
+
     req.on('data', onData);
     req.on('end', onEnd);
     req.on('error', onError);
+    req.on('close', onClose);
   });
 }
 
@@ -283,6 +318,15 @@ function recordHttpEtiquetteUsage(
   if (outcome === 'acknowledged') {
     ackTimestamps.push(currentNow);
   }
+  if (!existing && limiter.size >= MAX_ETIQUETTE_LIMITER_ENTRIES) {
+    pruneHttpEtiquetteLimiter(limiter, currentNow);
+    while (limiter.size >= MAX_ETIQUETTE_LIMITER_ENTRIES) {
+      const oldestKey = limiter.keys().next().value;
+      if (oldestKey === undefined) break;
+      limiter.delete(oldestKey);
+    }
+  }
+  limiter.delete(userKey);
   limiter.set(userKey, {
     lastAt: currentNow,
     allTimestamps,
@@ -298,16 +342,31 @@ async function serveApi(
   lobby: Lobby,
   now: () => number,
   httpEtiquetteLimiter: Map<string, HttpEtiquetteWindow>,
+  apiMutationLimiter: SweepableRateLimiter,
+  bodyReadTimeoutMs: number,
 ): Promise<void> {
   const parts = url.pathname.slice(1).split('/');
   const method = req.method ?? '';
+
+  const enforceMutationRateLimit = (): boolean => {
+    const ip = extractClientIp(req);
+    if (!apiMutationLimiter.allow(ip, now())) {
+      sendJson(res, 429, {
+        error: 'rate_limited',
+        message: '请求过于频繁，请稍后再试',
+      });
+      return false;
+    }
+    return true;
+  };
 
   if (parts.length === 3 && parts[1] === 'auth' && parts[2] === 'login') {
     if (method !== 'POST') {
       sendJson(res, 405, { error: 'method_not_allowed' });
       return;
     }
-    const body = await readJsonBody(req);
+    if (!enforceMutationRateLimit()) return;
+    const body = await readJsonBody(req, bodyReadTimeoutMs);
     if (!body.ok) {
       sendJson(res, body.status, { error: body.error }, body.closeConnection);
       return;
@@ -370,12 +429,13 @@ async function serveApi(
       sendJson(res, 405, { error: 'method_not_allowed' });
       return;
     }
+    if (!enforceMutationRateLimit()) return;
     const username = decodeSegment(parts[2]);
     if (username === null || !normalizeUsername(username)) {
       sendJson(res, 400, { error: 'invalid_username' });
       return;
     }
-    const body = await readJsonBody(req);
+    const body = await readJsonBody(req, bodyReadTimeoutMs);
     if (!body.ok) {
       sendJson(res, body.status, { error: body.error }, body.closeConnection);
       return;
@@ -396,12 +456,13 @@ async function serveApi(
       sendJson(res, 405, { error: 'method_not_allowed' });
       return;
     }
+    if (!enforceMutationRateLimit()) return;
     const username = decodeSegment(parts[2]);
     if (username === null || !normalizeUsername(username)) {
       sendJson(res, 400, { error: 'invalid_username' });
       return;
     }
-    const body = await readJsonBody(req);
+    const body = await readJsonBody(req, bodyReadTimeoutMs);
     if (!body.ok) {
       sendJson(res, body.status, { error: body.error }, body.closeConnection);
       return;
@@ -436,6 +497,7 @@ async function serveApi(
       sendJson(res, 405, { error: 'method_not_allowed' });
       return;
     }
+    if (!enforceMutationRateLimit()) return;
     const username = decodeSegment(parts[2]);
     const normalized = username !== null ? normalizeUsername(username) : null;
     if (username === null || !normalized) {
@@ -447,7 +509,7 @@ async function serveApi(
       sendJson(res, 404, { error: 'not_found' });
       return;
     }
-    const body = await readJsonBody(req);
+    const body = await readJsonBody(req, bodyReadTimeoutMs);
     if (!body.ok) {
       sendJson(res, body.status, { error: body.error }, body.closeConnection);
       return;
@@ -499,9 +561,22 @@ async function serveApi(
 export function createAppServer(options: AppServerOptions = {}): AppServer {
   const distDir = options.distDir ?? DEFAULT_DIST;
   const now = options.now ?? Date.now;
+  const bodyReadTimeoutMs = options.bodyReadTimeoutMs ?? DEFAULT_BODY_READ_TIMEOUT_MS;
   const store = new ProfileStore(options.dataDir ?? DEFAULT_DATA_DIR, now);
   const lobby = new Lobby(now, createProgressionHooks(store));
+  const sweepRegistry = new SweepRegistry();
   const httpEtiquetteLimiter = new Map<string, HttpEtiquetteWindow>();
+  sweepRegistry.register({
+    prune(ts) {
+      pruneHttpEtiquetteLimiter(httpEtiquetteLimiter, ts);
+    },
+  });
+  const apiMutationLimiter = new SweepableRateLimiter({
+    windowMs: options.apiRateLimit?.windowMs ?? DEFAULT_API_RATE_WINDOW_MS,
+    maxRequests: options.apiRateLimit?.maxRequests ?? DEFAULT_API_RATE_MAX_REQUESTS,
+    maxEntries: options.apiRateLimit?.maxEntries ?? DEFAULT_API_RATE_MAX_ENTRIES,
+    registry: sweepRegistry,
+  });
   const files = new Map<string, Entry>();
 
   async function load(filePath: string): Promise<Entry | null> {
@@ -534,7 +609,17 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
 
     if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
-      await serveApi(req, res, url, store, lobby, now, httpEtiquetteLimiter);
+      await serveApi(
+        req,
+        res,
+        url,
+        store,
+        lobby,
+        now,
+        httpEtiquetteLimiter,
+        apiMutationLimiter,
+        bodyReadTimeoutMs,
+      );
       return;
     }
 
@@ -648,7 +733,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
   const sweepTimer = setInterval(() => {
     lobby.sweep();
-    pruneHttpEtiquetteLimiter(httpEtiquetteLimiter, now());
+    sweepRegistry.sweepAll(now());
   }, 60_000);
   sweepTimer.unref();
   const etiquetteTickTimer = setInterval(() => lobby.tick(), 350);

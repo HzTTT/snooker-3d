@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 
 import {
@@ -1061,7 +1063,24 @@ test('boundary parsers validate all v2 ProgressEvent kinds, loadout patches, var
   assert.deepEqual(parseStoredProfile(serialized), progressed);
   assert.equal(parseStoredProfile({ ...serialized, schemaVersion: 99 }), null);
   assert.equal(parseStoredProfile({ ...serialized, economy: { ...serialized.economy, chips: -5 } }), null);
-  assert.equal(parseStoredProfile({ ...serialized, loadout: { ...serialized.loadout, breakCue: 'laser' } }), null);
+  // Retired/unknown string loadout IDs gracefully fall back to DEFAULT_LOADOUT; non-string corrupt values still reject
+  const retiredBreak = parseStoredProfile({ ...serialized, loadout: { ...serialized.loadout, breakCue: 'laser' } });
+  assert.ok(retiredBreak !== null);
+  assert.equal(retiredBreak.loadout.breakCue, DEFAULT_LOADOUT.breakCue);
+  assert.equal(parseStoredProfile({ ...serialized, loadout: { ...serialized.loadout, breakCue: 123 } }), null);
+  // examBest.bestScore > 100 is rejected consistently with parseProgressEvent
+  assert.equal(
+    parseStoredProfile({
+      ...serialized,
+      economy: {
+        ...serialized.economy,
+        examBest: {
+          bu_straight_stop: { bestScore: 101, bestGrade: 'master', attempts: 1, updatedAt: 1000 },
+        },
+      },
+    }),
+    null,
+  );
 });
 
 test('non-official exam/ghost/daily shots never pollute career stats, breaks, centuries, 147s, TPA, or gear unlocks', () => {
@@ -1375,4 +1394,51 @@ test('authoritative progress validation rejects amount:0 maintenance, insufficie
       aiDifficulty: 'club',
     }) !== null,
   );
+});
+
+test('frozen v1 and v2 golden profile fixtures migrate cleanly with missing variants and retired loadout IDs', () => {
+  const fixtureDir = join(import.meta.dirname, 'fixtures');
+
+  // 1. Frozen v1 legacy fixture
+  const v1Raw = JSON.parse(readFileSync(join(fixtureDir, 'profile-v1-legacy.json'), 'utf8')) as unknown;
+  const v1 = parseStoredProfile(v1Raw);
+  assert.ok(v1 !== null, 'frozen v1 fixture must parse cleanly');
+  assert.equal(v1.schemaVersion, PROFILE_SCHEMA_VERSION);
+  assert.equal(v1.username, 'LegacyV1Ace');
+  assert.equal(v1.stats.totalPots, 88);
+  assert.equal(v1.stats.bestSnookerBreak, 108);
+  assert.equal(v1.loadout.bridgeAccessory, 'none', 'retired bridgeAccessory:cigarette falls back to none');
+  assert.equal(v1.loadout.breakCue, DEFAULT_LOADOUT.breakCue);
+  assert.equal(v1.stats.ratings.online.cards.rating, INITIAL_RATING);
+  assert.equal(v1.stats.ratings.ai.cards.rating, INITIAL_RATING);
+  assert.ok(v1.unlockedAchievements.break_25 !== undefined, 'legacy half_century maps to break_25');
+  assert.ok(v1.unlockedAchievements.first_win !== undefined, 'legacy online_victor maps to first_win');
+
+  // 2. Frozen v2 pre-cards fixture with missing ratings.cards and retired loadout IDs
+  const v2Raw = JSON.parse(readFileSync(join(fixtureDir, 'profile-v2-pre-cards.json'), 'utf8')) as Record<string, unknown>;
+  const v2 = parseStoredProfile(v2Raw);
+  assert.ok(v2 !== null, 'frozen v2 pre-cards fixture must parse cleanly');
+  assert.equal(v2.username, 'PreCardsPro');
+  assert.equal(v2.economy.chips, 760);
+  assert.equal(v2.economy.examBest.bu_straight_stop?.bestScore, 94);
+  assert.equal(v2.stats.ratings.online.snooker.rating, 1164);
+  assert.equal(v2.stats.ratings.online.cards.rating, INITIAL_RATING, 'missing cards rating defaults cleanly');
+  assert.equal(v2.stats.ratings.ai.cards.rating, INITIAL_RATING);
+  assert.equal(v2.loadout.cueStyle, DEFAULT_LOADOUT.cueStyle, 'retired cueStyle falls back to DEFAULT_LOADOUT');
+  assert.equal(v2.loadout.restStyle, DEFAULT_LOADOUT.restStyle, 'retired restStyle falls back to DEFAULT_LOADOUT');
+  assert.equal(v2.loadout.bridgeAccessory, DEFAULT_LOADOUT.bridgeAccessory);
+  assert.equal(v2.loadout.cigaretteId, DEFAULT_LOADOUT.cigaretteId);
+  assert.equal(v2.loadout.tipId, 'soft_spin', 'valid owned tipId preserved');
+  assert.equal(v2.loadout.chalkId, 'master_green', 'valid owned chalkId preserved');
+
+  // 3. Removing ANY variant key from ratings (not just 'cards') defaults cleanly via GAME_VARIANTS
+  const partialRatings = JSON.parse(JSON.stringify(v2Raw)) as {
+    stats: { ratings: { online: Record<string, unknown>; ai: Record<string, unknown> } };
+  };
+  delete partialRatings.stats.ratings.online.chase4;
+  delete partialRatings.stats.ratings.ai.chase6;
+  const migratedPartial = parseStoredProfile(partialRatings);
+  assert.ok(migratedPartial !== null, 'missing arbitrary variant keys must default cleanly');
+  assert.equal(migratedPartial.stats.ratings.online.chase4.rating, INITIAL_RATING);
+  assert.equal(migratedPartial.stats.ratings.ai.chase6.rating, INITIAL_RATING);
 });

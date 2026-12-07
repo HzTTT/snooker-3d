@@ -4035,15 +4035,11 @@ function parseRatingBook(raw: unknown): RatingBook | null {
       const on = parseDisciplineRating(rawOn);
       if (!on) return null;
       book.online[v] = on;
-    } else if (v !== 'cards') {
-      return null;
     }
     if (rawAi !== undefined) {
       const ai = parseDisciplineRating(rawAi);
       if (!ai) return null;
       book.ai[v] = ai;
-    } else if (v !== 'cards') {
-      return null;
     }
   }
   return book;
@@ -4117,7 +4113,7 @@ function parseStoredEconomy(raw: unknown): UserEconomy | null {
     if (v === undefined) continue;
     if (!isExamId(k) || !isRecord(v)) return null;
     if (
-      !isNonNegInt(v.bestScore, 200) ||
+      !isNonNegInt(v.bestScore, 100) ||
       !isExamGrade(v.bestGrade) ||
       !isNonNegInt(v.attempts, STAT_MAX) ||
       typeof v.updatedAt !== 'number' ||
@@ -4360,52 +4356,50 @@ export function parseStoredProfile(raw: unknown): UserProfile | null {
   }
 
   if (!isRecord(raw.loadout)) return null;
-  const rawAccessory = raw.loadout.bridgeAccessory === 'cigarette' ? 'none' : raw.loadout.bridgeAccessory;
+  const parseStoredLoadoutSlot = <T extends string>(
+    value: unknown,
+    guard: (v: unknown) => v is T,
+    fallback: T,
+  ): T | null => {
+    if (value === undefined) return fallback;
+    if (typeof value !== 'string') return null;
+    return guard(value) ? value : fallback;
+  };
+  const cueStyle = parseStoredLoadoutSlot(raw.loadout.cueStyle, isCueStyleId, DEFAULT_LOADOUT.cueStyle);
+  const bridgeAccessory = parseStoredLoadoutSlot(
+    raw.loadout.bridgeAccessory,
+    isHandAccessoryId,
+    DEFAULT_LOADOUT.bridgeAccessory,
+  );
+  const handGesture = parseStoredLoadoutSlot(
+    raw.loadout.handGesture,
+    isHandGestureId,
+    DEFAULT_LOADOUT.handGesture,
+  );
+  const breakCue = parseStoredLoadoutSlot(raw.loadout.breakCue, isBreakCueId, DEFAULT_LOADOUT.breakCue);
+  const tipId = parseStoredLoadoutSlot(raw.loadout.tipId, isCueTipId, DEFAULT_LOADOUT.tipId);
+  const chalkId = parseStoredLoadoutSlot(raw.loadout.chalkId, isChalkBrandId, DEFAULT_LOADOUT.chalkId);
+  const restStyle = parseStoredLoadoutSlot(raw.loadout.restStyle, isRestStyleId, DEFAULT_LOADOUT.restStyle);
+  const clothStyle = parseStoredLoadoutSlot(raw.loadout.clothStyle, isClothStyleId, DEFAULT_LOADOUT.clothStyle);
+  const cigaretteId = parseStoredLoadoutSlot(
+    raw.loadout.cigaretteId,
+    isCigaretteBrandId,
+    DEFAULT_LOADOUT.cigaretteId ?? DEFAULT_CIGARETTE_ID,
+  );
+
   if (
-    !isCueStyleId(raw.loadout.cueStyle) ||
-    !isHandAccessoryId(rawAccessory) ||
-    !isHandGestureId(raw.loadout.handGesture)
+    !cueStyle ||
+    !bridgeAccessory ||
+    !handGesture ||
+    !breakCue ||
+    !tipId ||
+    !chalkId ||
+    !restStyle ||
+    !clothStyle ||
+    !cigaretteId
   ) {
     return null;
   }
-  const breakCue =
-    raw.loadout.breakCue === undefined
-      ? DEFAULT_LOADOUT.breakCue
-      : isBreakCueId(raw.loadout.breakCue)
-        ? raw.loadout.breakCue
-        : null;
-  const tipId =
-    raw.loadout.tipId === undefined
-      ? DEFAULT_LOADOUT.tipId
-      : isCueTipId(raw.loadout.tipId)
-        ? raw.loadout.tipId
-        : null;
-  const chalkId =
-    raw.loadout.chalkId === undefined
-      ? DEFAULT_LOADOUT.chalkId
-      : isChalkBrandId(raw.loadout.chalkId)
-        ? raw.loadout.chalkId
-        : null;
-  const restStyle =
-    raw.loadout.restStyle === undefined
-      ? DEFAULT_LOADOUT.restStyle
-      : isRestStyleId(raw.loadout.restStyle)
-        ? raw.loadout.restStyle
-        : null;
-  const clothStyle =
-    raw.loadout.clothStyle === undefined
-      ? DEFAULT_LOADOUT.clothStyle
-      : isClothStyleId(raw.loadout.clothStyle)
-        ? raw.loadout.clothStyle
-        : null;
-  const cigaretteId =
-    raw.loadout.cigaretteId === undefined
-      ? DEFAULT_LOADOUT.cigaretteId
-      : isCigaretteBrandId(raw.loadout.cigaretteId)
-        ? raw.loadout.cigaretteId
-        : null;
-
-  if (!breakCue || !tipId || !chalkId || !restStyle || !clothStyle || !cigaretteId) return null;
 
   if (!Array.isArray(raw.recentRecordIds)) return null;
   const recentRecordIds: string[] = [];
@@ -4487,14 +4481,14 @@ export function parseStoredProfile(raw: unknown): UserProfile | null {
     unlockedAchievements,
     achievementTiers,
     loadout: {
-      cueStyle: raw.loadout.cueStyle,
+      cueStyle,
       breakCue,
       tipId,
       chalkId,
       restStyle,
       clothStyle,
-      bridgeAccessory: rawAccessory,
-      handGesture: raw.loadout.handGesture,
+      bridgeAccessory,
+      handGesture,
       cigaretteId,
     },
     sportsmanship,

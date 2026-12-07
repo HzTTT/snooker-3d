@@ -1,0 +1,130 @@
+{
+  "schemaVersion": 2,
+  "key": "precardspro",
+  "username": "PreCardsPro",
+  "createdAt": 1710000000000,
+  "updatedAt": 1710500000000,
+  "stats": {
+    "totalShots": 220,
+    "totalPots": 135,
+    "practiceShots": 40,
+    "matchesPlayed": 18,
+    "wins": 12,
+    "losses": 6,
+    "framesWon": 32,
+    "framesLost": 18,
+    "aiWins": 7,
+    "aiLosses": 3,
+    "onlineWins": 5,
+    "onlineLosses": 3,
+    "proAiWins": 2,
+    "currentWinStreak": 2,
+    "bestWinStreak": 4,
+    "bestSnookerBreak": 84,
+    "bestPotStreak": 9,
+    "cleanFramesWon": 5,
+    "bigGolds": 2,
+    "smallGolds": 1,
+    "goldenBreaks": 1,
+    "centuries": 0,
+    "maximum147s": 0,
+    "totalClearances": 1,
+    "bankPots": 4,
+    "plantPots": 3,
+    "longPotsMade": 12,
+    "longPotAttempts": 20,
+    "thinCutPots": 6,
+    "kickEscapes": 2,
+    "snookersLaid": 5,
+    "snookersEscaped": 3,
+    "powerScrews": 7,
+    "respotBlackWins": 1,
+    "comebackSnookerWins": 0,
+    "freeBallPots": 1,
+    "safetyAttempts": 15,
+    "safetySuccesses": 11,
+    "tpaMade": 90,
+    "tpaErrors": 25,
+    "bestMatchTpa": 875,
+    "proTableWins": 2,
+    "ghostWins": 3,
+    "bestGhostStreak": 2,
+    "dailyClears": 2,
+    "tourTitles": 1,
+    "variantsPlayed": ["snooker", "chinese8", "chase9"],
+    "rating": 1164,
+    "ratings": {
+      "online": {
+        "snooker": { "rating": 1164, "rd": 240, "robustness": 6, "wins": 4, "losses": 2 },
+        "chinese8": { "rating": 1080, "rd": 295, "robustness": 2, "wins": 1, "losses": 1 },
+        "chase9": { "rating": 1000, "rd": 350, "robustness": 0, "wins": 0, "losses": 0 },
+        "chase6": { "rating": 1000, "rd": 350, "robustness": 0, "wins": 0, "losses": 0 },
+        "chase4": { "rating": 1000, "rd": 350, "robustness": 0, "wins": 0, "losses": 0 }
+      },
+      "ai": {
+        "snooker": { "rating": 1120, "rd": 260, "robustness": 5, "wins": 4, "losses": 1 },
+        "chinese8": { "rating": 1045, "rd": 290, "robustness": 3, "wins": 2, "losses": 1 },
+        "chase9": { "rating": 1020, "rd": 322, "robustness": 2, "wins": 1, "losses": 1 },
+        "chase6": { "rating": 1000, "rd": 350, "robustness": 0, "wins": 0, "losses": 0 },
+        "chase4": { "rating": 1000, "rd": 350, "robustness": 0, "wins": 0, "losses": 0 }
+      }
+    }
+  },
+  "economy": {
+    "chips": 760,
+    "lifetimeEarned": 1400,
+    "lifetimeSpent": 1140,
+    "orderOfMerit": 450,
+    "chalkCondition": 86,
+    "tipHealth": 92,
+    "ownedItems": ["tip:soft_spin", "chalk:master_green"],
+    "trophies": ["club_cup"],
+    "examBest": {
+      "bu_straight_stop": {
+        "bestScore": 94,
+        "bestGrade": "master",
+        "attempts": 3,
+        "updatedAt": 1710200000000
+      }
+    },
+    "ghostWinsById": { "ghost9": 3 },
+    "dailyHistory": {
+      "2026-06-01": {
+        "shotsTaken": 9,
+        "grade": "gold",
+        "cleared": true,
+        "completedAt": 1710300000000
+      }
+    },
+    "activeTour": null
+  },
+  "unlockedAchievements": {
+    "first_pot": 1710000100000,
+    "tour_champion": 1710400000000
+  },
+  "achievementTiers": {
+    "first_pot": "gold",
+    "tour_champion": "gold"
+  },
+  "loadout": {
+    "cueStyle": "retired_dragon_cue",
+    "breakCue": "house_break",
+    "tipId": "soft_spin",
+    "chalkId": "master_green",
+    "restStyle": "retired_jade_rest",
+    "clothStyle": "variant_default",
+    "bridgeAccessory": "cigarette",
+    "handGesture": "classic-open",
+    "cigaretteId": "retired_cigar_id"
+  },
+  "sportsmanship": {
+    "rating": 86,
+    "tier": "A",
+    "flukesTotal": 4,
+    "flukesAcknowledged": 4,
+    "flukesSnubbed": 0,
+    "recentSnubStreak": 0,
+    "cleanMatchStreak": 3
+  },
+  "recentRecordIds": ["v2:match:1", "v2:tour:r2"]
+}

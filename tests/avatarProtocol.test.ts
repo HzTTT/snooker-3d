@@ -361,8 +361,8 @@ test('Lobby syncs cueStyle loadout on create, join, and loadout updates and enfo
   assert.equal(b.inbox.length, 0);
 
   say(lobby, a, { t: 'emote', emote: 'hurry' });
-  assert.deepEqual(a.take('emote'), { t: 'emote', seat: 0, emote: 'hurry', ts: 5_000_000 });
-  assert.deepEqual(b.take('emote'), { t: 'emote', seat: 0, emote: 'hurry', ts: 5_000_000 });
+  assert.deepEqual(a.take('emote'), { t: 'emote', seat: 0, emote: 'hurry', ts: 5_000_000, serverNow: 5_000_000 });
+  assert.deepEqual(b.take('emote'), { t: 'emote', seat: 0, emote: 'hurry', ts: 5_000_000, serverNow: 5_000_000 });
 
   clock.now += EMOTE_COOLDOWN_MS - 1;
   say(lobby, a, { t: 'emote', emote: 'taunt' });
@@ -370,13 +370,25 @@ test('Lobby syncs cueStyle loadout on create, join, and loadout updates and enfo
   assert.equal(b.inbox.length, 0);
 
   say(lobby, b, { t: 'emote', emote: 'applaud' });
-  assert.deepEqual(a.take('emote'), { t: 'emote', seat: 1, emote: 'applaud', ts: clock.now });
-  assert.deepEqual(b.take('emote'), { t: 'emote', seat: 1, emote: 'applaud', ts: clock.now });
+  assert.deepEqual(a.take('emote'), { t: 'emote', seat: 1, emote: 'applaud', ts: clock.now, serverNow: clock.now });
+  assert.deepEqual(b.take('emote'), { t: 'emote', seat: 1, emote: 'applaud', ts: clock.now, serverNow: clock.now });
 
   clock.now += 1;
   say(lobby, a, { t: 'emote', emote: 'shrug' });
-  assert.deepEqual(a.take('emote'), { t: 'emote', seat: 0, emote: 'shrug', ts: 5_000_000 + EMOTE_COOLDOWN_MS });
-  assert.deepEqual(b.take('emote'), { t: 'emote', seat: 0, emote: 'shrug', ts: 5_000_000 + EMOTE_COOLDOWN_MS });
+  assert.deepEqual(a.take('emote'), {
+    t: 'emote',
+    seat: 0,
+    emote: 'shrug',
+    ts: 5_000_000 + EMOTE_COOLDOWN_MS,
+    serverNow: 5_000_000 + EMOTE_COOLDOWN_MS,
+  });
+  assert.deepEqual(b.take('emote'), {
+    t: 'emote',
+    seat: 0,
+    emote: 'shrug',
+    ts: 5_000_000 + EMOTE_COOLDOWN_MS,
+    serverNow: 5_000_000 + EMOTE_COOLDOWN_MS,
+  });
 });
 
 test('LocalSession assigns distinct AI cueStyles, supports sendLoadout, and enforces local sendEmote cooldown', (t) => {
@@ -764,7 +776,7 @@ test('OnlineSession throttles same-activity presence, flushes activity changes i
     emitServer({ t: 'presence', seat: 1, p: pChalk });
     assert.deepEqual(presences, [{ seat: 1, p: pChalk }]);
 
-    emitServer({ t: 'emote', seat: 1, emote: 'hurry', ts: 42_000 });
+    emitServer({ t: 'emote', seat: 1, emote: 'hurry', ts: 42_000, serverNow: 42_000 });
     assert.deepEqual(emotes, [{ seat: 1, emote: 'hurry', ts: 42_000 }]);
 
     session.dispose();

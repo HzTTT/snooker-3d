@@ -260,8 +260,8 @@ test('presence caching, loadout sync, and emote cooldown work alongside legacy p
   assert.equal(b.take('players').players[1].cueStyle, 'maple');
 
   say(lobby, a, { t: 'emote', emote: 'applaud' });
-  assert.deepEqual(a.take('emote'), { t: 'emote', seat: 0, emote: 'applaud', ts: clock.now });
-  assert.deepEqual(b.take('emote'), { t: 'emote', seat: 0, emote: 'applaud', ts: clock.now });
+  assert.deepEqual(a.take('emote'), { t: 'emote', seat: 0, emote: 'applaud', ts: clock.now, serverNow: clock.now });
+  assert.deepEqual(b.take('emote'), { t: 'emote', seat: 0, emote: 'applaud', ts: clock.now, serverNow: clock.now });
 
   say(lobby, a, { t: 'emote', emote: 'hurry' });
   assert.equal(a.inbox.length, 0);
@@ -609,7 +609,11 @@ test('spectating a waiting room transitions into the live match when seats fill'
   assert.deepEqual(host.take('spectators').spectators, [{ name: 'Scout' }]);
 
   say(lobby, watcher, { t: 'shoot', cmd: breakOff(table().state) });
-  assert.deepEqual(watcher.take('reject'), { t: 'reject', state: null });
+  const watcherReject = watcher.take('reject');
+  assert.equal(watcherReject.state, null);
+  assert.equal(watcherReject.shotClock, null);
+  assert.equal(typeof watcherReject.serverNow, 'number');
+  assert.ok(Number.isFinite(watcherReject.serverNow));
 
   say(lobby, guest, { t: 'join', v: PROTOCOL, name: 'Bob', code: made.code });
   const hostStart = host.take('room');
@@ -810,7 +814,7 @@ test('spectators receive initial and live presence/emote/loadout relays while be
   say(lobby, a, { t: 'emote', emote: 'applaud' });
   a.take('emote');
   b.take('emote');
-  assert.deepEqual(spectator.take('emote'), { t: 'emote', seat: 0, emote: 'applaud', ts: clock.now });
+  assert.deepEqual(spectator.take('emote'), { t: 'emote', seat: 0, emote: 'applaud', ts: clock.now, serverNow: clock.now });
 
   say(lobby, b, { t: 'loadout', cueStyle: 'carbon' });
   a.take('players');
@@ -957,4 +961,118 @@ test('Lobby lifecycle resets clear busyUntil/activeActions/activeEmotes on conce
   say(lobby3, waitingPeer, { t: 'disrupt', kind: 'smoke' });
   const timeoutUpdate = c0.take('update');
   assert.ok(timeoutUpdate.calls.some((c) => c.k === 'foul' && c.reason === 'shotClock'));
+});
+
+test('Lobby hardens cleanPose, ping, play_card, disrupt args and attaches finite serverNow to every timestamped message', () => {
+  const { lobby, clock, a, b, code, state } = table();
+
+  // 1. cleanPose rejects arrays and normalizes (dx, dz) to unit length
+  const arrayPose = Object.assign([], {
+    m: 1,
+    ex: 0,
+    ey: 1.5,
+    ez: 1.8,
+    cx: -0.5,
+    cz: 0.1,
+    dx: 1,
+    dz: 0,
+    el: 0.05,
+    oa: 0,
+    ob: 0,
+    pull: 0.05,
+  });
+  lobby.handle(a, JSON.stringify({ t: 'pose', p: arrayPose }));
+  assert.equal(b.inbox.length, 0, 'array pose must be dropped');
+
+  const unnormalizedPose: Pose = {
+    m: 1,
+    ex: 0,
+    ey: 1.5,
+    ez: 1.8,
+    cx: -0.5,
+    cz: 0.1,
+    dx: 1.5,
+    dz: 2.0,
+    el: 0.05,
+    oa: 0,
+    ob: 0,
+    pull: 0.05,
+  };
+  say(lobby, a, { t: 'pose', p: unnormalizedPose });
+  const relayedPose = b.take('pose');
+  assert.ok(Math.abs(Math.hypot(relayedPose.p.dx, relayedPose.p.dz) - 1) < 1e-6, 'pose direction normalized to unit');
+  assert.ok(Math.abs(relayedPose.p.dx - 0.6) < 1e-6);
+  assert.ok(Math.abs(relayedPose.p.dz - 0.8) < 1e-6);
+
+  // 2. ping ignores non-finite ts (JSON cannot encode NaN/Infinity directly, test valid finite vs non-number/null)
+  lobby.handle(a, JSON.stringify({ t: 'ping', ts: null }));
+  lobby.handle(a, JSON.stringify({ t: 'ping', ts: '123' }));
+  assert.equal(a.inbox.length, 0);
+  say(lobby, a, { t: 'ping', ts: 1234 });
+  assert.deepEqual(a.take('pong'), { t: 'pong', ts: 1234 });
+
+  // 3. play_card rejects oversized cardId > 64 chars with 'bad'
+  lobby.handle(a, JSON.stringify({ t: 'play_card', cardId: 'x'.repeat(65) }));
+  assert.deepEqual(a.take('error'), { t: 'error', code: 'bad' });
+
+  // 4. disrupt rejects invalid targetBall / pocketId types/bounds with 'bad' instead of silently coercing
+  for (const badDisrupt of [
+    { t: 'disrupt', kind: 'smoke', targetBall: '1' },
+    { t: 'disrupt', kind: 'smoke', targetBall: 1.5 },
+    { t: 'disrupt', kind: 'smoke', targetBall: -1 },
+    { t: 'disrupt', kind: 'smoke', targetBall: 999 },
+    { t: 'disrupt', kind: 'chalk_dust', pocketId: 'top' },
+    { t: 'disrupt', kind: 'chalk_dust', pocketId: 2.5 },
+    { t: 'disrupt', kind: 'chalk_dust', pocketId: -1 },
+    { t: 'disrupt', kind: 'chalk_dust', pocketId: 99 },
+  ]) {
+    lobby.handle(a, JSON.stringify(badDisrupt));
+    assert.deepEqual(a.take('error'), { t: 'error', code: 'bad' }, `expected bad for ${JSON.stringify(badDisrupt)}`);
+  }
+
+  // 5. Every timestamped Lobby message attaches finite serverNow matching clock.now
+  const striker = state.turn === 0 ? a : b;
+  const nonShooter = state.turn === 0 ? b : a;
+
+  say(lobby, nonShooter, { t: 'emote', emote: 'applaud' });
+  const emoteMsg = a.take('emote');
+  b.take('emote');
+  assert.equal(emoteMsg.serverNow, clock.now);
+
+  say(lobby, nonShooter, { t: 'disrupt', kind: 'smoke' });
+  const disruptMsg = a.take('disrupt');
+  b.take('disrupt');
+  assert.equal(disruptMsg.serverNow, clock.now);
+
+  // Reject from non-shooter attempting shot carries finite serverNow
+  say(lobby, nonShooter, { t: 'shoot', cmd: breakOff(state) });
+  const rejectMsg = nonShooter.take('reject');
+  assert.equal(rejectMsg.serverNow, clock.now);
+
+  // Shot carries finite serverNow
+  say(lobby, striker, { t: 'shoot', cmd: breakOff(state) });
+  const shotMsg = a.take('shot');
+  b.take('shot');
+  assert.equal(shotMsg.serverNow, clock.now);
+
+  // Concede update carries finite serverNow
+  clock.now += 500;
+  say(lobby, a, { t: 'concede' });
+  const updateMsg = a.take('update');
+  b.take('update');
+  assert.equal(updateMsg.serverNow, clock.now);
+
+  // Next frame carries finite serverNow
+  clock.now += 500;
+  say(lobby, a, { t: 'next' });
+  say(lobby, b, { t: 'next' });
+  const frameMsg = a.take('frame');
+  b.take('frame');
+  assert.equal(frameMsg.serverNow, clock.now);
+
+  // Room message (spectator join) carries finite serverNow
+  const spec = new Peer();
+  say(lobby, spec, { t: 'spectate', v: PROTOCOL, name: 'TimeWatch', code });
+  const roomMsg = spec.take('room');
+  assert.equal(roomMsg.serverNow, clock.now);
 });

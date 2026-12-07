@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import type { IncomingMessage } from 'node:http';
+import { connect as netConnect } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,8 +10,9 @@ import { test } from 'node:test';
 
 import WebSocket from 'ws';
 
-import { createAppServer } from '../server/index.ts';
+import { createAppServer, readJsonBody } from '../server/index.ts';
 import type { AppServer } from '../server/index.ts';
+import { SweepRegistry, SweepableRateLimiter } from '../server/rateLimiter.ts';
 import { ProfileStore } from '../server/store.ts';
 import { BAULK_X } from '../shared/constants.ts';
 import { minElevation } from '../shared/cue.ts';
@@ -163,7 +167,14 @@ test('ProfileStore persists separate per-user files across restarts and ignores 
     writeFileSync(join(dir, 'corrupt.json'), '{not valid json', 'utf8');
     writeFileSync(join(dir, 'invalid-schema.json'), JSON.stringify({ username: 'Bad' }), 'utf8');
 
-    const store2 = new ProfileStore(dir);
+    const corruptWarnings: Array<{ file: string; reason: string }> = [];
+    const store2 = new ProfileStore(dir, Date.now, {
+      onCorruptFile: (file, reason) => corruptWarnings.push({ file, reason }),
+    });
+    assert.equal(store2.corruptFileCount, 2, 'ProfileStore must count corrupt and invalid-schema files');
+    assert.equal(corruptWarnings.length, 2, 'ProfileStore must emit a warning for every skipped corrupt file');
+    assert.ok(corruptWarnings.some((w) => w.file === 'corrupt.json'));
+    assert.ok(corruptWarnings.some((w) => w.file === 'invalid-schema.json'));
     const reloadedAlice = store2.getUser('alice');
     const reloadedMing = store2.getUser('小明');
     assert.ok(reloadedAlice && reloadedMing);
@@ -1478,6 +1489,134 @@ test('HTTP /progress blocks all client-forged mode:online events with 403 and WS
     assert.equal(specRoom.seatBags[0].cueStyle, 'maple');
   } finally {
     for (const c of clients) c.close();
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('SweepableRateLimiter enforces maxRequests, maxEntries eviction, and SweepRegistry TTL pruning', () => {
+  const registry = new SweepRegistry();
+  const limiter = new SweepableRateLimiter({
+    windowMs: 1000,
+    maxRequests: 2,
+    maxEntries: 2,
+    registry,
+  });
+  assert.equal(registry.count, 1);
+
+  assert.equal(limiter.allow('ip-a', 100), true);
+  assert.equal(limiter.allow('ip-a', 200), true);
+  assert.equal(limiter.allow('ip-a', 300), false, '3rd request in window must be rate-limited');
+
+  assert.equal(limiter.allow('ip-b', 400), true);
+  assert.equal(limiter.size, 2);
+
+  // Inserting 3rd distinct key while at maxEntries=2 evicts oldest idle entry (ip-a was active at 300, ip-b at 400 -> ip-a evicted)
+  assert.equal(limiter.allow('ip-c', 500), true);
+  assert.equal(limiter.size, 2);
+  assert.equal(limiter.has('ip-a'), false);
+  assert.equal(limiter.has('ip-b'), true);
+  assert.equal(limiter.has('ip-c'), true);
+
+  // TTL sweep via registry reclaims expired entries
+  registry.sweepAll(1450);
+  assert.equal(limiter.has('ip-b'), false, 'expired ip-b pruned by SweepRegistry');
+  assert.equal(limiter.has('ip-c'), true, 'active ip-c retained');
+  registry.sweepAll(1600);
+  assert.equal(limiter.size, 0, 'all expired entries reclaimed');
+});
+
+test('HTTP mutation routes enforce per-IP rate limiting (429) and readJsonBody guards close abort and timeout (408)', async () => {
+  const dir = makeTempDir();
+  let now = 10_000;
+  const app = createAppServer({
+    dataDir: dir,
+    now: () => now,
+    apiRateLimit: { windowMs: 60_000, maxRequests: 3, maxEntries: 16 },
+    bodyReadTimeoutMs: 60,
+  });
+  await new Promise<void>((resolveListen) => {
+    app.server.listen(0, '127.0.0.1', () => resolveListen());
+  });
+  const addr = app.server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  try {
+    // 1. First 3 mutation requests succeed; 4th returns 429 rate_limited
+    const r1 = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'RateUser' }),
+    });
+    assert.equal(r1.status, 200);
+
+    const r2 = await fetch(`${baseUrl}/api/users/RateUser/loadout`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cueStyle: 'classic' }),
+    });
+    assert.equal(r2.status, 200);
+
+    const r3 = await fetch(`${baseUrl}/api/users/RateUser/name`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ newUsername: 'RateUser2' }),
+    });
+    assert.equal(r3.status, 200);
+
+    const r4 = await fetch(`${baseUrl}/api/users/RateUser2/progress`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'economy_tx', recordId: 'rl-1', variant: 'snooker', action: 'club_stipend' }),
+    });
+    assert.equal(r4.status, 429);
+    assert.equal(((await r4.json()) as { error: string }).error, 'rate_limited');
+
+    // Read-only GET endpoints remain unaffected by mutation limiter
+    const getRes = await fetch(`${baseUrl}/api/users/RateUser2`);
+    assert.equal(getRes.status, 200);
+
+    // Advance past window -> requests permitted again
+    now += 61_000;
+    const r5 = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'RateUser2' }),
+    });
+    assert.equal(r5.status, 200);
+
+    // 2. readJsonBody resolves cleanly on premature stream 'close' abort
+    const fakeReq = new EventEmitter() as IncomingMessage;
+    fakeReq.complete = false;
+    const abortPromise = readJsonBody(fakeReq, 5000);
+    fakeReq.emit('data', Buffer.from('{"username":'));
+    fakeReq.emit('close');
+    const aborted = await abortPromise;
+    assert.equal(aborted.ok, false);
+    if (!aborted.ok) {
+      assert.equal(aborted.status, 400);
+      assert.equal(aborted.error, 'request_aborted');
+    }
+
+    // 3. Stalled HTTP POST body times out with 408 request_timeout instead of hanging
+    const rawResponse = await new Promise<string>((resolveRaw, rejectRaw) => {
+      const sock = netConnect(addr.port, '127.0.0.1', () => {
+        sock.write(
+          'POST /api/auth/login HTTP/1.1\r\n' +
+            'Host: 127.0.0.1\r\n' +
+            'Content-Type: application/json\r\n' +
+            'Content-Length: 50\r\n' +
+            '\r\n' +
+            '{"username":',
+        );
+      });
+      const chunks: Buffer[] = [];
+      sock.on('data', (chunk) => chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk));
+      sock.on('end', () => resolveRaw(Buffer.concat(chunks).toString('utf8')));
+      sock.on('error', rejectRaw);
+    });
+    assert.match(rawResponse, /^HTTP\/1\.1 408 /);
+    assert.match(rawResponse, /request_timeout/);
+  } finally {
     await app.close();
     rmSync(dir, { recursive: true, force: true });
   }

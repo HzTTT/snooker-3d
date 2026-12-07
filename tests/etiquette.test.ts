@@ -635,6 +635,7 @@ test('Lobby fluke window opens on fluke, bypasses emote cooldown on apologize, h
   const etAck = seat0.take('etiquette');
   assert.equal(etAck.event.kind, 'acknowledged');
   assert.equal(etAck.event.sanctionLevel, 0);
+  assert.equal(etAck.serverNow, now);
   assert.equal(seat1.take('etiquette').event.kind, 'acknowledged');
 
   const s2 = sparseSnooker([

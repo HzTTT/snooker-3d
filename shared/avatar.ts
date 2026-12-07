@@ -171,9 +171,31 @@ export function disruptionEventToSeatAction(ev: DisruptionEvent): SeatActiveActi
   };
 }
 
+export function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+export const POSE_BOUNDS = {
+  minMode: 0,
+  maxMode: 4,
+  maxRoomX: ROOM_HX + 0.1,
+  maxRoomZ: ROOM_HZ + 0.1,
+  minEy: -1.0,
+  maxEy: 2.5,
+  maxTableX: 2.4,
+  maxTableZ: 1.6,
+  minDirLen: 0.05,
+  maxDirLen: 2.5,
+  maxEl: Math.PI * 0.48,
+  maxOffsetLen: 1.0,
+  minPull: -0.35,
+  maxPull: 0.65,
+  maxYawAbs: Math.PI * 4,
+} as const;
+
 export function parseSeatActiveAction(raw: unknown): SeatActiveAction | null {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
-  const src = raw as Record<string, unknown>;
+  if (!isPlainObject(raw)) return null;
+  const src = raw;
   if (src.kind !== 'smoke' && src.kind !== 'chalk_dust') return null;
   if (!isCigaretteBrandId(src.cigaretteId)) return null;
   if (typeof src.playerDirected !== 'boolean') return null;
@@ -234,18 +256,10 @@ export interface EmoteEvent {
 const PRESENCE_NUM_KEYS = ['x', 'z', 'yaw', 'ey', 'cx', 'cz', 'dx', 'dz', 'el', 'oa', 'ob', 'pull'] as const;
 const SLOT_PATTERN = /^[a-z0-9_-]+$/i;
 const MAX_SEQ = 1e9;
-const MAX_TABLE_X = 2.4;
-const MAX_TABLE_Z = 1.6;
-const MIN_EY = -1.0;
-const MAX_EY = 2.5;
-const MAX_EL = Math.PI * 0.48;
-const MIN_PULL = -0.35;
-const MAX_PULL = 0.65;
-const MAX_YAW_ABS = Math.PI * 4;
 
 export function parseSeatPresence(raw: unknown): SeatPresence | null {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
-  const src = raw as Record<string, unknown>;
+  if (!isPlainObject(raw)) return null;
+  const src = raw;
   if (!isAvatarActivity(src.m)) return null;
 
   const nums = {} as Record<(typeof PRESENCE_NUM_KEYS)[number], number>;
@@ -255,19 +269,19 @@ export function parseSeatPresence(raw: unknown): SeatPresence | null {
     nums[k] = v;
   }
 
-  if (Math.abs(nums.x) > ROOM_HX + 0.1 || Math.abs(nums.z) > ROOM_HZ + 0.1) return null;
-  if (Math.abs(nums.yaw) > MAX_YAW_ABS) return null;
-  if (nums.ey < MIN_EY || nums.ey > MAX_EY) return null;
-  if (Math.abs(nums.cx) > MAX_TABLE_X || Math.abs(nums.cz) > MAX_TABLE_Z) return null;
+  if (Math.abs(nums.x) > POSE_BOUNDS.maxRoomX || Math.abs(nums.z) > POSE_BOUNDS.maxRoomZ) return null;
+  if (Math.abs(nums.yaw) > POSE_BOUNDS.maxYawAbs) return null;
+  if (nums.ey < POSE_BOUNDS.minEy || nums.ey > POSE_BOUNDS.maxEy) return null;
+  if (Math.abs(nums.cx) > POSE_BOUNDS.maxTableX || Math.abs(nums.cz) > POSE_BOUNDS.maxTableZ) return null;
   const dLen = Math.hypot(nums.dx, nums.dz);
-  if (dLen < 0.05 || dLen > 2.5) return null;
+  if (dLen < POSE_BOUNDS.minDirLen || dLen > POSE_BOUNDS.maxDirLen) return null;
   if (Math.abs(dLen - 1) > 1e-6) {
     nums.dx /= dLen;
     nums.dz /= dLen;
   }
-  if (nums.el < 0 || nums.el > MAX_EL) return null;
-  if (Math.hypot(nums.oa, nums.ob) > 1.0) return null;
-  if (nums.pull < MIN_PULL || nums.pull > MAX_PULL) return null;
+  if (nums.el < 0 || nums.el > POSE_BOUNDS.maxEl) return null;
+  if (Math.hypot(nums.oa, nums.ob) > POSE_BOUNDS.maxOffsetLen) return null;
+  if (nums.pull < POSE_BOUNDS.minPull || nums.pull > POSE_BOUNDS.maxPull) return null;
 
   let ch: number | undefined;
   if (src.ch !== undefined) {

@@ -2,15 +2,16 @@ import { randomBytes, randomInt } from 'node:crypto';
 
 import {
   EMOTE_COOLDOWN_MS,
+  POSE_BOUNDS,
   disruptionEventToSeatAction,
   getEmoteDef,
   isEmoteId,
+  isPlainObject,
   parseSeatPresence,
 } from '../shared/avatar.ts';
 import type { EmoteEvent, SeatActiveAction, SeatPresence } from '../shared/avatar.ts';
 import { DEFAULT_CIGARETTE_ID, isCigaretteBrandId } from '../shared/cigarettes.ts';
 import type { CigaretteBrandId } from '../shared/cigarettes.ts';
-import { ROOM_HX, ROOM_HZ } from '../shared/constants.ts';
 import {
   CHALK_STOCK_INITIAL,
   createInitialDrState,
@@ -228,6 +229,26 @@ type RoomViewer =
   | { readonly role: 'player'; readonly seat: number; readonly token: string }
   | { readonly role: 'spectator' };
 
+type TimestampedServerMsgType =
+  | 'room'
+  | 'shot'
+  | 'update'
+  | 'frame'
+  | 'disrupt'
+  | 'emote'
+  | 'etiquette'
+  | 'reject';
+
+type TimestampedServerMsg = Extract<ServerMsg, { t: TimestampedServerMsgType }> & { serverNow: number };
+
+type LobbyServerMsg =
+  | Exclude<ServerMsg, { t: TimestampedServerMsgType }>
+  | TimestampedServerMsg;
+
+const MAX_CARD_ID_LENGTH = 64;
+const MAX_DISRUPT_BALL_INDEX = 64;
+const MAX_DISRUPT_POCKET_INDEX = 16;
+
 export const CLIENT_MSG_ROLE_POLICY: Readonly<Record<ClientMsg['t'], 'any' | 'seated'>> = {
   ping: 'any',
   create: 'any',
@@ -258,26 +279,29 @@ export const WATCH_FRACTION = 0.5;
 const POSE_KEYS = ['m', 'ex', 'ey', 'ez', 'cx', 'cz', 'dx', 'dz', 'el', 'oa', 'ob', 'pull'] as const;
 
 function cleanPose(p: unknown): Pose | null {
-  if (typeof p !== 'object' || p === null) return null;
-  const src = p as Record<string, unknown>;
+  if (!isPlainObject(p)) return null;
   const out = {} as Pose;
   for (const k of POSE_KEYS) {
-    const v = src[k];
+    const v = p[k];
     if (typeof v !== 'number' || !Number.isFinite(v)) return null;
     out[k] = v;
   }
-  if (out.m < 0 || out.m > 4) return null;
-  if (Math.abs(out.ex) > ROOM_HX + 0.1 || Math.abs(out.ez) > ROOM_HZ + 0.1) return null;
-  if (out.ey < -1.0 || out.ey > 2.5) return null;
-  if (Math.abs(out.cx) > 2.4 || Math.abs(out.cz) > 1.6) return null;
+  if (out.m < POSE_BOUNDS.minMode || out.m > POSE_BOUNDS.maxMode) return null;
+  if (Math.abs(out.ex) > POSE_BOUNDS.maxRoomX || Math.abs(out.ez) > POSE_BOUNDS.maxRoomZ) return null;
+  if (out.ey < POSE_BOUNDS.minEy || out.ey > POSE_BOUNDS.maxEy) return null;
+  if (Math.abs(out.cx) > POSE_BOUNDS.maxTableX || Math.abs(out.cz) > POSE_BOUNDS.maxTableZ) return null;
   const dLen = Math.hypot(out.dx, out.dz);
-  if (dLen < 0.05 || dLen > 2.5) return null;
-  if (out.el < 0 || out.el > Math.PI * 0.48) return null;
-  if (Math.hypot(out.oa, out.ob) > 1.0) return null;
-  if (out.pull < -0.35 || out.pull > 0.65) return null;
-  if (src.ch !== undefined) {
-    if (typeof src.ch !== 'number' || !Number.isFinite(src.ch) || src.ch < 0 || src.ch > 1) return null;
-    out.ch = src.ch;
+  if (dLen < POSE_BOUNDS.minDirLen || dLen > POSE_BOUNDS.maxDirLen) return null;
+  if (Math.abs(dLen - 1) > 1e-6) {
+    out.dx /= dLen;
+    out.dz /= dLen;
+  }
+  if (out.el < 0 || out.el > POSE_BOUNDS.maxEl) return null;
+  if (Math.hypot(out.oa, out.ob) > POSE_BOUNDS.maxOffsetLen) return null;
+  if (out.pull < POSE_BOUNDS.minPull || out.pull > POSE_BOUNDS.maxPull) return null;
+  if (p.ch !== undefined) {
+    if (typeof p.ch !== 'number' || !Number.isFinite(p.ch) || p.ch < 0 || p.ch > 1) return null;
+    out.ch = p.ch;
   }
   return out;
 }
@@ -327,8 +351,8 @@ export class Lobby {
     let msg: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(raw);
-      if (typeof parsed !== 'object' || parsed === null) throw new Error('not an object');
-      msg = parsed as Record<string, unknown>;
+      if (!isPlainObject(parsed)) throw new Error('not an object');
+      msg = parsed;
     } catch {
       this.fail(conn, 'bad');
       return;
@@ -336,7 +360,9 @@ export class Lobby {
 
     switch (msg.t) {
       case 'ping':
-        if (typeof msg.ts === 'number') conn.send({ t: 'pong', ts: msg.ts });
+        if (typeof msg.ts === 'number' && Number.isFinite(msg.ts)) {
+          this.send(conn, { t: 'pong', ts: msg.ts });
+        }
         return;
       case 'create':
         this.create(conn, msg);
@@ -369,7 +395,7 @@ export class Lobby {
         return;
       }
       if (SPECTATOR_SILENT_MSGS.has(msgType)) return;
-      conn.send({ t: 'reject', state: at.room.match?.state ?? null });
+      this.sendReject(conn, at.room);
       return;
     }
     const { room, seat } = at;
@@ -421,7 +447,7 @@ export class Lobby {
         me.lastEmoteAt = now;
       }
       room.activeEmotes[seat] = { seat, emote: msg.emote, ts: now };
-      this.broadcast(room, { t: 'emote', seat, emote: msg.emote, ts: now });
+      this.broadcast(room, { t: 'emote', seat, emote: msg.emote, ts: now, serverNow: now });
       if (pendingApology) {
         const ack = room.fluke.tryAcknowledge(seat, now);
         if (ack) this.emitFlukeTransition(room, ack);
@@ -480,7 +506,7 @@ export class Lobby {
     }
     const match = room.match;
     if (!match) {
-      conn.send({ t: 'reject', state: null });
+      this.sendReject(conn, room);
       return;
     }
 
@@ -500,7 +526,7 @@ export class Lobby {
 
         const result = valid && now >= room.busyUntil ? match.shoot(seat, cmd) : null;
         if (!result || !valid) {
-          conn.send({ t: 'reject', state: match.state, shotClock: room.shotClock, serverNow: now });
+          this.sendReject(conn, room, now);
           return;
         }
         room.busyUntil = now + result.duration * 1000 * WATCH_FRACTION;
@@ -596,7 +622,7 @@ export class Lobby {
             serverNow: now,
           });
         } else {
-          conn.send({ t: 'reject', state: match.state, shotClock: room.shotClock, serverNow: now });
+          this.sendReject(conn, room, now);
         }
         return;
       }
@@ -606,7 +632,7 @@ export class Lobby {
         const prevFrameNo = match.state.frameNo;
         const ruling = match.concede(seat);
         if (!ruling) {
-          conn.send({ t: 'reject', state: match.state, shotClock: room.shotClock, serverNow: now });
+          this.sendReject(conn, room, now);
           return;
         }
         this.resetFrameEndedOverlay(room);
@@ -646,7 +672,7 @@ export class Lobby {
         }
         const next = match.chalk(seat, amount);
         if (next === null) {
-          conn.send({ t: 'reject', state: match.state });
+          this.sendReject(conn, room);
           return;
         }
         this.broadcast(room, {
@@ -663,20 +689,32 @@ export class Lobby {
           this.fail(conn, 'bad');
           return;
         }
-        const nowMs = this.now();
-        this.syncRoomClocks(room, nowMs);
-        if (nowMs < room.busyUntil) {
-          conn.send({ t: 'reject', state: match.state });
-          return;
+        let targetBall: number | undefined;
+        if (msg.targetBall !== undefined) {
+          if (
+            typeof msg.targetBall !== 'number' ||
+            !Number.isInteger(msg.targetBall) ||
+            msg.targetBall < 0 ||
+            msg.targetBall > MAX_DISRUPT_BALL_INDEX
+          ) {
+            this.fail(conn, 'bad');
+            return;
+          }
+          targetBall = msg.targetBall;
         }
-        const targetBall =
-          typeof msg.targetBall === 'number' && Number.isInteger(msg.targetBall)
-            ? msg.targetBall
-            : undefined;
-        const pocketId =
-          typeof msg.pocketId === 'number' && Number.isInteger(msg.pocketId)
-            ? msg.pocketId
-            : undefined;
+        let pocketId: number | undefined;
+        if (msg.pocketId !== undefined) {
+          if (
+            typeof msg.pocketId !== 'number' ||
+            !Number.isInteger(msg.pocketId) ||
+            msg.pocketId < 0 ||
+            msg.pocketId > MAX_DISRUPT_POCKET_INDEX
+          ) {
+            this.fail(conn, 'bad');
+            return;
+          }
+          pocketId = msg.pocketId;
+        }
         let aim = undefined;
         if (msg.aim !== undefined) {
           const parsedAim = parseSmokeAimTarget(msg.aim);
@@ -685,6 +723,12 @@ export class Lobby {
             return;
           }
           aim = parsedAim;
+        }
+        const nowMs = this.now();
+        this.syncRoomClocks(room, nowMs);
+        if (nowMs < room.busyUntil) {
+          this.sendReject(conn, room, nowMs);
+          return;
         }
         const turnSeat = match.state.turn;
         const shooterPresence = room.presences[turnSeat] ?? null;
@@ -724,11 +768,11 @@ export class Lobby {
           actorPos: actorPresence ? [actorPresence.x, actorPresence.z] : undefined,
         });
         if (!validated.ok) {
-          conn.send({ t: 'reject', state: match.state });
+          this.sendReject(conn, room, nowMs);
           return;
         }
         if (kind === 'chalk_dust' && match.dustChalk(seat) === null) {
-          conn.send({ t: 'reject', state: match.state });
+          this.sendReject(conn, room, nowMs);
           return;
         }
         room.disruptionSeats[seat] = validated.nextSeatState;
@@ -745,7 +789,7 @@ export class Lobby {
       }
       case 'play_card': {
         const cardId = msg.cardId;
-        if (typeof cardId !== 'string' || cardId.length === 0) {
+        if (typeof cardId !== 'string' || cardId.length === 0 || cardId.length > MAX_CARD_ID_LENGTH) {
           this.fail(conn, 'bad');
           return;
         }
@@ -753,7 +797,7 @@ export class Lobby {
         this.syncRoomClocks(room, now);
         const played = now >= room.busyUntil ? match.playCard(seat, cardId) : null;
         if (!played) {
-          conn.send({ t: 'reject', state: match.state });
+          this.sendReject(conn, room, now);
           return;
         }
         this.broadcast(room, { t: 'card_played', seat, cardId: played.cardId, state: played.state });
@@ -762,7 +806,7 @@ export class Lobby {
       case 'next': {
         const me = room.seats[seat];
         if (match.state.phase !== 'over' || !me) {
-          conn.send({ t: 'reject', state: match.state });
+          this.sendReject(conn, room);
           return;
         }
         const now = this.now();
@@ -951,6 +995,7 @@ export class Lobby {
         rewardMultiplier: applied?.rewardMultiplier ?? transition.fallbackRewardMultiplier,
         ts: transition.ts,
       },
+      serverNow: this.now(),
     });
     if (room.fluke.pending === null) {
       this.flushPendingMatchResult(room);
@@ -1041,13 +1086,26 @@ export class Lobby {
     });
   }
 
-  private fail(conn: Conn, code: RoomError): void {
-    conn.send({ t: 'error', code });
+  private send(conn: Conn, msg: LobbyServerMsg): void {
+    conn.send(msg);
   }
 
-  private broadcast(room: Room, msg: ServerMsg): void {
-    for (const s of room.seats) s?.conn?.send(msg);
-    for (const sp of room.spectators.values()) sp.conn.send(msg);
+  private sendReject(conn: Conn, room: Room | null, now: number = this.now()): void {
+    this.send(conn, {
+      t: 'reject',
+      state: room?.match?.state ?? null,
+      shotClock: room?.shotClock ?? null,
+      serverNow: now,
+    });
+  }
+
+  private fail(conn: Conn, code: RoomError): void {
+    this.send(conn, { t: 'error', code });
+  }
+
+  private broadcast(room: Room, msg: LobbyServerMsg): void {
+    for (const s of room.seats) if (s?.conn) this.send(s.conn, msg);
+    for (const sp of room.spectators.values()) this.send(sp.conn, msg);
   }
 
   private players(room: Room): PlayerInfo[] {
@@ -1194,14 +1252,14 @@ export class Lobby {
     }
   }
 
-  private buildRoomMsg(room: Room, viewer: RoomViewer, now: number): RoomMsg {
+  private buildRoomMsg(room: Room, viewer: RoomViewer, now: number): RoomMsg & { serverNow: number } {
     this.resolveExpiredFluke(room, now);
     this.pruneRoomTransientState(room, now);
     const identity =
       viewer.role === 'player'
         ? ({ role: 'player', seat: viewer.seat, token: viewer.token } as const)
         : ({ role: 'spectator', seat: null, token: null } as const);
-    const msg: RoomMsg = {
+    const msg: RoomMsg & { serverNow: number } = {
       t: 'room',
       ...identity,
       code: room.code,
@@ -1242,11 +1300,11 @@ export class Lobby {
   private sendRoom(room: Room, seat: number): void {
     const s = room.seats[seat];
     if (!s?.conn) return;
-    s.conn.send(this.buildRoomMsg(room, { role: 'player', seat, token: s.token }, this.now()));
+    this.send(s.conn, this.buildRoomMsg(room, { role: 'player', seat, token: s.token }, this.now()));
   }
 
   private sendSpectatorRoom(room: Room, conn: Conn): void {
-    conn.send(this.buildRoomMsg(room, { role: 'spectator' }, this.now()));
+    this.send(conn, this.buildRoomMsg(room, { role: 'spectator' }, this.now()));
   }
 
   private seatConn(conn: Conn, room: Room, seat: number): boolean {

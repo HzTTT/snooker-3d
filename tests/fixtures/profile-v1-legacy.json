@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "key": "legacyv1ace",
+  "username": "LegacyV1Ace",
+  "createdAt": 1700000000000,
+  "updatedAt": 1700001234567,
+  "stats": {
+    "totalShots": 140,
+    "totalPots": 88,
+    "matchesPlayed": 14,
+    "wins": 10,
+    "losses": 4,
+    "framesWon": 26,
+    "framesLost": 12,
+    "aiWins": 6,
+    "aiLosses": 2,
+    "onlineWins": 4,
+    "onlineLosses": 2,
+    "proAiWins": 3,
+    "currentWinStreak": 3,
+    "bestWinStreak": 5,
+    "bestSnookerBreak": 108,
+    "bestPotStreak": 11,
+    "cleanFramesWon": 4,
+    "bigGolds": 1,
+    "rating": 1190,
+    "variantsPlayed": ["snooker", "chinese8"]
+  },
+  "unlockedAchievements": {
+    "first_pot": 1700000010000,
+    "sharpshooter_20": 1700000050000,
+    "half_century": 1700000080000,
+    "win_streak_3": 1700000100000,
+    "online_victor": 1700000120000,
+    "pro_slayer": 1700000200000
+  },
+  "loadout": {
+    "cueStyle": "carbon",
+    "bridgeAccessory": "cigarette",
+    "handGesture": "closed-loop"
+  },
+  "recentRecordIds": ["v1:shot:1", "v1:match:2"]
+}

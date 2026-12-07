@@ -113,7 +113,7 @@ export type ServerMsg =
   | RoomMsg
   | { t: 'players'; players: PlayerInfo[]; disruptionSeats?: SeatDisruptionState[]; serverNow?: number }
   | { t: 'spectators'; spectators: SpectatorInfo[] }
-  | { t: 'frame'; state: GameState; shotClock?: ShotClockState | null; serverNow?: number }
+  | { t: 'frame'; state: GameState; shotClock?: ShotClockState | null; serverNow: number }
   | {
       t: 'shot';
       seat: number;
@@ -123,7 +123,7 @@ export type ServerMsg =
       seatMaintenance?: CueMaintenanceState[];
       pendingFluke?: PendingFlukeAck | null;
       shotClock?: ShotClockState | null;
-      serverNow?: number;
+      serverNow: number;
     }
   | {
       t: 'update';
@@ -133,17 +133,17 @@ export type ServerMsg =
       shotClock?: ShotClockState | null;
       serverNow?: number;
     }
-  | { t: 'reject'; state: GameState | null; shotClock?: ShotClockState | null; serverNow?: number }
+  | { t: 'reject'; state: GameState | null; shotClock?: ShotClockState | null; serverNow: number }
   | { t: 'pose'; seat: number; p: Pose }
   | { t: 'presence'; seat: number; p: SeatPresence }
-  | { t: 'emote'; seat: number; emote: EmoteId; ts: number }
-  | { t: 'etiquette'; event: EtiquetteResolutionEvent }
+  | { t: 'emote'; seat: number; emote: EmoteId; ts: number; serverNow: number }
+  | { t: 'etiquette'; event: EtiquetteResolutionEvent; serverNow: number }
   | {
       t: 'disrupt';
       event: DisruptionEvent;
       seatState: SeatDisruptionState;
       chalkStock?: number[];
-      serverNow?: number;
+      serverNow: number;
     }
   | { t: 'chalk'; seat: number; chalk: number; chalkStock?: number }
   | { t: 'card_played'; seat: number; cardId: string; state: GameState }

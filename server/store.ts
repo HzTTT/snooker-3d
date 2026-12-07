@@ -77,15 +77,30 @@ function toView(profile: UserProfile): UserProfileView {
   };
 }
 
+export interface ProfileStoreOptions {
+  readonly onCorruptFile?: (file: string, reason: string) => void;
+}
+
 export class ProfileStore {
   private readonly dataDir: string;
   private readonly now: () => number;
   private readonly profiles = new Map<UserKey, UserProfile>();
+  private readonly onCorruptFile?: (file: string, reason: string) => void;
+  private corruptFilesSkipped = 0;
 
-  constructor(dataDir: string = resolve(process.cwd(), 'data', 'users'), now: () => number = Date.now) {
+  constructor(
+    dataDir: string = resolve(process.cwd(), 'data', 'users'),
+    now: () => number = Date.now,
+    options?: ProfileStoreOptions,
+  ) {
     this.dataDir = dataDir;
     this.now = now;
+    this.onCorruptFile = options?.onCorruptFile;
     this.loadExisting();
+  }
+
+  get corruptFileCount(): number {
+    return this.corruptFilesSkipped;
   }
 
   isTrackableOnlinePlayer(rawUsername: unknown): boolean {
@@ -398,10 +413,25 @@ export class ProfileStore {
         const text = readFileSync(join(this.dataDir, entry), 'utf8');
         const parsed: unknown = JSON.parse(text);
         const profile = parseStoredProfile(parsed);
-        if (profile) this.profiles.set(profile.key, profile);
-      } catch {
+        if (profile) {
+          this.profiles.set(profile.key, profile);
+        } else {
+          this.recordCorruptFile(entry, 'invalid profile schema');
+        }
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        this.recordCorruptFile(entry, reason);
         continue;
       }
+    }
+  }
+
+  private recordCorruptFile(file: string, reason: string): void {
+    this.corruptFilesSkipped += 1;
+    if (this.onCorruptFile) {
+      this.onCorruptFile(file, reason);
+    } else {
+      console.warn(`[ProfileStore] skipped corrupt profile "${file}": ${reason}`);
     }
   }
 
