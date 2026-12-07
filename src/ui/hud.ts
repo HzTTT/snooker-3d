@@ -109,7 +109,13 @@ import type { HudDisruptionState } from '../game/disruptionController.ts';
 import type { CameraMode } from '../game/camera.ts';
 import type { FlukePromptView } from '../game/flukeApology.ts';
 import {
+  getHelpKeybindingRows,
+  getKeybinding,
+  getKeybindingTooltip,
+} from '../game/keybindings.ts';
+import {
   AI_DISRUPTION_LEVELS,
+  MODE_CAPABILITIES,
   isAiDisruptionLevel,
 } from '../game/types.ts';
 import type {
@@ -825,13 +831,13 @@ export class Hud {
 
         <div class="hud-toolbar interactive" data-role="toolbar">
           <div class="ui-seg-group stance-group">
-            <button class="ui-seg" data-stance="walk" data-tip="站立环视 (1)" data-tip-pos="bottom">${ICONS.walk}<span>环视</span></button>
-            <button class="ui-seg" data-role="stance-mid" data-stance="down" data-tip="伏身瞄准 (2 切换)" data-tip-pos="bottom">${ICONS.down}<span>瞄准</span></button>
-            <button class="ui-seg" data-stance="overhead" data-tip="俯视全局 (Tab)" data-tip-pos="bottom">${ICONS.overhead}<span>俯视</span></button>
+            <button class="ui-seg" data-stance="walk" data-tip="${escapeAttr(getKeybindingTooltip('stanceWalk'))}" data-tip-pos="bottom">${ICONS.walk}<span>环视</span></button>
+            <button class="ui-seg" data-role="stance-mid" data-stance="down" data-tip="${escapeAttr(getKeybindingTooltip('stancePrimary'))}" data-tip-pos="bottom">${ICONS.down}<span>瞄准</span></button>
+            <button class="ui-seg" data-stance="overhead" data-tip="${escapeAttr(getKeybindingTooltip('toggleOverhead'))}" data-tip-pos="bottom">${ICONS.overhead}<span>俯视</span></button>
           </div>
           <div class="toolbar-utils hidden" data-role="toolbar-utils">
-            <button class="ui-ghost hidden" data-act="replay" data-tip="回放上一杆 (R)" data-tip-pos="bottom">${ICONS.replay}<span>回放</span></button>
-            <button class="ui-ghost hidden" data-act="undo" data-tip="撤销上一杆 (Z)" data-tip-pos="bottom">${ICONS.undo}<span>撤销</span></button>
+            <button class="ui-ghost hidden" data-act="replay" data-tip="${escapeAttr(getKeybindingTooltip('replayShot'))}" data-tip-pos="bottom">${ICONS.replay}<span>回放</span></button>
+            <button class="ui-ghost hidden" data-act="undo" data-tip="${escapeAttr(getKeybindingTooltip('undoPractice'))}" data-tip-pos="bottom">${ICONS.undo}<span>撤销</span></button>
             <button class="ui-ghost hidden" data-act="rerack" data-tip="重新摆球" data-tip-pos="bottom">${ICONS.rerack}<span>重摆</span></button>
             <button class="ui-ghost hidden" data-act="retry-challenge" data-tip="重新开始当前挑战" data-tip-pos="bottom">${ICONS.rerack}<span>重开</span></button>
           </div>
@@ -902,11 +908,11 @@ export class Hud {
         </div>
 
         <div class="hud-topright interactive" data-role="topright">
-          <button class="ui-ghost hidden" data-act="cycle-rest" data-tip="切换手架/架杆器 (G)" data-tip-pos="bottom">
+          <button class="ui-ghost hidden" data-act="cycle-rest" data-tip="${escapeAttr(getKeybindingTooltip('cycleRest'))}" data-tip-pos="bottom">
             ${ICONS.rest}<span class="rest-toggle-text" data-role="rest-label"></span>
           </button>
           <button class="ui-icon-btn" data-act="toggle-help" aria-label="操作与规则说明" data-tip="操作与规则" data-tip-pos="bottom">${ICONS.help}</button>
-          <button class="ui-icon-btn" data-act="pause" aria-label="暂停与设置" data-tip="暂停与设置 (Esc)" data-tip-pos="bottom">${ICONS.pause}</button>
+          <button class="ui-icon-btn" data-act="pause" aria-label="暂停与设置" data-tip="${escapeAttr(getKeybindingTooltip('escape'))}" data-tip-pos="bottom">${ICONS.pause}</button>
         </div>
 
         <div class="hud-banner-lane" data-role="banner-lane">
@@ -930,7 +936,7 @@ export class Hud {
         </div>
 
         <div class="disrupt-bar interactive hidden" data-role="disrupt-bar">
-          <button class="ui-seg disrupt-smoke-btn" data-act="trigger-smoke" data-tip="点击进入吐烟选向，再用鼠标选定方向后吐烟 ([)" data-tip-pos="top">
+          <button class="ui-seg disrupt-smoke-btn" data-act="trigger-smoke" data-tip="${escapeAttr(getKeybindingTooltip('disruptSmoke'))}" data-tip-pos="top">
             <span class="cig-stick" aria-hidden="true">
               <span class="cig-filter" data-role="smoke-filter"></span>
               <span class="cig-band" data-role="smoke-band"></span>
@@ -939,14 +945,14 @@ export class Hud {
             </span>
             <span class="disrupt-label" data-role="smoke-label">红塔山</span>
             <span class="disrupt-count" data-role="smoke-count">7/7</span>
-            <span class="disrupt-key">[</span>
+            <span class="disrupt-key">${escapeHtml(getKeybinding('disruptSmoke').kbdLabel)}</span>
           </button>
           <span class="disrupt-divider" aria-hidden="true"></span>
-          <button class="ui-seg disrupt-chalk-btn" data-act="trigger-chalk-dust" data-tip="走到袋口狂磕巧克块抖出蓝粉雾（与擦粉共用余量，用完不可擦粉）(])" data-tip-pos="top">
+          <button class="ui-seg disrupt-chalk-btn" data-act="trigger-chalk-dust" data-tip="${escapeAttr(getKeybindingTooltip('disruptChalkDust'))}" data-tip-pos="top">
             <span class="chalk-dust-dot" aria-hidden="true"></span>
             <span>抖蓝粉</span>
             <span class="disrupt-count" data-role="chalk-dust-pct">100%</span>
-            <span class="disrupt-key">]</span>
+            <span class="disrupt-key">${escapeHtml(getKeybinding('disruptChalkDust').kbdLabel)}</span>
           </button>
         </div>
 
@@ -967,14 +973,14 @@ export class Hud {
           </div>
           <div class="action-dock interactive hidden" data-role="action-dock">
             <button class="ui-btn ui-btn--primary ui-btn--sm hidden" data-act="confirm-place">${ICONS.check}<span>确认摆球</span></button>
-            <button class="ui-ghost hidden" data-act="auto-place" data-tip="自动摆球 (Enter)" data-tip-pos="top">${ICONS.spark}<span data-role="auto-place-label">标准开球位</span></button>
+            <button class="ui-ghost hidden" data-act="auto-place" data-tip="${escapeAttr(getKeybindingTooltip('autoPlace'))}" data-tip-pos="top">${ICONS.spark}<span data-role="auto-place-label">标准开球位</span></button>
             <button class="ui-ghost ui-ghost--danger hidden" data-act="cancel-stroke" data-tip="取消出杆 (Esc / 右键)" data-tip-pos="top">${ICONS.close}<span>取消出杆</span></button>
             <button class="ui-icon-btn hidden" data-act="nudge-left" aria-label="向左微调" data-tip="向左微调" data-tip-pos="top">${ICONS.chevLeft}</button>
-            <button class="ui-ghost hidden" data-act="fine-aim" data-tip="慢速精调 (Alt)" data-tip-pos="top">${ICONS.fine}<span>精调</span></button>
-            <button class="ui-ghost hidden" data-act="sight-focus" data-tip="贴杆聚焦 (F)" data-tip-pos="top">${ICONS.focus}<span>聚焦</span></button>
-            <button class="ui-ghost hidden" data-act="feather" data-tip="试杆预演 (C)" data-tip-pos="top">${ICONS.feather}<span>试杆</span></button>
+            <button class="ui-ghost hidden" data-act="fine-aim" data-tip="${escapeAttr(getKeybindingTooltip('fineAim'))}" data-tip-pos="top">${ICONS.fine}<span>精调</span></button>
+            <button class="ui-ghost hidden" data-act="sight-focus" data-tip="${escapeAttr(getKeybindingTooltip('sightFocus'))}" data-tip-pos="top">${ICONS.focus}<span>聚焦</span></button>
+            <button class="ui-ghost hidden" data-act="feather" data-tip="${escapeAttr(getKeybindingTooltip('feather'))}" data-tip-pos="top">${ICONS.feather}<span>试杆</span></button>
             <button class="ui-icon-btn hidden" data-act="nudge-right" aria-label="向右微调" data-tip="向右微调" data-tip-pos="top">${ICONS.chevRight}</button>
-            <button class="ui-btn ui-btn--primary ui-btn--sm hidden" data-stance="down" data-role="enter-aim" data-tip="伏身瞄准 (2 / Space / E)" data-tip-pos="top">${ICONS.down}<span>伏身瞄准</span></button>
+            <button class="ui-btn ui-btn--primary ui-btn--sm hidden" data-stance="down" data-role="enter-aim" data-tip="伏身瞄准 (${escapeAttr(getKeybinding('enterAimDown').kbdLabel)})" data-tip-pos="top">${ICONS.down}<span>伏身瞄准</span></button>
             <span class="dock-status hidden" data-role="dock-status"></span>
           </div>
         </div>
@@ -990,7 +996,7 @@ export class Hud {
             <div class="spin-title">
               <span>击球点 SPIN</span>
               <div class="spin-title-actions">
-                <button class="ui-ghost" data-act="reset-spin" data-tip="重置中心球 (X)">归中</button>
+                <button class="ui-ghost" data-act="reset-spin" data-tip="${escapeAttr(getKeybindingTooltip('resetSpin'))}">归中</button>
                 <button class="ui-icon-btn" data-act="toggle-spin" aria-label="收起">${ICONS.close}</button>
               </div>
             </div>
@@ -2208,8 +2214,9 @@ export class Hud {
 
     this.hudEl.dataset.declutter = st.drawing ? 'drawing' : st.sightFocus ? 'focus' : 'none';
 
-    const isChallengeMode = st.mode === 'exam' || st.mode === 'ghost' || st.mode === 'daily';
-    const isChase = spec.family === 'chase' && !isChallengeMode;
+    const modeCaps = MODE_CAPABILITIES[st.mode];
+    const isChallengeMode = modeCaps.isChallenge;
+    const isChase = spec.family === 'chase' && modeCaps.usesChasePayoutStrip;
     n.sbDuel.classList.toggle('hidden', isChase);
     n.sbChase.classList.toggle('hidden', !isChase);
 
@@ -2581,8 +2588,7 @@ export class Hud {
     );
     n.stanceOverhead.classList.toggle('is-active', st.cameraMode === 'overhead');
 
-    const isSoloMode =
-      st.mode === 'practice' || st.mode === 'exam' || st.mode === 'ghost' || st.mode === 'daily';
+    const isSoloMode = modeCaps.isSolo;
     const showEmoteBar =
       !isSoloMode &&
       !isSpectator &&
@@ -2839,6 +2845,13 @@ export class Hud {
     this.lastHelpKey = key;
 
     const spec = getVariant(variant);
+    const renderKeyboardRows = (role: 'player' | 'spectator'): string =>
+      getHelpKeybindingRows(role)
+        .map(
+          (row) =>
+            `<span class="kbd">${escapeHtml(row.kbdLabel)}</span><span>${escapeHtml(row.helpDesc)}</span>`,
+        )
+        .join('');
     const controlsHtml =
       st.role === 'spectator'
         ? touchUi
@@ -2848,12 +2861,7 @@ export class Hud {
             <span class="kbd">双指捏合</span><span>环视模式下在球厅内走动缩放</span>
             <span class="kbd">回放按钮</span><span>重看上一杆精彩击球过程</span>
           `
-          : `
-            <span class="kbd">1 / 2 / Tab</span><span>切换环视 / 导播视角 / 俯视全局</span>
-            <span class="kbd">W A S D / 拖拽</span><span>环视模式下在球厅内自由漫游与观察</span>
-            <span class="kbd">R</span><span>回放上一杆击球过程</span>
-            <span class="kbd">Esc</span><span>打开暂停菜单与复制观战链接</span>
-          `
+          : renderKeyboardRows('spectator')
         : touchUi
           ? `
             <span class="kbd">环视走位</span><span>默认站立持杆自由漫游，直接观察皮头磨损与巧粉覆盖</span>
@@ -2866,22 +2874,7 @@ export class Hud {
             <span class="kbd">吐烟 / 抖蓝粉</span><span>回合外轻遮目标球或袋口（抖粉共擦粉余量）</span>
             <span class="kbd">拖动摆球</span><span>自由球时拖动预览，点确认落位</span>
           `
-          : `
-            <span class="kbd">W A S D / 拖拽</span><span>默认站立持杆环视漫游，直接查看皮头磨损与巧粉，按 T 随时擦粉</span>
-            <span class="kbd">2 / Space / E</span><span>从当前站位与视线伏身切入瞄准；再按 1 或 2 起身回到站立</span>
-            <span class="kbd">左键拖拽 / A D</span><span>伏身瞄准与视线高度 (按住 Alt 精调)</span>
-            <span class="kbd">右键拖拽</span><span>围绕母球侧身观察袋口，松开回正</span>
-            <span class="kbd">Shift + 鼠标后拉</span><span>按住 Shift 向下拉动鼠标蓄力，松开 Shift 出杆；推回起点或右键 / Esc 取消</span>
-            <span class="kbd">拉杆 / Space</span><span>拖动左侧拉杆或长按 Space 蓄力松开出杆，右键或 Esc 取消</span>
-            <span class="kbd">F / C</span><span>贴杆聚焦瞄准 / 试杆预演节奏</span>
-            <span class="kbd">G</span><span>切换手架 / 架杆器（自动 · 架杆 · 徒手）</span>
-            <span class="kbd">I J K L / X</span><span>调整高低杆与左右塞 / 归中</span>
-            <span class="kbd">Q / E</span><span>伏身时抬高 / 降低球杆仰角</span>
-            <span class="kbd">1 / 2 / Tab</span><span>站立环视 / 伏身瞄准（等待时手动切导播）/ 俯视全局</span>
-            <span class="kbd">5 - 9</span><span>发送表情（催促 / 嘲讽 / 鼓掌 / 摊手 / 摆手致歉）</span>
-            <span class="kbd">[ / ]</span><span>回合外干扰：目标球旁吐浓烟 / 袋口抖蓝粉</span>
-            <span class="kbd">R / Z</span><span>回放上一杆 / 练习模式撤销</span>
-          `;
+          : renderKeyboardRows('player');
 
     let rulesHtml = '';
     if (spec.family === 'snooker') {
@@ -3174,9 +3167,9 @@ export class Hud {
 
     if (pauseKey !== this.lastPauseKey || this.pauseEl.childElementCount === 0) {
       this.lastPauseKey = pauseKey;
-      const isChallengeMode = st.mode === 'exam' || st.mode === 'ghost' || st.mode === 'daily';
-      const canConcede =
-        !isSpectator && (st.mode === 'ai' || st.mode === 'online' || st.mode === 'tour') && st.game?.phase !== 'over';
+      const modeCaps = MODE_CAPABILITIES[st.mode];
+      const isChallengeMode = modeCaps.isChallenge;
+      const canConcede = !isSpectator && !modeCaps.isSolo && st.game?.phase !== 'over';
       const roomStripHtml =
         st.mode === 'online' && st.roomCode
           ? `<div class="pause-room-strip">

@@ -27,6 +27,7 @@ import type { SoundEngine } from '../audio/sound.ts';
 import type { Stage } from '../render/stage.ts';
 import type { AvatarMotionController, ResolvedSeatMotion } from './avatarMotion.ts';
 import type { GameSession } from './session.ts';
+import { MODE_CAPABILITIES } from './types.ts';
 import type { AiDisruptionLevel, GameMode, ScreenState } from './types.ts';
 
 export interface HudDisruptionState {
@@ -667,7 +668,7 @@ export class DisruptionController {
       nowMs,
       smokeAiming = false,
     } = params;
-    const isChallengeMode = mode === 'exam' || mode === 'ghost' || mode === 'daily';
+    const modeCaps = MODE_CAPABILITIES[mode];
     const seatState =
       seat !== null && seat >= 0 && seat < this.seatStates.length
         ? this.seatStates[seat]
@@ -684,7 +685,7 @@ export class DisruptionController {
         : CHALK_STOCK_INITIAL;
     const busy = seatState !== null && nowMs < seatState.busyUntil;
     const visible =
-      !isChallengeMode &&
+      modeCaps.allowsDisruption &&
       screen === 'table' &&
       role === 'player' &&
       game !== null &&

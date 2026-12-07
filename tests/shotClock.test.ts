@@ -16,10 +16,12 @@ import {
   parseShotClockState,
   rebaseShotClockToLocal,
 } from '../shared/shotClock.ts';
+import type { ShotClockState } from '../shared/shotClock.ts';
 import { LocalSession } from '../src/game/session.ts';
 import { DisruptionEffects } from '../src/render/disruptionEffects.ts';
 import { validateAndConsumeDisruption, createSeatDisruptionStates, createInitialDrState } from '../shared/disruption.ts';
 import { VARIANTS } from '../shared/variants.ts';
+import { makeSeededRng } from './helpers.ts';
 
 class Peer implements Conn {
   msgs: ServerMsg[] = [];
@@ -212,8 +214,12 @@ test('Lobby drives server-authoritative shot clock across create, join, tick tim
   assert.equal(p1Rejoin.msgs.length, 0);
 });
 
-test('LocalSession enables 25s shot clock for AI, disables for practice, and shifts deadline on pause', () => {
-  let receivedClock: unknown = undefined;
+test('LocalSession enables 25s shot clock for AI, disables for practice, and shifts deadline on pause', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 50_000 });
+
+  let receivedClock: ShotClockState | null = null;
+  const clockUpdates: Array<ShotClockState | null> = [];
+  const timeoutUpdates: Array<{ calls: ReadonlyArray<{ k: string; reason?: string }> }> = [];
   const aiSession = new LocalSession(
     'ai',
     'Player1',
@@ -222,28 +228,55 @@ test('LocalSession enables 25s shot clock for AI, disables for practice, and shi
     'standard',
     {
       onRoom: (room) => {
-        receivedClock = room.shotClock;
+        receivedClock = room.shotClock ?? null;
       },
       onPlayers: () => {},
       onFrame: () => {},
       onShot: () => {},
-      onUpdate: () => {},
+      onUpdate: (_state, calls) => {
+        timeoutUpdates.push({ calls });
+      },
       onPose: () => {},
       onShotClock: (clk) => {
         receivedClock = clk;
+        clockUpdates.push(clk);
       },
       onReject: () => {},
       onError: () => {},
     },
-    { variant: 'snooker' },
+    { variant: 'snooker', aiRand: makeSeededRng(101) },
   );
   assert.equal(aiSession.shotClockSec, DEFAULT_SHOT_CLOCK_SEC);
-  assert.ok(receivedClock !== null && receivedClock !== undefined);
+  assert.ok(receivedClock !== null, 'initial AI shot clock must be active');
+  const initialClock: ShotClockState = receivedClock;
+  assert.equal(initialClock.startedAt, 50_000);
+  assert.equal(initialClock.deadlineAt, 50_000 + DEFAULT_SHOT_CLOCK_SEC * 1000);
+
+  t.mock.timers.tick(5_000);
+  assert.equal(timeoutUpdates.length, 0, 'clock must not expire before 25s');
+
   aiSession.setPaused(true);
+  t.mock.timers.tick(30_000);
+  assert.equal(timeoutUpdates.length, 0, 'paused shot clock must not expire even after 30s');
+
   aiSession.setPaused(false);
+  assert.ok(clockUpdates.length >= 1, 'unpausing after elapsed time must emit shifted shotClock');
+  const shiftedClock = receivedClock as ShotClockState;
+  assert.equal(shiftedClock.startedAt, initialClock.startedAt + 30_000);
+  assert.equal(shiftedClock.deadlineAt, initialClock.deadlineAt + 30_000);
+
+  t.mock.timers.tick(19_000);
+  assert.equal(timeoutUpdates.length, 0, 'shifted clock must still have ~1s left after 24s active time');
+
+  t.mock.timers.tick(1_500);
+  assert.equal(timeoutUpdates.length, 1, 'shot clock must expire once shifted deadline passes');
+  assert.ok(
+    timeoutUpdates[0].calls.some((c) => c.k === 'foul' && c.reason === 'shotClock'),
+    'expired local shot clock must emit shotClock foul call',
+  );
   aiSession.dispose();
 
-  let practiceClock: unknown = 'unset';
+  let practiceClock: ShotClockState | null | 'unset' = 'unset';
   const practiceSession = new LocalSession(
     'practice',
     'Player1',
@@ -252,7 +285,7 @@ test('LocalSession enables 25s shot clock for AI, disables for practice, and shi
     'standard',
     {
       onRoom: (room) => {
-        practiceClock = room.shotClock;
+        practiceClock = room.shotClock ?? null;
       },
       onPlayers: () => {},
       onFrame: () => {},
@@ -262,7 +295,7 @@ test('LocalSession enables 25s shot clock for AI, disables for practice, and shi
       onReject: () => {},
       onError: () => {},
     },
-    { variant: 'snooker' },
+    { variant: 'snooker', rng: makeSeededRng(102) },
   );
   assert.equal(practiceSession.shotClockSec, 0);
   assert.equal(practiceClock, null);

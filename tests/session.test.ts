@@ -12,9 +12,12 @@ import { World } from '../shared/physics.ts';
 import { computeHandicap } from '../shared/progression.ts';
 import { PROTOCOL } from '../shared/protocol.ts';
 import type { ClientMsg, ServerMsg } from '../shared/protocol.ts';
-import { ballsOn, defaultCuePlacement } from '../shared/rules.ts';
+import { ballsOn, defaultCuePlacement, newFrame } from '../shared/rules.ts';
 import type { GameState } from '../shared/rules.ts';
+import type { PendingFlukeAck } from '../shared/etiquette.ts';
+import type { ShotClockState } from '../shared/shotClock.ts';
 import { getVariant } from '../shared/variants.ts';
+import { FlukeApologyController } from '../src/game/flukeApology.ts';
 import {
   AI_AIM_STEPS,
   AI_FEATHER_STEPS,
@@ -24,6 +27,7 @@ import {
   OnlineSession,
 } from '../src/game/session.ts';
 import type { RoomSnapshot } from '../src/game/session.ts';
+import { makeSeededRng, sparseSnooker, strokeFor, withFakeCanvas } from './helpers.ts';
 
 test('LocalSession practice mode allows shooting, keeps turn on seat 0, and supports undo/rerack', () => {
   let latest: GameState | null = null;
@@ -193,7 +197,7 @@ test('LocalSession supports 3-player chase9 AI mode where both AI seats 1 and 2 
       onReject: () => assert.fail('valid 3P shot should not be rejected'),
       onError: () => assert.fail('3P AI session should not error'),
     },
-    { variant: 'chase9', playerCount: 3 },
+    { variant: 'chase9', playerCount: 3, aiRand: makeSeededRng(301) },
   );
 
   assert.ok(roomSnap !== null);
@@ -297,7 +301,7 @@ test('LocalSession emits AI presence with distinct cueStyles and enforces local 
       onReject: () => assert.fail('unexpected reject'),
       onError: () => assert.fail('unexpected error'),
     },
-    { variant: 'snooker', localCueStyle: 'rosewood' },
+    { variant: 'snooker', localCueStyle: 'rosewood', aiRand: makeSeededRng(302) },
   );
 
   assert.equal(latestPlayers[0].cueStyle, 'rosewood');
@@ -393,13 +397,13 @@ test('LocalSession supports tableTier, setupMode, seatBags, initialState, oppone
       seatBags: [customBag, { ...DEFAULT_CUE_BAG }],
       initialState: step0.state,
       opponentNames: ['PAT 考官'],
-      customModeTag: 'EXAM',
+      customModeTag: 'exam',
     },
   );
 
   assert.ok(roomSnap !== null);
   const snap = roomSnap as RoomSnapshot;
-  assert.equal(snap.code, 'EXAM');
+  assert.equal(snap.code, 'exam');
   assert.equal(snap.tableTier, 'pro');
   assert.equal(snap.setupMode, 'open');
   assert.equal(snap.handicap, false);
@@ -477,7 +481,7 @@ test('LocalSession drives Playing the Ghost with Open Setup deterministic replay
       seatBags: [bag, { ...DEFAULT_CUE_BAG }],
       initialState: game,
       opponentNames: ['四球幽灵'],
-      customModeTag: 'GHOST',
+      customModeTag: 'ghost',
     },
   );
 
@@ -675,18 +679,26 @@ test('OnlineSession sends extended create/join options and hydrates authoritativ
 
 test('LocalSession.renameLocalPlayer updates seat 0 display name and emits onPlayers', () => {
   const playerSnapshots: string[][] = [];
-  const session = new LocalSession('ai', 'OldPlayer', 1, 'club', 'standard', {
-    onRoom: () => {},
-    onPlayers: (players) => {
-      playerSnapshots.push(players.map((p) => p.name));
+  const session = new LocalSession(
+    'ai',
+    'OldPlayer',
+    1,
+    'club',
+    'standard',
+    {
+      onRoom: () => {},
+      onPlayers: (players) => {
+        playerSnapshots.push(players.map((p) => p.name));
+      },
+      onFrame: () => {},
+      onShot: () => {},
+      onUpdate: () => {},
+      onPose: () => {},
+      onReject: () => {},
+      onError: () => {},
     },
-    onFrame: () => {},
-    onShot: () => {},
-    onUpdate: () => {},
-    onPose: () => {},
-    onReject: () => {},
-    onError: () => {},
-  });
+    { aiRand: makeSeededRng(303) },
+  );
 
   assert.equal(session.players[0].name, 'OldPlayer');
   session.renameLocalPlayer('  NewPlayer  ');
@@ -733,7 +745,7 @@ test('LocalSession supports 4-player chase9 AI mode with 4 distinct names, 3 dis
       onReject: () => assert.fail('valid 4P shot should not be rejected'),
       onError: () => assert.fail('4P AI session should not error'),
     },
-    { variant: 'chase9', playerCount: 4 },
+    { variant: 'chase9', playerCount: 4, aiRand: makeSeededRng(304) },
   );
 
   assert.ok(roomSnap !== null);
@@ -794,4 +806,366 @@ test('LocalSession supports 4-player chase9 AI mode with 4 distinct names, 3 dis
     '4P chase9 scores must stay zero-sum',
   );
   session.dispose();
+});
+
+test('OnlineSession ignores stale socket close/message after reconnect and clears pingTimer before re-opening', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 100_000 });
+
+  const prevWs = globalThis.WebSocket;
+  const prevLocation = (globalThis as { location?: unknown }).location;
+  const sockets: TrackedWebSocket[] = [];
+
+  class TrackedWebSocket {
+    static readonly OPEN = 1;
+    readonly url: string;
+    readonly sent: ClientMsg[] = [];
+    readyState = TrackedWebSocket.OPEN;
+    private readonly listeners = new Map<string, Array<(ev: unknown) => void>>();
+
+    constructor(url: string) {
+      this.url = url;
+      sockets.push(this);
+    }
+
+    addEventListener(type: string, fn: (ev: unknown) => void): void {
+      const list = this.listeners.get(type) ?? [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+
+    send(data: string): void {
+      this.sent.push(JSON.parse(data) as ClientMsg);
+    }
+
+    close(): void {
+      this.readyState = 3;
+    }
+
+    emit(type: string, ev: unknown = {}): void {
+      for (const fn of this.listeners.get(type) ?? []) fn(ev);
+    }
+  }
+
+  Object.defineProperty(globalThis, 'WebSocket', { value: TrackedWebSocket, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'location', {
+    value: { protocol: 'http:', host: '127.0.0.1:8787' },
+    configurable: true,
+    writable: true,
+  });
+
+  const connEvents: Array<'connected' | 'connecting' | 'offline'> = [];
+  const errors: string[] = [];
+
+  try {
+    const session = new OnlineSession(
+      { kind: 'create', name: 'Host', bestOf: 3, variant: 'snooker' },
+      {
+        onRoom: () => {},
+        onPlayers: () => {},
+        onFrame: () => {},
+        onShot: () => {},
+        onUpdate: () => {},
+        onPose: () => {},
+        onReject: () => {},
+        onError: (code) => errors.push(code),
+        onConnection: (status) => connEvents.push(status),
+      },
+    );
+
+    assert.equal(sockets.length, 1);
+    const ws0 = sockets[0];
+    ws0.emit('open');
+    const roomMsg: ServerMsg = {
+      t: 'room',
+      code: 'ABCDE',
+      role: 'player',
+      seat: 0,
+      token: 'tok-host',
+      bestOf: 3,
+      variant: 'snooker',
+      playerCount: 2,
+      tableTier: 'club',
+      setupMode: 'fixed',
+      handicap: false,
+      handicapPlan: null,
+      seatBags: [{ ...DEFAULT_CUE_BAG }, { ...DEFAULT_CUE_BAG }],
+      players: [{ name: 'Host', online: true, ready: false }],
+      spectators: [],
+      state: null,
+    };
+    ws0.emit('message', { data: JSON.stringify(roomMsg) });
+
+    // Disconnect ws0 -> schedules reconnect after 600ms
+    ws0.emit('close', { code: 1006 });
+    t.mock.timers.tick(600);
+    assert.equal(sockets.length, 2, 'reconnect must create a new WebSocket');
+
+    const ws1 = sockets[1];
+    ws1.emit('open');
+    assert.equal(ws1.sent[0]?.t, 'rejoin');
+
+    // Re-emitting open on active socket must NOT leak a second ping interval
+    ws1.emit('open');
+
+    connEvents.length = 0;
+    errors.length = 0;
+
+    // Late/stale close + stale error message from ws0 must be ignored completely
+    ws0.emit('message', { data: JSON.stringify({ t: 'error', code: 'noRoom' } satisfies ServerMsg) });
+    ws0.emit('close', { code: 1006 });
+
+    assert.deepEqual(errors, [], 'stale socket message must be ignored');
+    assert.deepEqual(connEvents, [], 'stale socket close must not mark active session offline');
+
+    // Active socket pingTimer must still fire exactly once per 10s, with no duplicate reconnect socket created
+    t.mock.timers.tick(10_000);
+    const pingsAfter10s = ws1.sent.filter((m) => m.t === 'ping');
+    assert.equal(pingsAfter10s.length, 1, 'active socket pingTimer must stay intact with exactly 1 ping per 10s');
+    assert.equal(sockets.length, 2, 'stale socket close must not schedule a duplicate reconnect');
+
+    session.dispose();
+  } finally {
+    Object.defineProperty(globalThis, 'WebSocket', { value: prevWs, configurable: true, writable: true });
+    if (prevLocation === undefined) {
+      delete (globalThis as { location?: unknown }).location;
+    } else {
+      Object.defineProperty(globalThis, 'location', { value: prevLocation, configurable: true, writable: true });
+    }
+  }
+});
+
+test('OnlineSession update rebases pendingFluke against skewed serverNow and room avoids double callbacks', (t) => {
+  const localNow = 100_000;
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: localNow });
+
+  const prevWs = globalThis.WebSocket;
+  const prevLocation = (globalThis as { location?: unknown }).location;
+  let activeWs: SkewMockWebSocket | null = null;
+
+  class SkewMockWebSocket {
+    static readonly OPEN = 1;
+    readyState = SkewMockWebSocket.OPEN;
+    private readonly listeners = new Map<string, Array<(ev: unknown) => void>>();
+
+    constructor(_url: string) {
+      activeWs = this;
+    }
+
+    addEventListener(type: string, fn: (ev: unknown) => void): void {
+      const list = this.listeners.get(type) ?? [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+
+    send(_data: string): void {}
+
+    close(): void {
+      this.readyState = 3;
+    }
+
+    emit(type: string, ev: unknown = {}): void {
+      for (const fn of this.listeners.get(type) ?? []) fn(ev);
+    }
+  }
+
+  Object.defineProperty(globalThis, 'WebSocket', { value: SkewMockWebSocket, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'location', {
+    value: { protocol: 'http:', host: '127.0.0.1:8787' },
+    configurable: true,
+    writable: true,
+  });
+
+  const flukeCtrl = new FlukeApologyController();
+  const flukeCallbacks: Array<{ pending: PendingFlukeAck | null; serverNow: number | undefined }> = [];
+  const shotClockCallbacks: Array<ShotClockState | null> = [];
+  let roomCount = 0;
+
+  try {
+    const session = new OnlineSession(
+      { kind: 'join', name: 'Guest', code: 'ABCDE' },
+      {
+        onRoom: (r) => {
+          roomCount++;
+          flukeCtrl.syncPending(r.pendingFluke ?? null, r.serverNow, Date.now());
+        },
+        onPlayers: () => {},
+        onFrame: () => {},
+        onShot: () => {},
+        onUpdate: () => {},
+        onPose: () => {},
+        onFlukePending: (pending, serverNow) => {
+          flukeCallbacks.push({ pending, serverNow });
+          flukeCtrl.syncPending(pending, serverNow, Date.now());
+        },
+        onShotClock: (clk) => {
+          shotClockCallbacks.push(clk);
+        },
+        onReject: () => {},
+        onError: () => {},
+      },
+    );
+
+    assert.ok(activeWs !== null);
+    const ws = activeWs as SkewMockWebSocket;
+    ws.emit('open');
+
+    const frameState = newFrame(7, 0, [0, 0], 1);
+    const roomMsg: ServerMsg = {
+      t: 'room',
+      code: 'ABCDE',
+      role: 'player',
+      seat: 0,
+      token: 'tok-guest',
+      bestOf: 3,
+      variant: 'snooker',
+      playerCount: 2,
+      tableTier: 'club',
+      setupMode: 'fixed',
+      handicap: false,
+      handicapPlan: null,
+      seatBags: [{ ...DEFAULT_CUE_BAG }, { ...DEFAULT_CUE_BAG }],
+      players: [
+        { name: 'Guest', online: true, ready: false },
+        { name: 'Host', online: true, ready: false },
+      ],
+      spectators: [],
+      state: frameState,
+      serverNow: localNow,
+    };
+    ws.emit('message', { data: JSON.stringify(roomMsg) });
+    assert.equal(roomCount, 1);
+    assert.equal(flukeCallbacks.length, 0, 'case room must not redundantly fire onFlukePending after onRoom');
+    assert.equal(shotClockCallbacks.length, 0, 'case room must not redundantly fire onShotClock after onRoom');
+
+    // Server clock is +60s ahead of client clock; case 'update' must forward msg.serverNow
+    const skewedServerNow = localNow + 60_000;
+    const pendingFluke: PendingFlukeAck = {
+      id: 'srv:f1:s3',
+      seat: 0,
+      reason: 'wrong_pocket',
+      openedAt: skewedServerNow - 1_000,
+      deadlineAt: skewedServerNow + 7_000,
+      frameOver: false,
+    };
+    const updateMsg: ServerMsg = {
+      t: 'update',
+      state: frameState,
+      calls: [],
+      pendingFluke,
+      serverNow: skewedServerNow,
+    };
+    ws.emit('message', { data: JSON.stringify(updateMsg) });
+
+    assert.equal(flukeCallbacks.length, 1);
+    assert.equal(flukeCallbacks[0].serverNow, skewedServerNow, 'case update must pass msg.serverNow to onFlukePending');
+    const view = flukeCtrl.getView(0, localNow);
+    assert.ok(view !== null, 'FlukeApologyController must keep prompt visible under +60s server clock skew');
+    assert.equal(view.id, 'srv:f1:s3');
+    assert.equal(view.remainingMs, 7_000);
+
+    session.dispose();
+  } finally {
+    Object.defineProperty(globalThis, 'WebSocket', { value: prevWs, configurable: true, writable: true });
+    if (prevLocation === undefined) {
+      delete (globalThis as { location?: unknown }).location;
+    } else {
+      Object.defineProperty(globalThis, 'location', { value: prevLocation, configurable: true, writable: true });
+    }
+  }
+});
+
+test('LocalSession uses injected rng/aiRand for deterministic frame & rerack seeds and enforces challenge capabilities', () => {
+  const mkCallbacks = (onState: (s: GameState) => void, onRejectReason?: (r: string) => void) => ({
+    onRoom: (r: RoomSnapshot) => {
+      if (r.state) onState(r.state);
+    },
+    onPlayers: () => {},
+    onFrame: (s: GameState) => onState(s),
+    onShot: () => {},
+    onUpdate: () => {},
+    onPose: () => {},
+    onDisruptRejected: (reason: string) => onRejectReason?.(reason),
+    onReject: () => {},
+    onError: () => {},
+  });
+
+  let stateA: GameState | null = null;
+  let stateB: GameState | null = null;
+  const sA = new LocalSession('practice', 'P', 1, 'club', 'standard', mkCallbacks((s) => { stateA = s; }), {
+    variant: 'chinese8',
+    rng: makeSeededRng(777),
+  });
+  const sB = new LocalSession('practice', 'P', 1, 'club', 'standard', mkCallbacks((s) => { stateB = s; }), {
+    variant: 'chinese8',
+    aiRand: makeSeededRng(777),
+  });
+  assert.deepEqual(stateA, stateB, 'identical injected rng/aiRand must produce identical initial break racks');
+
+  sA.rerack('standard');
+  sB.rerack('standard');
+  assert.deepEqual(stateA, stateB, 'identical injected rng/aiRand must produce identical rerack layouts');
+  sA.dispose();
+  sB.dispose();
+
+  const rejectReasons: string[] = [];
+  const examStep = createExamStep('snooker_lineup_exam', 0, 11);
+  const examSession = new LocalSession(
+    'practice',
+    'Examinee',
+    1,
+    'club',
+    'standard',
+    mkCallbacks(() => {}, (r) => rejectReasons.push(r)),
+    {
+      variant: 'snooker',
+      initialState: examStep.state,
+      customModeTag: 'exam',
+      rng: makeSeededRng(778),
+    },
+  );
+  assert.equal(examSession.shotClockSec, 0);
+  assert.equal(examSession.disrupt('smoke'), false, 'challenge mode must disallow disruption');
+  assert.deepEqual(rejectReasons, ['mode_disabled']);
+  examSession.dispose();
+});
+
+test('shared test helpers (strokeFor, sparseSnooker, withFakeCanvas, makeSeededRng) behave reliably', () => {
+  const r1 = makeSeededRng(12345);
+  const r2 = makeSeededRng(12345);
+  const seq1 = [r1(), r1(), r1(), r1()];
+  const seq2 = [r2(), r2(), r2(), r2()];
+  assert.deepEqual(seq1, seq2);
+  for (const v of seq1) assert.ok(v >= 0 && v < 1);
+
+  const sparse = sparseSnooker([
+    [0, -0.5, 0],
+    [1, 0.2, 0],
+  ]);
+  assert.equal(sparse.on[0], true);
+  assert.equal(sparse.on[1], true);
+  assert.equal(sparse.on[2], false);
+  const cmd = strokeFor(sparse, 1, 0, 2.0);
+  const world = World.forVariant('snooker');
+  assert.ok(startShot(world, sparse, cmd), 'strokeFor must produce a lawful ShotCmd accepted by startShot');
+
+  const prevDoc = globalThis.document;
+  const imgWidth = withFakeCanvas(() => {
+    const canvas = globalThis.document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 32;
+    const ctx = canvas.getContext('2d');
+    assert.ok(ctx);
+    const img = ctx.createImageData(64, 32);
+    ctx.putImageData(img, 0, 0);
+    return img.width;
+  });
+  assert.equal(imgWidth, 64);
+  assert.equal(globalThis.document, prevDoc, 'withFakeCanvas must restore globalThis.document');
+
+  assert.throws(() =>
+    withFakeCanvas(() => {
+      throw new Error('boom');
+    }),
+  );
+  assert.equal(globalThis.document, prevDoc, 'withFakeCanvas must restore globalThis.document on throw');
 });

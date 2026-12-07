@@ -68,7 +68,8 @@ import { getVariant } from '../../shared/variants.ts';
 import type { GameVariant } from '../../shared/variants.ts';
 import { applyDisruptionJitter, chooseAiDecision, chooseAiShot, createDrillState } from './ai.ts';
 import { computeBridgePlacement } from './bridge.ts';
-import type { AiDifficulty, GameMode, PracticeDrill } from './types.ts';
+import { MODE_CAPABILITIES } from './types.ts';
+import type { AiDifficulty, ChallengeModeTag, GameMode, PracticeDrill } from './types.ts';
 
 export interface RoomSnapshot {
   code: string;
@@ -179,9 +180,10 @@ export interface LocalSessionOptions {
   shotClockSec?: ShotClockSec;
   initialState?: GameState;
   opponentNames?: readonly string[];
-  customModeTag?: string;
+  customModeTag?: ChallengeModeTag;
   initialSportsmanship?: SportsmanshipState;
   aiRand?: () => number;
+  rng?: () => number;
 }
 
 function cloneState(s: GameState): GameState {
@@ -250,7 +252,7 @@ export class LocalSession implements GameSession {
   readonly seatBags: readonly CueBagSpec[];
   readonly seatMaintenance: CueMaintenanceState[];
   readonly handicapPlan: HandicapPlan | null = null;
-  readonly customModeTag: string | null;
+  readonly customModeTag: ChallengeModeTag | null;
   players: PlayerInfo[];
   readonly spectators: SpectatorInfo[] = [];
   state: GameState;
@@ -258,6 +260,8 @@ export class LocalSession implements GameSession {
   private readonly cb: SessionCallbacks;
   private readonly match: Match;
   private readonly difficulty: AiDifficulty;
+  private readonly effectiveMode: GameMode;
+  private readonly rng: () => number;
   private readonly aiRand: () => number;
   private drill: PracticeDrill;
   private readonly undoStack: GameState[] = [];
@@ -299,7 +303,8 @@ export class LocalSession implements GameSession {
     this.mode = mode;
     this.bestOf = bestOf;
     this.difficulty = difficulty;
-    this.aiRand = options?.aiRand ?? Math.random;
+    this.rng = options?.rng ?? options?.aiRand ?? Math.random;
+    this.aiRand = options?.aiRand ?? options?.rng ?? Math.random;
     this.drill = drill;
     this.cb = cb;
 
@@ -318,16 +323,16 @@ export class LocalSession implements GameSession {
       ...normalizeMaintenanceState(options?.seatMaintenance?.[i] ?? FULL_CUE_MAINTENANCE),
     }));
     this.customModeTag = options?.customModeTag ?? null;
+    this.effectiveMode = this.customModeTag ?? mode;
     this.localSrRating = options?.initialSportsmanship?.rating ?? INITIAL_SPORTSMANSHIP_RATING;
     this.localSnubStreak = options?.initialSportsmanship?.recentSnubStreak ?? 0;
 
-    const seed = Math.floor(Math.random() * 0xffffffff);
-    const isChallengeMode =
-      this.customModeTag === 'exam' || this.customModeTag === 'ghost' || this.customModeTag === 'daily';
+    const seed = Math.floor(this.rng() * 0xffffffff) >>> 0;
+    const modeCaps = MODE_CAPABILITIES[this.effectiveMode];
     this.shotClockSec =
       options?.shotClockSec !== undefined
         ? parseShotClockSec(options.shotClockSec, 0)
-        : mode === 'ai' && !isChallengeMode
+        : modeCaps.usesShotClock
           ? DEFAULT_SHOT_CLOCK_SEC
           : 0;
     this.match = new Match(bestOf, seed, {
@@ -337,7 +342,7 @@ export class LocalSession implements GameSession {
       setupMode: this.setupMode,
       seatBags: this.seatBags,
       seatMaintenance: this.seatMaintenance,
-      infiniteChalkStock: isChallengeMode,
+      infiniteChalkStock: modeCaps.infiniteChalkStock,
     });
     if (options?.initialState) {
       this.match.state = cloneState(options.initialState);
@@ -462,7 +467,7 @@ export class LocalSession implements GameSession {
       this.cb.onReject(cloneState(this.match.state));
       return;
     }
-    if (this.mode === 'practice' && this.customModeTag === null) {
+    if (this.mode === 'practice' && !MODE_CAPABILITIES[this.effectiveMode].isChallenge) {
       this.undoStack.push(pre);
       if (this.undoStack.length > 40) this.undoStack.shift();
       if (res.state.phase !== 'over') {
@@ -496,7 +501,7 @@ export class LocalSession implements GameSession {
     pre: GameState,
     res: ShotResult,
   ): { fluke: PendingFlukeAck; now: number } | null {
-    if (this.mode !== 'ai' || this.customModeTag !== null || !res.telemetry.fluke) return null;
+    if (!MODE_CAPABILITIES[this.effectiveMode].usesFlukeEtiquette || !res.telemetry.fluke) return null;
     if (striker === this.seat) {
       const now = Date.now();
       const openedAt = now + Math.max(0, Math.round(res.duration * 1000)) + 1200;
@@ -556,7 +561,7 @@ export class LocalSession implements GameSession {
     this.inPlayback = false;
     this.humanPotRun = 0;
     if (this.mode === 'practice') {
-      if (this.customModeTag === null) this.rerack(this.drill);
+      if (!MODE_CAPABILITIES[this.effectiveMode].isChallenge) this.rerack(this.drill);
       return;
     }
     const nextState = this.match.next();
@@ -631,6 +636,13 @@ export class LocalSession implements GameSession {
     aim?: SmokeAimTarget,
   ): boolean {
     if (this.disposed) return false;
+    const modeCaps = MODE_CAPABILITIES[this.effectiveMode];
+    if (!modeCaps.allowsDisruption) {
+      if (actorSeat === this.seat) {
+        this.cb.onDisruptRejected?.('mode_disabled');
+      }
+      return false;
+    }
     const activeTurn = this.match.state.turn;
     const effectiveSight: DisruptionSightline = sight ?? {
       cueX: this.match.state.xz[0] ?? 0,
@@ -658,7 +670,7 @@ export class LocalSession implements GameSession {
       sight: effectiveSight,
       nowMs: Date.now(),
       bypassDr: this.mode === 'practice',
-      allowShooterSelf: this.mode === 'practice' && this.customModeTag === null,
+      allowShooterSelf: this.mode === 'practice' && !modeCaps.isChallenge,
       setupMode: this.setupMode,
       preferredBall: targetBall,
       preferredPocket: pocketId,
@@ -844,7 +856,7 @@ export class LocalSession implements GameSession {
   }
 
   undo(): boolean {
-    if (this.mode !== 'practice' || this.customModeTag !== null || this.undoStack.length === 0) return false;
+    if (this.mode !== 'practice' || MODE_CAPABILITIES[this.effectiveMode].isChallenge || this.undoStack.length === 0) return false;
     const prev = this.undoStack.pop();
     if (!prev) return false;
     this.match.state = cloneState(prev);
@@ -857,7 +869,7 @@ export class LocalSession implements GameSession {
     if (this.mode !== 'practice') return;
     this.drill = drill;
     this.undoStack.length = 0;
-    const seed = Math.floor(Math.random() * 0xffffffff);
+    const seed = Math.floor(this.rng() * 0xffffffff) >>> 0;
     const fresh = createDrillState(drill, seed, this.variant, this.playerCount);
     this.disruptionSeats = createSeatDisruptionStates(
       this.playerCount,
@@ -1536,13 +1548,17 @@ export class OnlineSession implements GameSession {
 
   private connect(action: OnlineConnectAction): void {
     if (this.disposed) return;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     this.cb.onConnection?.('connecting', this.rttMs);
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(`${proto}//${location.host}/ws`);
     this.ws = ws;
 
     ws.addEventListener('open', () => {
-      if (this.disposed) return;
+      if (this.disposed || ws !== this.ws) return;
       this.reconnectAttempt = 0;
       this.lastPresenceAt = 0;
       this.lastPresenceActivity = null;
@@ -1578,13 +1594,18 @@ export class OnlineSession implements GameSession {
       } else {
         this.send({ t: 'rejoin', v: PROTOCOL, code: action.code, token: action.token });
       }
+      if (this.pingTimer !== null) {
+        clearInterval(this.pingTimer);
+        this.pingTimer = null;
+      }
       this.pingTimer = setInterval(() => {
+        if (this.disposed || ws !== this.ws) return;
         this.send({ t: 'ping', ts: Date.now() });
       }, 10_000);
     });
 
     ws.addEventListener('message', (ev) => {
-      if (this.disposed || typeof ev.data !== 'string') return;
+      if (this.disposed || ws !== this.ws || typeof ev.data !== 'string') return;
       let parsed: unknown;
       try {
         parsed = JSON.parse(ev.data);
@@ -1596,9 +1617,14 @@ export class OnlineSession implements GameSession {
       this.handleMessage(msg);
     });
 
+    ws.addEventListener('error', () => {
+      if (this.disposed || ws !== this.ws) return;
+    });
+
     ws.addEventListener('close', (ev) => {
+      if (this.disposed || ws !== this.ws) return;
+      this.ws = null;
       this.clearTimers();
-      if (this.disposed) return;
       if (ev.code === WS_CLOSE_REPLACED) {
         this.replaced = true;
         if (this.role === 'player') clearSavedOnlineSeat();
@@ -1611,12 +1637,14 @@ export class OnlineSession implements GameSession {
         const delay = Math.min(8000, 600 * 2 ** this.reconnectAttempt);
         this.reconnectAttempt++;
         this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null;
           this.connect({ kind: 'rejoin', code: this.code, token: this.token, name: this.playerName });
         }, delay);
       } else if (this.role === 'spectator' && this.code && !this.replaced) {
         const delay = Math.min(8000, 600 * 2 ** this.reconnectAttempt);
         this.reconnectAttempt++;
         this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null;
           this.connect({ kind: 'spectate', code: this.code, name: this.playerName });
         }, delay);
       } else {
@@ -1706,8 +1734,6 @@ export class OnlineSession implements GameSession {
           shotClockSec: this.shotClockSec,
           shotClock: roomClock,
         });
-        this.cb.onFlukePending?.(roomFluke, roomServerNow);
-        this.cb.onShotClock?.(roomClock);
         return;
       case 'players':
         this.players = msg.players;
@@ -1760,7 +1786,10 @@ export class OnlineSession implements GameSession {
       case 'update':
         this.state = msg.state;
         if (msg.pendingFluke !== undefined) {
-          this.cb.onFlukePending?.(parsePendingFlukeAck(msg.pendingFluke));
+          const parsedUpdateFluke = parsePendingFlukeAck(msg.pendingFluke);
+          const updateServerNow =
+            typeof msg.serverNow === 'number' && Number.isFinite(msg.serverNow) ? msg.serverNow : undefined;
+          this.cb.onFlukePending?.(parsedUpdateFluke, updateServerNow);
         }
         if (msg.shotClock !== undefined) {
           this.cb.onShotClock?.(rebaseShotClockToLocal(parseShotClockState(msg.shotClock), msg.serverNow));

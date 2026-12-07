@@ -5,7 +5,10 @@ import { ST_AIR, ST_MOVE } from '../../shared/physics.ts';
 import type { World } from '../../shared/physics.ts';
 import { TABLE_SPECS } from '../../shared/variants.ts';
 import type { InHandZone, TableSpec } from '../../shared/variants.ts';
-import type { Stage } from '../render/stage.ts';
+export interface CameraStagePort {
+  readonly camera: THREE.PerspectiveCamera;
+  setCanopyVisible(visible: boolean): void;
+}
 import { TROPHY_TABLE_R, TROPHY_TABLE_X, TROPHY_TABLE_Z } from './smartZones.ts';
 import type { AimState, TableStance, WaitStance } from './types.ts';
 
@@ -489,9 +492,9 @@ export class CameraRig {
     toMode: 'menu',
   };
 
-  private readonly stage: Stage;
+  private readonly stage: CameraStagePort;
 
-  constructor(stage: Stage) {
+  constructor(stage: CameraStagePort) {
     this.stage = stage;
     if (this.stage.camera.aspect > 0 && Number.isFinite(this.stage.camera.aspect)) {
       this.aspect = this.stage.camera.aspect;

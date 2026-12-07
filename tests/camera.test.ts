@@ -15,21 +15,20 @@ import {
   resolveWatchStrokeStartMode,
   shouldStartStrokeFollow,
 } from '../src/game/camera.ts';
-import type { CameraMode } from '../src/game/camera.ts';
+import type { CameraMode, CameraStagePort } from '../src/game/camera.ts';
 import {
   canEnterAimDown,
   canStandUpFromAim,
   resolveInputContext,
 } from '../src/game/inputContexts.ts';
 import type { AimState, WaitStance } from '../src/game/types.ts';
-import type { Stage } from '../src/render/stage.ts';
 
-function makeMockStage(): Stage {
+function makeMockStage(): CameraStagePort {
   const camera = new THREE.PerspectiveCamera(54, 16 / 9, 0.02, 40);
   return {
     camera,
     setCanopyVisible: () => {},
-  } as unknown as Stage;
+  };
 }
 
 function makeAim(): AimState {

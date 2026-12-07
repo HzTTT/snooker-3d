@@ -25,6 +25,113 @@ import type { QualityName } from '../render/engine.ts';
 import type { BridgeAccessoryId } from './bridge.ts';
 
 export type GameMode = 'practice' | 'ai' | 'online' | 'exam' | 'ghost' | 'daily' | 'tour';
+export const CHALLENGE_MODE_TAGS = ['exam', 'ghost', 'daily'] as const;
+export type ChallengeModeTag = (typeof CHALLENGE_MODE_TAGS)[number];
+
+export function isChallengeModeTag(v: unknown): v is ChallengeModeTag {
+  return typeof v === 'string' && (CHALLENGE_MODE_TAGS as readonly string[]).includes(v);
+}
+
+export interface ModeCapabilities {
+  readonly isSolo: boolean;
+  readonly isChallenge: boolean;
+  readonly allowsDisruption: boolean;
+  readonly recordsCareerShotTelemetry: boolean;
+  readonly infiniteChalkStock: boolean;
+  readonly usesChasePayoutStrip: boolean;
+  readonly usesRefereeQueue: boolean;
+  readonly allowsPutBack: boolean;
+  readonly usesShotClock: boolean;
+  readonly usesFlukeEtiquette: boolean;
+}
+
+export const MODE_CAPABILITIES: Readonly<Record<GameMode, ModeCapabilities>> = {
+  practice: {
+    isSolo: true,
+    isChallenge: false,
+    allowsDisruption: true,
+    recordsCareerShotTelemetry: true,
+    infiniteChalkStock: false,
+    usesChasePayoutStrip: true,
+    usesRefereeQueue: true,
+    allowsPutBack: false,
+    usesShotClock: false,
+    usesFlukeEtiquette: false,
+  },
+  ai: {
+    isSolo: false,
+    isChallenge: false,
+    allowsDisruption: true,
+    recordsCareerShotTelemetry: true,
+    infiniteChalkStock: false,
+    usesChasePayoutStrip: true,
+    usesRefereeQueue: true,
+    allowsPutBack: true,
+    usesShotClock: true,
+    usesFlukeEtiquette: true,
+  },
+  online: {
+    isSolo: false,
+    isChallenge: false,
+    allowsDisruption: true,
+    recordsCareerShotTelemetry: false,
+    infiniteChalkStock: false,
+    usesChasePayoutStrip: true,
+    usesRefereeQueue: true,
+    allowsPutBack: true,
+    usesShotClock: true,
+    usesFlukeEtiquette: true,
+  },
+  tour: {
+    isSolo: false,
+    isChallenge: false,
+    allowsDisruption: true,
+    recordsCareerShotTelemetry: true,
+    infiniteChalkStock: false,
+    usesChasePayoutStrip: true,
+    usesRefereeQueue: true,
+    allowsPutBack: true,
+    usesShotClock: true,
+    usesFlukeEtiquette: true,
+  },
+  exam: {
+    isSolo: true,
+    isChallenge: true,
+    allowsDisruption: false,
+    recordsCareerShotTelemetry: false,
+    infiniteChalkStock: true,
+    usesChasePayoutStrip: false,
+    usesRefereeQueue: false,
+    allowsPutBack: false,
+    usesShotClock: false,
+    usesFlukeEtiquette: false,
+  },
+  ghost: {
+    isSolo: true,
+    isChallenge: true,
+    allowsDisruption: false,
+    recordsCareerShotTelemetry: false,
+    infiniteChalkStock: true,
+    usesChasePayoutStrip: false,
+    usesRefereeQueue: false,
+    allowsPutBack: false,
+    usesShotClock: false,
+    usesFlukeEtiquette: false,
+  },
+  daily: {
+    isSolo: true,
+    isChallenge: true,
+    allowsDisruption: false,
+    recordsCareerShotTelemetry: false,
+    infiniteChalkStock: true,
+    usesChasePayoutStrip: false,
+    usesRefereeQueue: false,
+    allowsPutBack: false,
+    usesShotClock: false,
+    usesFlukeEtiquette: false,
+  },
+};
+
 export type AiDifficulty = 'club' | 'county' | 'pro';
 export const AI_DISRUPTION_LEVELS = ['off', 'low', 'normal', 'high'] as const;
 export type AiDisruptionLevel = (typeof AI_DISRUPTION_LEVELS)[number];
