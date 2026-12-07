@@ -5,6 +5,7 @@ import { Lobby, ROOM_TTL_MS } from '../server/lobby.ts';
 import type { Conn, OnlineFrameEvent, OnlineMatchEvent, OnlineShotEvent } from '../server/lobby.ts';
 import { EMOTE_COOLDOWN_MS } from '../shared/avatar.ts';
 import type { SeatPresence } from '../shared/avatar.ts';
+import { DEFAULT_CIGARETTE_ID } from '../shared/cigarettes.ts';
 import { BAULK_X } from '../shared/constants.ts';
 import { minElevation } from '../shared/cue.ts';
 import { DEFAULT_CUE_BAG, resolveShotPhysics } from '../shared/equipment.ts';
@@ -12,7 +13,7 @@ import type { CueBagSpec } from '../shared/equipment.ts';
 import { MAX_SHOT_SECONDS, startShot } from '../shared/match.ts';
 import type { ShotCmd } from '../shared/match.ts';
 import { World } from '../shared/physics.ts';
-import { normalizeUsername } from '../shared/progression.ts';
+import { isCueStyleId, normalizeUsername } from '../shared/progression.ts';
 import { MAX_SPECTATORS, PROTOCOL } from '../shared/protocol.ts';
 import type { ClientMsg, Pose, ServerMsg } from '../shared/protocol.ts';
 import type { GameState } from '../shared/rules.ts';
@@ -490,15 +491,29 @@ test('Lobby emits authoritative shot telemetry, TPA, tableTier, handicap raceTar
   assert.equal(chMatch.seats.reduce((sum, s) => sum + s.chaseDelta, 0), 0);
 });
 
-test('Lobby enforces resolvePlayerCueBag authorization hook and propagates seatMaintenance deterministically', () => {
+test('Lobby enforces resolveAuthorizedSeatLoadout authorization hook and propagates seatMaintenance deterministically', () => {
   const clock = { now: 4_000_000 };
   const maintByName: Record<string, { chalkCondition: number; tipHealth: number }> = {
     WornPlayer: { chalkCondition: 10, tipHealth: 20 },
     FreshPlayer: { chalkCondition: 100, tipHealth: 100 },
   };
   const lobby = new Lobby(() => clock.now, {
-    resolvePlayerCueBag: (name, requested) =>
-      name === 'FreshPlayer' ? requested : { ...DEFAULT_CUE_BAG },
+    resolveAuthorizedSeatLoadout: (name, requested) => {
+      if (name === 'FreshPlayer') {
+        const bag = requested.cueBag ?? { ...DEFAULT_CUE_BAG };
+        const style = requested.cueStyle ?? (isCueStyleId(bag.cueStyle) ? bag.cueStyle : 'classic');
+        return {
+          cueBag: { ...bag, cueStyle: style },
+          cueStyle: style,
+          cigaretteId: requested.cigaretteId ?? DEFAULT_CIGARETTE_ID,
+        };
+      }
+      return {
+        cueBag: { ...DEFAULT_CUE_BAG },
+        cueStyle: 'classic',
+        cigaretteId: DEFAULT_CIGARETTE_ID,
+      };
+    },
     resolvePlayerMaintenance: (name) => maintByName[name] ?? { chalkCondition: 100, tipHealth: 100 },
     onOnlineShot: (ev) => {
       const m = maintByName[ev.playerName];

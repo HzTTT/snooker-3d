@@ -288,7 +288,7 @@ export interface EffectiveCigaretteSpec {
  */
 export function resolveEffectiveCigaretteSpec(
   brandId: string | undefined | null,
-  setupMode: SetupMode = 'open',
+  setupMode: SetupMode,
 ): EffectiveCigaretteSpec {
   const brand = getCigaretteBrand(brandId);
   if (setupMode === 'fixed') {

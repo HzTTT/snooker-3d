@@ -122,7 +122,9 @@ export type AchievementId =
 
 export type AiTier = 'club' | 'county' | 'pro';
 export type MatchKind = 'ai' | 'online';
+export type ClientMatchKind = Exclude<MatchKind, 'online'>;
 export type ProgressMode = 'practice' | 'exam' | 'ghost' | 'daily' | 'ai' | 'tour' | 'online';
+export type ClientProgressMode = Exclude<ProgressMode, 'online'>;
 export type LeaderboardScope = 'all' | 'online' | 'ai';
 export type LeaderboardVariant = GameVariant | 'all';
 
@@ -584,6 +586,35 @@ export type ProgressEvent =
       eventId?: TourEventId;
       amount?: number;
     };
+
+export type ClientProgressEvent =
+  | (Omit<Extract<ProgressEvent, { kind: 'shot' }>, 'mode'> & { mode: ClientProgressMode })
+  | (Omit<Extract<ProgressEvent, { kind: 'frame' }>, 'mode'> & { mode: ClientMatchKind | 'tour' })
+  | (Omit<Extract<ProgressEvent, { kind: 'match' }>, 'mode'> & { mode: ClientMatchKind })
+  | Extract<ProgressEvent, { kind: 'exam' }>
+  | Extract<ProgressEvent, { kind: 'ghost' }>
+  | Extract<ProgressEvent, { kind: 'daily' }>
+  | Extract<ProgressEvent, { kind: 'tour_match' }>
+  | (Omit<Extract<ProgressEvent, { kind: 'etiquette' }>, 'mode'> & { mode: ClientMatchKind | 'tour' })
+  | Extract<ProgressEvent, { kind: 'economy_tx' }>;
+
+export type ServerProgressEvent = ProgressEvent;
+
+export type ClientProgressParseResult =
+  | { readonly ok: true; readonly event: ClientProgressEvent }
+  | { readonly ok: false; readonly reason: 'invalid_progress_event' | 'online_progress_server_authoritative' };
+
+export interface SeatLoadoutRequest {
+  readonly cueBag?: CueBagSpec;
+  readonly cueStyle?: CueStyleId;
+  readonly cigaretteId?: CigaretteBrandId;
+}
+
+export interface AuthorizedSeatLoadout {
+  readonly cueBag: CueBagSpec;
+  readonly cueStyle: CueStyleId;
+  readonly cigaretteId: CigaretteBrandId;
+}
 
 export interface ProgressApplyResult {
   profile: UserProfile;
@@ -3166,6 +3197,62 @@ export function sanitizeCigaretteForProfile(
   return safeLoadout.cigaretteId ?? DEFAULT_CIGARETTE_ID;
 }
 
+/**
+ * Unified server-side authorization for an online seat's cueBag, cueStyle, and cigaretteId.
+ * Ensures every cosmetic/equipment field is checked against profile unlocks in one place and
+ * keeps cueStyle synchronized with cueBag.cueStyle.
+ */
+export function sanitizeSeatLoadoutForProfile(
+  profile: UserProfile | null,
+  requested: SeatLoadoutRequest,
+): AuthorizedSeatLoadout {
+  if (!profile) {
+    return {
+      cueBag: { ...DEFAULT_CUE_BAG },
+      cueStyle: DEFAULT_LOADOUT.cueStyle,
+      cigaretteId: DEFAULT_CIGARETTE_ID,
+    };
+  }
+  const unlocks = computeUnlockSnapshot(profile);
+  const safeLoadout = sanitizeLoadoutWithUnlocks(profile, unlocks);
+
+  const rawBag = requested.cueBag;
+  const bagCueStyle: CueStyleId =
+    rawBag && isCueStyleId(rawBag.cueStyle) && isCueUnlocked(unlocks, rawBag.cueStyle)
+      ? rawBag.cueStyle
+      : safeLoadout.cueStyle;
+
+  const cueStyle: CueStyleId =
+    requested.cueStyle !== undefined
+      ? isCueStyleId(requested.cueStyle) && isCueUnlocked(unlocks, requested.cueStyle)
+        ? requested.cueStyle
+        : safeLoadout.cueStyle
+      : bagCueStyle;
+
+  const cueBag: CueBagSpec = {
+    cueStyle,
+    breakCue:
+      rawBag && isBreakCueId(rawBag.breakCue) && isBreakCueUnlocked(unlocks, rawBag.breakCue)
+        ? rawBag.breakCue
+        : safeLoadout.breakCue,
+    tipId:
+      rawBag && isCueTipId(rawBag.tipId) && isCueTipUnlocked(unlocks, rawBag.tipId)
+        ? rawBag.tipId
+        : safeLoadout.tipId,
+    chalkId:
+      rawBag && isChalkBrandId(rawBag.chalkId) && isChalkUnlocked(unlocks, rawBag.chalkId)
+        ? rawBag.chalkId
+        : safeLoadout.chalkId,
+  };
+
+  const cigaretteId: CigaretteBrandId =
+    isCigaretteBrandId(requested.cigaretteId) && isCigaretteUnlocked(unlocks, requested.cigaretteId)
+      ? requested.cigaretteId
+      : (safeLoadout.cigaretteId ?? DEFAULT_CIGARETTE_ID);
+
+  return { cueBag, cueStyle, cigaretteId };
+}
+
 export function applyLoadoutPatch(
   profile: UserProfile,
   patch: Partial<UserLoadout>,
@@ -3882,6 +3969,26 @@ export function parseProgressEvent(raw: unknown): ProgressEvent | null {
   }
 
   return null;
+}
+
+export function isOnlineProgressEvent(event: ProgressEvent): boolean {
+  return 'mode' in event && event.mode === 'online';
+}
+
+export function parseClientProgressEventResult(raw: unknown): ClientProgressParseResult {
+  const parsed = parseProgressEvent(raw);
+  if (!parsed) {
+    return { ok: false, reason: 'invalid_progress_event' };
+  }
+  if (isOnlineProgressEvent(parsed)) {
+    return { ok: false, reason: 'online_progress_server_authoritative' };
+  }
+  return { ok: true, event: parsed as ClientProgressEvent };
+}
+
+export function parseClientProgressEvent(raw: unknown): ClientProgressEvent | null {
+  const parsed = parseClientProgressEventResult(raw);
+  return parsed.ok ? parsed.event : null;
 }
 
 const STAT_MAX = 10_000_000;

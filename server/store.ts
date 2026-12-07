@@ -26,15 +26,20 @@ import {
   parseStoredProfile,
   sanitizeCigaretteForProfile,
   sanitizeCueBagForProfile,
+  sanitizeSeatLoadoutForProfile,
   tryApplyProgressEvent,
   userKeyToFileSlug,
 } from '../shared/progression.ts';
 import type {
+  AuthorizedSeatLoadout,
+  ClientProgressEvent,
   LeaderboardResponse,
   LeaderboardScope,
   LeaderboardVariant,
   ProgressApplyResult,
   ProgressEvent,
+  SeatLoadoutRequest,
+  ServerProgressEvent,
   UserKey,
   UserProfile,
   UserProfileView,
@@ -207,7 +212,11 @@ export class ProfileStore {
     };
   }
 
-  recordProgress(rawUsername: unknown, event: ProgressEvent): ProgressRecordResult {
+  recordClientProgress(rawUsername: unknown, event: ClientProgressEvent): ProgressRecordResult {
+    return this.recordProgressForExistingOrEnsure(rawUsername, event, false);
+  }
+
+  recordProgress(rawUsername: unknown, event: ServerProgressEvent): ProgressRecordResult {
     return this.recordProgressForExistingOrEnsure(rawUsername, event, false);
   }
 
@@ -240,6 +249,15 @@ export class ProfileStore {
       this.persist(result.profile);
     }
     return { ok: true, result };
+  }
+
+  resolveAuthorizedSeatLoadout(
+    rawUsername: unknown,
+    requested: SeatLoadoutRequest,
+  ): AuthorizedSeatLoadout {
+    const normalized = normalizeUsername(rawUsername);
+    const existing = normalized ? this.profiles.get(normalized.key) ?? null : null;
+    return sanitizeSeatLoadoutForProfile(existing, requested);
   }
 
   resolveAuthorizedCueBag(rawUsername: unknown, requested: CueBagSpec): CueBagSpec {

@@ -102,7 +102,7 @@ test('collectible cigarette catalog enforces optical depth cap and distinct endu
 test('cigarette length depletes puff-by-puff until stubbed out, while DR & phase lock bound abuse', () => {
   const frame = newFrame(42, 0, [0, 0], 1, { variant: 'snooker', playerCount: 2 });
   const spec = VARIANTS.snooker.table;
-  let seatStates = createSeatDisruptionStates(2, ['hongtashan', 'furongwang']);
+  let seatStates = createSeatDisruptionStates(2, ['hongtashan', 'furongwang'], 'open');
   let drState = createInitialDrState(0);
   let nowMs = 10_000;
 
@@ -121,6 +121,7 @@ test('cigarette length depletes puff-by-puff until stubbed out, while DR & phase
     on: frame.on,
     spec,
     sight: { cueX: -1.1, cueZ: 0, dirX: 1, dirZ: 0, active: true },
+    setupMode: 'open',
     nowMs,
   });
   assert.equal(locked.ok, false);
@@ -141,6 +142,7 @@ test('cigarette length depletes puff-by-puff until stubbed out, while DR & phase
     on: frame.on,
     spec,
     sight: { cueX: -1.1, cueZ: 0, dirX: 1, dirZ: 0, active: true },
+    setupMode: 'open',
     nowMs,
   });
   assert.equal(r1.ok, true);
@@ -165,6 +167,7 @@ test('cigarette length depletes puff-by-puff until stubbed out, while DR & phase
     on: frame.on,
     spec,
     sight: { cueX: -1.1, cueZ: 0, dirX: 1, dirZ: 0, active: true },
+    setupMode: 'open',
     nowMs,
   });
   assert.equal(r2.ok, true);
@@ -189,6 +192,7 @@ test('cigarette length depletes puff-by-puff until stubbed out, while DR & phase
     on: frame.on,
     spec,
     sight: { cueX: -1.1, cueZ: 0, dirX: 1, dirZ: 0, active: true },
+    setupMode: 'open',
     nowMs,
   });
   assert.equal(r3.ok, false);
@@ -211,6 +215,7 @@ test('cigarette length depletes puff-by-puff until stubbed out, while DR & phase
       on: frame.on,
       spec,
       sight: { cueX: -1.1, cueZ: 0, dirX: 1, dirZ: 0, active: true },
+      setupMode: 'open',
       nowMs,
     });
     assert.equal(step.ok, true);
@@ -237,6 +242,7 @@ test('cigarette length depletes puff-by-puff until stubbed out, while DR & phase
     on: frame.on,
     spec,
     sight: { cueX: -1.1, cueZ: 0, dirX: 1, dirZ: 0, active: true },
+    setupMode: 'open',
     nowMs,
   });
   assert.equal(afterStub.ok, false);
@@ -395,7 +401,7 @@ test('WS create/join/loadout enforces ProfileStore cigarette ownership and prese
     store.login('NewPlayer');
     const clock = { now: 1_000_000 };
     const lobby = new Lobby(() => clock.now, {
-      resolvePlayerCigarette: (name, requested) => store.resolveAuthorizedCigarette(name, requested),
+      resolveAuthorizedSeatLoadout: (name, requested) => store.resolveAuthorizedSeatLoadout(name, requested),
     });
     const a = new Peer();
     const b = new Peer();
@@ -925,6 +931,7 @@ test('DisruptionController enforces AI frequency presets, off toggle, non-consec
       on: game.on,
       spec: TABLE_SPECS.snooker12,
       sight,
+      setupMode: 'open',
       nowMs: 500_000,
     });
     assert.equal(validated.ok, true);
@@ -1115,4 +1122,84 @@ test('LocalSession gives player a multi-second AI aiming window, pauses on smoke
   } finally {
     session.dispose();
   }
+});
+
+test('validateAndConsumeDisruption enforces smoke aim origin bounds when actorPos is undefined (Lobby null presence)', () => {
+  const states = createSeatDisruptionStates(2, ['hongtashan', 'zhonghua'], 'open');
+  const dr = createInitialDrState(0);
+  const game = newFrame(42, 0, [0, 0], 1, { variant: 'snooker', playerCount: 2 });
+  const baseParams = {
+    kind: 'smoke' as const,
+    seat: 1,
+    shooterSeat: 0,
+    phaseOver: false,
+    chalkStock: CHALK_STOCK_INITIAL,
+    chalkColorHex: 0x3b82f6,
+    xz: game.xz,
+    on: game.on,
+    spec: TABLE_SPECS.snooker12,
+    sight: { cueX: -1.2, cueZ: 0, dirX: 1, dirZ: 0, active: true },
+    seatStates: states,
+    drState: dr,
+    setupMode: 'open' as const,
+    nowMs: 120_000,
+  };
+
+  // Out-of-room origin rejected when actorPos is missing
+  const outOfRoom = validateAndConsumeDisruption({
+    ...baseParams,
+    aim: { originX: 99, originY: 0.72, originZ: -99, dirX: -1, dirY: -0.2, dirZ: 1, targetX: 0, targetZ: 0 },
+  });
+  assert.equal(outOfRoom.ok, false);
+  if (!outOfRoom.ok) assert.equal(outOfRoom.reason, 'invalid_origin');
+
+  // Inside table bed origin rejected when actorPos is missing
+  const insideTable = validateAndConsumeDisruption({
+    ...baseParams,
+    aim: { originX: 0, originY: 0.72, originZ: 0, dirX: 1, dirY: -0.2, dirZ: 0, targetX: 0.5, targetZ: 0 },
+  });
+  assert.equal(insideTable.ok, false);
+  if (!insideTable.ok) assert.equal(insideTable.reason, 'invalid_origin');
+
+  // Out-of-range vertical originY rejected when actorPos is missing
+  const badHeight = validateAndConsumeDisruption({
+    ...baseParams,
+    aim: { originX: -2.2, originY: 9.0, originZ: 1.5, dirX: 1, dirY: -0.2, dirZ: -0.5, targetX: 0, targetZ: 0 },
+  });
+  assert.equal(badHeight.ok, false);
+  if (!badHeight.ok) assert.equal(badHeight.reason, 'invalid_origin');
+
+  // Rear cue zone origin behind active shooter rejected when actorPos is missing
+  const rearZone = validateAndConsumeDisruption({
+    ...baseParams,
+    aim: { originX: -2.4, originY: 0.72, originZ: 0.1, dirX: 1, dirY: -0.2, dirZ: 0, targetX: 0, targetZ: 0 },
+  });
+  assert.equal(rearZone.ok, false);
+  if (!rearZone.ok) assert.equal(rearZone.reason, 'invalid_origin');
+
+  // Over Lobby right after match start (room.presences[seat] === null), spoofed aim is rejected
+  const clock = { now: 2_500_000 };
+  const lobby = new Lobby(() => clock.now);
+  const a = new Peer();
+  const b = new Peer();
+  say(lobby, a, { t: 'create', v: PROTOCOL, name: 'Alice', bestOf: 3, setupMode: 'open', cigaretteId: 'hongtashan' });
+  const made = a.take('room');
+  say(lobby, b, { t: 'join', v: PROTOCOL, name: 'Bob', code: made.code, cigaretteId: 'hongtashan' });
+  const started = a.take('room');
+  b.take('room');
+  const nonShooter = started.state!.turn === 0 ? b : a;
+
+  say(lobby, nonShooter, {
+    t: 'disrupt',
+    kind: 'smoke',
+    aim: { originX: 99, originY: 0.72, originZ: -99, dirX: -1, dirY: -0.2, dirZ: 1, targetX: 0, targetZ: 0 },
+  });
+  nonShooter.take('reject');
+
+  say(lobby, nonShooter, {
+    t: 'disrupt',
+    kind: 'smoke',
+    aim: { originX: 0, originY: 0.72, originZ: 0, dirX: 1, dirY: -0.2, dirZ: 0, targetX: 0.4, targetZ: 0 },
+  });
+  nonShooter.take('reject');
 });

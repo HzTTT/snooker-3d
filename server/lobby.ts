@@ -40,8 +40,20 @@ import {
 import type { CueBagSpec, CueMaintenanceState, SetupMode, TableTierId } from '../shared/equipment.ts';
 import type { EtiquetteResolutionKind, FlukeReason, SanctionLevel } from '../shared/etiquette.ts';
 import { Match, isShotCmd } from '../shared/match.ts';
-import { INITIAL_RATING, computeHandicap, isCueStyleId, normalizeUsername } from '../shared/progression.ts';
-import type { CueStyleId, HandicapPlan, UserKey } from '../shared/progression.ts';
+import {
+  DEFAULT_LOADOUT,
+  INITIAL_RATING,
+  computeHandicap,
+  isCueStyleId,
+  normalizeUsername,
+} from '../shared/progression.ts';
+import type {
+  AuthorizedSeatLoadout,
+  CueStyleId,
+  HandicapPlan,
+  SeatLoadoutRequest,
+  UserKey,
+} from '../shared/progression.ts';
 import { BEST_OF, MAX_SPECTATORS, NAME_MAX, PROTOCOL } from '../shared/protocol.ts';
 import type { PlayerInfo, Pose, RoomError, RoomMsg, ServerMsg, SpectatorInfo } from '../shared/protocol.ts';
 import type { GameState } from '../shared/rules.ts';
@@ -135,8 +147,7 @@ export interface OnlineEtiquetteEvent {
 
 export interface LobbyHooks {
   resolvePlayerRating?(name: string, variant: GameVariant): number;
-  resolvePlayerCueBag?(name: string, requested: CueBagSpec): CueBagSpec;
-  resolvePlayerCigarette?(name: string, requested?: CigaretteBrandId): CigaretteBrandId;
+  resolveAuthorizedSeatLoadout?(name: string, requested: SeatLoadoutRequest): AuthorizedSeatLoadout;
   resolvePlayerMaintenance?(name: string): CueMaintenanceState;
   onOnlineShot?(event: OnlineShotEvent): void;
   onOnlineFrame?(event: OnlineFrameEvent): void;
@@ -411,9 +422,20 @@ export class Lobby {
       }
       const me = room.seats[seat];
       if (!me) return;
-      if (msg.cueStyle !== undefined) me.cueStyle = msg.cueStyle;
+      const resolvedLoadout = this.resolveSeatLoadout(
+        me.name,
+        {
+          cueStyle: msg.cueStyle,
+          cigaretteId: msg.cigaretteId,
+        },
+        room.seatBags[seat],
+      );
+      if (msg.cueStyle !== undefined && resolvedLoadout.cueStyle !== undefined) {
+        me.cueStyle = resolvedLoadout.cueStyle;
+        room.seatBags[seat] = { ...room.seatBags[seat], cueStyle: resolvedLoadout.cueStyle };
+      }
       if (msg.cigaretteId !== undefined) {
-        const resolvedCig = this.resolveSeatCigarette(me.name, msg.cigaretteId);
+        const resolvedCig = resolvedLoadout.cigaretteId ?? DEFAULT_CIGARETTE_ID;
         me.cigaretteId = resolvedCig;
         const cur = room.disruptionSeats[seat];
         if (!cur || (!cur.stubbedOut && cur.puffsRemaining === cur.puffsTotal)) {
@@ -1040,19 +1062,52 @@ export class Lobby {
     });
   }
 
-  private resolveSeatCueBag(playerName: string, raw: unknown): CueBagSpec {
-    const cleaned = cleanCueBag(raw);
-    if (!this.hooks.resolvePlayerCueBag) return cleaned;
-    return cleanCueBag(this.hooks.resolvePlayerCueBag(playerName, cleaned));
-  }
+  private resolveSeatLoadout(
+    playerName: string,
+    requested: {
+      cueBag?: unknown;
+      cueStyle?: unknown;
+      cigaretteId?: unknown;
+    },
+    baseCueBag?: CueBagSpec,
+  ): {
+    cueBag: CueBagSpec;
+    cueStyle: CueStyleId | undefined;
+    cigaretteId: CigaretteBrandId | undefined;
+  } {
+    const reqCueStyle = isCueStyleId(requested.cueStyle) ? requested.cueStyle : undefined;
+    const reqCig = isCigaretteBrandId(requested.cigaretteId) ? requested.cigaretteId : undefined;
+    const rawBag = requested.cueBag !== undefined ? cleanCueBag(requested.cueBag) : baseCueBag;
 
-  private resolveSeatCigarette(playerName: string, raw: unknown): CigaretteBrandId {
-    const requested = isCigaretteBrandId(raw) ? raw : undefined;
-    if (!this.hooks.resolvePlayerCigarette) {
-      return requested ?? DEFAULT_CIGARETTE_ID;
+    if (this.hooks.resolveAuthorizedSeatLoadout) {
+      const authorized = this.hooks.resolveAuthorizedSeatLoadout(playerName, {
+        ...(rawBag ? { cueBag: rawBag } : {}),
+        ...(reqCueStyle ? { cueStyle: reqCueStyle } : {}),
+        ...(reqCig ? { cigaretteId: reqCig } : {}),
+      });
+      const safeBag = cleanCueBag(authorized.cueBag);
+      const safeCueStyle: CueStyleId = isCueStyleId(authorized.cueStyle)
+        ? authorized.cueStyle
+        : isCueStyleId(safeBag.cueStyle)
+          ? safeBag.cueStyle
+          : DEFAULT_LOADOUT.cueStyle;
+      const safeCig: CigaretteBrandId = isCigaretteBrandId(authorized.cigaretteId)
+        ? authorized.cigaretteId
+        : DEFAULT_CIGARETTE_ID;
+      return {
+        cueBag: { ...safeBag, cueStyle: safeCueStyle },
+        cueStyle: safeCueStyle,
+        cigaretteId: safeCig,
+      };
     }
-    const authorized = this.hooks.resolvePlayerCigarette(playerName, requested);
-    return isCigaretteBrandId(authorized) ? authorized : DEFAULT_CIGARETTE_ID;
+
+    const baseBag = rawBag ? { ...rawBag } : { ...DEFAULT_CUE_BAG };
+    const cueBag: CueBagSpec = reqCueStyle !== undefined ? { ...baseBag, cueStyle: reqCueStyle } : baseBag;
+    return {
+      cueBag,
+      cueStyle: reqCueStyle,
+      cigaretteId: reqCig,
+    };
   }
 
   private resolveSeatMaintenance(playerName: string): CueMaintenanceState {
@@ -1279,21 +1334,22 @@ export class Lobby {
     } while (this.rooms.has(code));
     const seats = new Array<Seat | null>(playerCount).fill(null);
     const hostName = cleanName(msg.name, 0);
-    const hostCig =
-      msg.cigaretteId !== undefined || this.hooks.resolvePlayerCigarette
-        ? this.resolveSeatCigarette(hostName, msg.cigaretteId)
-        : undefined;
+    const hostLoadout = this.resolveSeatLoadout(hostName, {
+      cueBag: msg.cueBag,
+      cueStyle: msg.cueStyle,
+      cigaretteId: msg.cigaretteId,
+    });
     seats[0] = {
       name: hostName,
       token: randomBytes(16).toString('hex'),
       conn: null,
       ready: false,
       lastEmoteAt: -Infinity,
-      ...(isCueStyleId(msg.cueStyle) ? { cueStyle: msg.cueStyle } : {}),
-      ...(hostCig !== undefined ? { cigaretteId: hostCig } : {}),
+      ...(hostLoadout.cueStyle !== undefined ? { cueStyle: hostLoadout.cueStyle } : {}),
+      ...(hostLoadout.cigaretteId !== undefined ? { cigaretteId: hostLoadout.cigaretteId } : {}),
     };
     const seatBags: CueBagSpec[] = Array.from({ length: playerCount }, () => ({ ...DEFAULT_CUE_BAG }));
-    seatBags[0] = this.resolveSeatCueBag(hostName, msg.cueBag);
+    seatBags[0] = hostLoadout.cueBag;
     const seatMaintenance: CueMaintenanceState[] = Array.from({ length: playerCount }, () => ({
       ...FULL_CUE_MAINTENANCE,
     }));
@@ -1362,24 +1418,25 @@ export class Lobby {
       return;
     }
     const joinName = cleanName(msg.name, slot);
-    const joinCig =
-      msg.cigaretteId !== undefined || this.hooks.resolvePlayerCigarette
-        ? this.resolveSeatCigarette(joinName, msg.cigaretteId)
-        : undefined;
+    const joinLoadout = this.resolveSeatLoadout(joinName, {
+      cueBag: msg.cueBag,
+      cueStyle: msg.cueStyle,
+      cigaretteId: msg.cigaretteId,
+    });
     room.seats[slot] = {
       name: joinName,
       token: randomBytes(16).toString('hex'),
       conn: null,
       ready: false,
       lastEmoteAt: -Infinity,
-      ...(isCueStyleId(msg.cueStyle) ? { cueStyle: msg.cueStyle } : {}),
-      ...(joinCig !== undefined ? { cigaretteId: joinCig } : {}),
+      ...(joinLoadout.cueStyle !== undefined ? { cueStyle: joinLoadout.cueStyle } : {}),
+      ...(joinLoadout.cigaretteId !== undefined ? { cigaretteId: joinLoadout.cigaretteId } : {}),
     };
     room.disruptionSeats[slot] = createSeatDisruptionState(
       room.seats[slot]?.cigaretteId ?? DEFAULT_CIGARETTE_ID,
       room.setupMode,
     );
-    room.seatBags[slot] = this.resolveSeatCueBag(joinName, msg.cueBag);
+    room.seatBags[slot] = joinLoadout.cueBag;
     room.seatMaintenance[slot] = this.resolveSeatMaintenance(joinName);
     this.seatConn(conn, room, slot);
     if (room.seats.every((s) => s !== null && s.conn !== null)) {

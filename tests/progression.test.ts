@@ -45,6 +45,8 @@ import {
   isOfficialShotMode,
   isRestUnlocked,
   normalizeUsername,
+  parseClientProgressEvent,
+  parseClientProgressEventResult,
   parseLeaderboardScope,
   parseLeaderboardVariant,
   parseLoadoutPatch,
@@ -53,6 +55,7 @@ import {
   parseStoredProfile,
   sanitizeCueBagForProfile,
   sanitizeLoadout,
+  sanitizeSeatLoadoutForProfile,
   tryApplyProgressEvent,
   userKeyToFileSlug,
 } from '../shared/progression.ts';
@@ -1326,4 +1329,50 @@ test('authoritative progress validation rejects amount:0 maintenance, insufficie
     tipId: 'medium_standard',
     chalkId: 'club_blue',
   });
+
+  // Unified sanitizeSeatLoadoutForProfile enforces cueStyle/cueBag/cigaretteId together and syncs cueBag.cueStyle
+  const guestLoadout = sanitizeSeatLoadoutForProfile(null, {
+    cueBag: lockedReq,
+    cueStyle: 'imperial',
+    cigaretteId: 'cohiba',
+  });
+  assert.equal(guestLoadout.cueStyle, 'classic');
+  assert.equal(guestLoadout.cueBag.cueStyle, 'classic');
+  assert.equal(guestLoadout.cigaretteId, 'hongtashan');
+
+  const mapleUnlocked = applyProgressEvent(
+    base,
+    { kind: 'shot', recordId: 'unlock-maple-unit', variant: 'snooker', mode: 'ai', pots: 5, snookerBreak: 5, potStreak: 5 },
+    2_300,
+  ).profile;
+  const authedLoadout = sanitizeSeatLoadoutForProfile(mapleUnlocked, {
+    cueStyle: 'maple',
+    cigaretteId: 'cohiba',
+  });
+  assert.equal(authedLoadout.cueStyle, 'maple');
+  assert.equal(authedLoadout.cueBag.cueStyle, 'maple');
+  assert.equal(authedLoadout.cigaretteId, 'hongtashan');
+
+  // parseClientProgressEvent structurally rejects mode:'online' across all event kinds while accepting local modes
+  for (const forged of [
+    { kind: 'shot', recordId: 'c-on-shot', variant: 'snooker', mode: 'online', pots: 1, snookerBreak: 1, potStreak: 1 },
+    { kind: 'frame', recordId: 'c-on-frame', variant: 'snooker', mode: 'online', won: true, cleanFrame: true },
+    { kind: 'match', recordId: 'c-on-match', variant: 'snooker', mode: 'online', won: true, opponentRating: 1200 },
+    { kind: 'etiquette', recordId: 'c-on-et', variant: 'snooker', mode: 'online', outcome: 'acknowledged', reason: 'miscue_pot' },
+  ]) {
+    assert.equal(parseClientProgressEvent(forged), null);
+    const parsed = parseClientProgressEventResult(forged);
+    assert.equal(parsed.ok, false);
+    if (!parsed.ok) assert.equal(parsed.reason, 'online_progress_server_authoritative');
+  }
+  assert.ok(
+    parseClientProgressEvent({
+      kind: 'match',
+      recordId: 'c-ai-match',
+      variant: 'snooker',
+      mode: 'ai',
+      won: true,
+      aiDifficulty: 'club',
+    }) !== null,
+  );
 });

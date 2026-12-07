@@ -109,7 +109,8 @@ export type DisruptionRejectReason =
   | 'cigarette_finished'
   | 'no_chalk_stock'
   | 'dr_immune'
-  | 'no_target';
+  | 'no_target'
+  | 'invalid_origin';
 
 export interface DisruptionValidationSuccess {
   readonly ok: true;
@@ -265,8 +266,8 @@ export function canDustChalk(stock: number | undefined): boolean {
 }
 
 export function createSeatDisruptionState(
-  cigaretteId: CigaretteBrandId = DEFAULT_CIGARETTE_ID,
-  setupMode: SetupMode = 'open',
+  cigaretteId: CigaretteBrandId,
+  setupMode: SetupMode,
 ): SeatDisruptionState {
   const brand = getCigaretteBrand(cigaretteId);
   const spec = resolveEffectiveCigaretteSpec(brand.id, setupMode);
@@ -282,8 +283,8 @@ export function createSeatDisruptionState(
 
 export function createSeatDisruptionStates(
   playerCount: number,
-  cigaretteIds?: readonly (CigaretteBrandId | undefined)[],
-  setupMode: SetupMode = 'open',
+  cigaretteIds: readonly (CigaretteBrandId | undefined)[] | undefined,
+  setupMode: SetupMode,
 ): SeatDisruptionState[] {
   const count = Math.max(1, Math.floor(playerCount));
   return Array.from({ length: count }, (_, i) =>
@@ -627,7 +628,7 @@ export interface ValidateDisruptionParams {
   readonly nowMs: number;
   readonly bypassDr?: boolean;
   readonly allowShooterSelf?: boolean;
-  readonly setupMode?: SetupMode;
+  readonly setupMode: SetupMode;
   readonly preferredBall?: number;
   readonly preferredPocket?: number;
   readonly aim?: SmokeAimTarget;
@@ -653,7 +654,7 @@ export function validateAndConsumeDisruption(
     nowMs: rawNowMs,
     bypassDr = false,
     allowShooterSelf = false,
-    setupMode = 'open',
+    setupMode,
     preferredBall,
     preferredPocket,
     aim,
@@ -741,6 +742,24 @@ export function validateAndConsumeDisruption(
             spec,
             0.16,
           );
+        }
+      } else {
+        const limX = ROOM_HX - ROOM_WALL_MARGIN;
+        const limZ = ROOM_HZ - ROOM_WALL_MARGIN;
+        const outOfRoom =
+          Math.abs(aim.originX) > limX + 0.1 || Math.abs(aim.originZ) > limZ + 0.1;
+        const insideTable =
+          Math.abs(aim.originX) < spec.hl + spec.tableOut * 0.5 &&
+          Math.abs(aim.originZ) < spec.hw + spec.tableOut * 0.5;
+        const badHeight = aim.originY < 0.12 || aim.originY > 1.65;
+        if (
+          outOfRoom ||
+          insideTable ||
+          badHeight ||
+          isInRearCueZone(originX, originZ, sight) ||
+          sightClearance(originX, originZ, sight) < -0.18
+        ) {
+          return { ok: false, reason: 'invalid_origin' };
         }
       }
       const originY = clamp(aim.originY, 0.18, 1.35);

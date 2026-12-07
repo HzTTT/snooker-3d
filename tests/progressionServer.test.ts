@@ -371,29 +371,21 @@ test('HTTP API supports login, loadout unlock gating, idempotent progress, valid
         aiDifficulty: 'pro',
       }),
     });
-    await fetch(`${baseUrl}/api/users/Bob/progress`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        kind: 'match',
-        recordId: 'bob-online-1',
-        variant: 'chinese8',
-        mode: 'online',
-        won: true,
-        opponentRating: 1100,
-      }),
+    app.store.recordProgress('Bob', {
+      kind: 'match',
+      recordId: 'bob-online-1',
+      variant: 'chinese8',
+      mode: 'online',
+      won: true,
+      opponentRating: 1100,
     });
-    await fetch(`${baseUrl}/api/users/Bob/progress`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        kind: 'match',
-        recordId: 'bob-online-2',
-        variant: 'chinese8',
-        mode: 'online',
-        won: true,
-        opponentRating: 1150,
-      }),
+    app.store.recordProgress('Bob', {
+      kind: 'match',
+      recordId: 'bob-online-2',
+      variant: 'chinese8',
+      mode: 'online',
+      won: true,
+      opponentRating: 1150,
     });
     await fetch(`${baseUrl}/api/users/Cara/progress`, {
       method: 'POST',
@@ -556,77 +548,57 @@ test('GET /api/leaderboard?scope=online&variant=snooker returns variant-filtered
       });
     }
 
-    await fetch(`${baseUrl}/api/users/SnookerAce/progress`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        kind: 'shot',
-        recordId: 'sn-s1',
-        variant: 'snooker',
-        mode: 'online',
-        pots: 8,
-        snookerBreak: 52,
-        potStreak: 8,
-        tags: ['long_pot', 'safety_success'],
-        longPotAttempt: true,
-        longPotMade: true,
-        safetyAttempt: true,
-        safetySuccess: true,
-        tpaMade: 8,
-        tpaErrors: 2,
-      }),
+    app.store.recordProgress('SnookerAce', {
+      kind: 'shot',
+      recordId: 'sn-s1',
+      variant: 'snooker',
+      mode: 'online',
+      pots: 8,
+      snookerBreak: 52,
+      potStreak: 8,
+      tags: ['long_pot', 'safety_success'],
+      longPotAttempt: true,
+      longPotMade: true,
+      safetyAttempt: true,
+      safetySuccess: true,
+      tpaMade: 8,
+      tpaErrors: 2,
     });
-    await fetch(`${baseUrl}/api/users/SnookerAce/progress`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        kind: 'match',
-        recordId: 'sn-m1',
-        variant: 'snooker',
-        mode: 'online',
-        won: true,
-        opponentRating: 1100,
-        tableTier: 'pro',
-        matchTpa: 800,
-      }),
+    app.store.recordProgress('SnookerAce', {
+      kind: 'match',
+      recordId: 'sn-m1',
+      variant: 'snooker',
+      mode: 'online',
+      won: true,
+      opponentRating: 1100,
+      tableTier: 'pro',
+      matchTpa: 800,
     });
 
-    await fetch(`${baseUrl}/api/users/PoolAce/progress`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        kind: 'match',
-        recordId: 'c8-m1',
-        variant: 'chinese8',
-        mode: 'online',
-        won: true,
-        opponentRating: 1150,
-      }),
+    app.store.recordProgress('PoolAce', {
+      kind: 'match',
+      recordId: 'c8-m1',
+      variant: 'chinese8',
+      mode: 'online',
+      won: true,
+      opponentRating: 1150,
     });
 
-    await fetch(`${baseUrl}/api/users/DualPro/progress`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        kind: 'match',
-        recordId: 'dual-sn-m1',
-        variant: 'snooker',
-        mode: 'online',
-        won: false,
-        opponentRating: 1000,
-      }),
+    app.store.recordProgress('DualPro', {
+      kind: 'match',
+      recordId: 'dual-sn-m1',
+      variant: 'snooker',
+      mode: 'online',
+      won: false,
+      opponentRating: 1000,
     });
-    await fetch(`${baseUrl}/api/users/DualPro/progress`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        kind: 'match',
-        recordId: 'dual-c8-m1',
-        variant: 'chinese8',
-        mode: 'online',
-        won: true,
-        opponentRating: 1000,
-      }),
+    app.store.recordProgress('DualPro', {
+      kind: 'match',
+      recordId: 'dual-c8-m1',
+      variant: 'chinese8',
+      mode: 'online',
+      won: true,
+      opponentRating: 1000,
     });
 
     const snRes = await fetch(`${baseUrl}/api/leaderboard?scope=online&variant=snooker&viewer=DualPro`);
@@ -1370,6 +1342,140 @@ test('PUT /api/users/:username/name renames user over HTTP and syncs live WebSoc
       board.entries.map((e) => e.username),
       ['AceAlice', 'Bob'],
     );
+  } finally {
+    for (const c of clients) c.close();
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('HTTP /progress blocks all client-forged mode:online events with 403 and WS create/join/loadout enforces cueStyle authorization', async () => {
+  const dir = makeTempDir();
+  const { app, baseUrl, wsUrl } = await startServer(dir);
+  const clients: WsClient[] = [];
+  try {
+    await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'Forger' }),
+    });
+
+    // 1. All client-forged mode:'online' progress kinds MUST be rejected with 403 online_progress_server_authoritative
+    const forgedOnlinePayloads = [
+      {
+        kind: 'shot',
+        recordId: 'forge-shot-1',
+        variant: 'snooker',
+        mode: 'online',
+        pots: 15,
+        snookerBreak: 147,
+        potStreak: 15,
+        tags: ['maximum_147'],
+      },
+      {
+        kind: 'frame',
+        recordId: 'forge-frame-1',
+        variant: 'snooker',
+        mode: 'online',
+        won: true,
+        cleanFrame: true,
+      },
+      {
+        kind: 'match',
+        recordId: 'forge-match-1',
+        variant: 'snooker',
+        mode: 'online',
+        won: true,
+        opponentRating: 5000,
+      },
+      {
+        kind: 'etiquette',
+        recordId: 'forge-etiquette-1',
+        variant: 'snooker',
+        mode: 'online',
+        outcome: 'acknowledged',
+        reason: 'miscue_pot',
+      },
+    ];
+
+    for (const payload of forgedOnlinePayloads) {
+      const res = await fetch(`${baseUrl}/api/users/Forger/progress`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(res.status, 403, `expected 403 for forged online ${payload.kind}`);
+      const body = (await res.json()) as { error: string };
+      assert.equal(body.error, 'online_progress_server_authoritative');
+    }
+
+    const forgerView = (await (await fetch(`${baseUrl}/api/users/Forger`)).json()) as UserProfileView;
+    assert.equal(forgerView.profile.stats.onlineWins, 0);
+    assert.equal(forgerView.profile.stats.totalPots, 0);
+    assert.equal(forgerView.profile.stats.bestSnookerBreak, 0);
+    assert.equal(forgerView.profile.stats.rating, INITIAL_RATING);
+    const lb = (await (await fetch(`${baseUrl}/api/leaderboard?scope=online`)).json()) as LeaderboardResponse;
+    assert.equal(lb.totalPlayers, 0);
+
+    // 2. WS create, join, and loadout MUST authorize cueStyle against ProfileStore and sync room.seatBags[seat].cueStyle
+    const p1 = await WsClient.connect(wsUrl);
+    const p2 = await WsClient.connect(wsUrl);
+    const spec = await WsClient.connect(wsUrl);
+    clients.push(p1, p2, spec);
+
+    // Fresh account Forger tries to spoof locked 'imperial' cueStyle on create
+    p1.send({
+      t: 'create',
+      v: PROTOCOL,
+      name: 'Forger',
+      bestOf: 1,
+      variant: 'snooker',
+      setupMode: 'open',
+      cueStyle: 'imperial',
+    });
+    const created = await p1.waitFor('room');
+    assert.equal(created.players[0].cueStyle, 'classic');
+    assert.equal(created.seatBags[0].cueStyle, 'classic');
+
+    // Unregistered guest tries to spoof locked 'carbon' cueStyle on join
+    p2.send({
+      t: 'join',
+      v: PROTOCOL,
+      name: 'GuestSpoofer',
+      code: created.code,
+      cueStyle: 'carbon',
+    });
+    const p1Start = await p1.waitFor('room');
+    await p2.waitFor('room');
+    assert.equal(p1Start.players[1].cueStyle, 'classic');
+    assert.equal(p1Start.seatBags[1].cueStyle, 'classic');
+
+    // Locked cueStyle on WS loadout is sanitized back to 'classic'
+    p1.send({ t: 'loadout', cueStyle: 'carbon' });
+    const afterDenied = await p1.waitFor('players');
+    await p2.waitFor('players');
+    assert.equal(afterDenied.players[0].cueStyle, 'classic');
+
+    // Unlock 'maple' (5 pots) for Forger, then switch via WS loadout -> authorized AND synced into room.seatBags[0]
+    app.store.recordProgress('Forger', {
+      kind: 'shot',
+      recordId: 'unlock-maple-1',
+      variant: 'snooker',
+      mode: 'ai',
+      pots: 5,
+      snookerBreak: 5,
+      potStreak: 5,
+    });
+    p1.send({ t: 'loadout', cueStyle: 'maple' });
+    const afterAllowed = await p1.waitFor('players');
+    await p2.waitFor('players');
+    assert.equal(afterAllowed.players[0].cueStyle, 'maple');
+
+    // Spectator joining sees synced seatBags[0].cueStyle === 'maple'
+    spec.send({ t: 'spectate', v: PROTOCOL, name: 'Watcher', code: created.code });
+    const specRoom = await spec.waitFor('room');
+    assert.equal(specRoom.players[0].cueStyle, 'maple');
+    assert.equal(specRoom.seatBags[0].cueStyle, 'maple');
   } finally {
     for (const c of clients) c.close();
     await app.close();

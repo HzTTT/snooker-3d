@@ -12,10 +12,10 @@ import type { WebSocket } from 'ws';
 
 import {
   normalizeUsername,
+  parseClientProgressEventResult,
   parseLeaderboardScope,
   parseLeaderboardVariant,
   parseLoginPayload,
-  parseProgressEvent,
   parseRenamePayload,
 } from '../shared/progression.ts';
 import { WS_CLOSE_REPLACED } from '../shared/protocol.ts';
@@ -155,11 +155,8 @@ function createProgressionHooks(store: ProfileStore): LobbyHooks {
     resolvePlayerRating(name, variant) {
       return store.getVariantOnlineRating(name, variant);
     },
-    resolvePlayerCueBag(name, requested) {
-      return store.resolveAuthorizedCueBag(name, requested);
-    },
-    resolvePlayerCigarette(name, requested) {
-      return store.resolveAuthorizedCigarette(name, requested);
+    resolveAuthorizedSeatLoadout(name, requested) {
+      return store.resolveAuthorizedSeatLoadout(name, requested);
     },
     resolvePlayerMaintenance(name) {
       return store.getPlayerMaintenance(name);
@@ -455,19 +452,20 @@ async function serveApi(
       sendJson(res, body.status, { error: body.error }, body.closeConnection);
       return;
     }
-    const event = parseProgressEvent(body.value);
-    if (!event) {
-      sendJson(res, 400, { error: 'invalid_progress_event' });
-      return;
-    }
-    if (event.kind === 'etiquette') {
-      if (event.mode === 'online') {
+    const parsed = parseClientProgressEventResult(body.value);
+    if (!parsed.ok) {
+      if (parsed.reason === 'online_progress_server_authoritative') {
         sendJson(res, 403, {
-          error: 'online_etiquette_server_authoritative',
-          message: '联机礼仪结果由服务端权威结算，禁止客户端直接上报',
+          error: 'online_progress_server_authoritative',
+          message: '联机战绩与礼仪由服务端权威结算，禁止客户端直接上报',
         });
         return;
       }
+      sendJson(res, 400, { error: 'invalid_progress_event' });
+      return;
+    }
+    const event = parsed.event;
+    if (event.kind === 'etiquette') {
       const currentNow = now();
       if (
         !existingView.profile.recentRecordIds.includes(event.recordId) &&
@@ -480,7 +478,7 @@ async function serveApi(
         return;
       }
     }
-    const recorded = store.recordProgress(username, event);
+    const recorded = store.recordClientProgress(username, event);
     if (!recorded.ok) {
       sendJson(res, recorded.status, {
         error: recorded.error,
