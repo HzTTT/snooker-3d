@@ -108,12 +108,17 @@ import type { BridgeAccessoryId, BridgePosture, RestPreference } from '../game/b
 import type { HudDisruptionState } from '../game/disruptionController.ts';
 import type { CameraMode } from '../game/camera.ts';
 import type { FlukePromptView } from '../game/flukeApology.ts';
+import {
+  AI_DISRUPTION_LEVELS,
+  isAiDisruptionLevel,
+} from '../game/types.ts';
 import type {
   ActiveDailyState,
   ActiveExamState,
   ActiveGhostState,
   ActiveTourState,
   AiDifficulty,
+  AiDisruptionLevel,
   Callout,
   GameMode,
   MatchEndSummary,
@@ -142,6 +147,13 @@ const QUALITY_LABEL_ZH: Record<QualityName, string> = {
   medium: '流畅',
   high: '高清',
   ultra: '极致',
+};
+
+const AI_DISRUPTION_LABEL_ZH: Record<AiDisruptionLevel, string> = {
+  off: '关闭',
+  low: '偶尔',
+  normal: '适中',
+  high: '频繁',
 };
 
 const CHASE_KIND_ZH: Record<ChaseOutcomeKind, string> = {
@@ -660,6 +672,9 @@ export interface HudState {
   nominated: number;
   power: number;
   drawing: boolean;
+  shiftPullActive: boolean;
+  shiftPullCancelZone: boolean;
+  shiftPullCharged: boolean;
   canReplay: boolean;
   canUndo: boolean;
   paused: boolean;
@@ -955,7 +970,7 @@ export class Hud {
             <button class="ui-ghost hidden" data-act="auto-place" data-tip="自动摆球 (Enter)" data-tip-pos="top">${ICONS.spark}<span data-role="auto-place-label">标准开球位</span></button>
             <button class="ui-ghost ui-ghost--danger hidden" data-act="cancel-stroke" data-tip="取消出杆 (Esc / 右键)" data-tip-pos="top">${ICONS.close}<span>取消出杆</span></button>
             <button class="ui-icon-btn hidden" data-act="nudge-left" aria-label="向左微调" data-tip="向左微调" data-tip-pos="top">${ICONS.chevLeft}</button>
-            <button class="ui-ghost hidden" data-act="fine-aim" data-tip="慢速精调 (Shift)" data-tip-pos="top">${ICONS.fine}<span>精调</span></button>
+            <button class="ui-ghost hidden" data-act="fine-aim" data-tip="慢速精调 (Alt)" data-tip-pos="top">${ICONS.fine}<span>精调</span></button>
             <button class="ui-ghost hidden" data-act="sight-focus" data-tip="贴杆聚焦 (F)" data-tip-pos="top">${ICONS.focus}<span>聚焦</span></button>
             <button class="ui-ghost hidden" data-act="feather" data-tip="试杆预演 (C)" data-tip-pos="top">${ICONS.feather}<span>试杆</span></button>
             <button class="ui-icon-btn hidden" data-act="nudge-right" aria-label="向右微调" data-tip="向右微调" data-tip-pos="top">${ICONS.chevRight}</button>
@@ -1811,6 +1826,7 @@ export class Hud {
       st.settings.bridgeAccessory,
       st.settings.cigaretteId,
       st.settings.clothStyle,
+      st.settings.aiDisruptionLevel,
       unlocks.unlockedAchievementCount,
       unlocks.totalAchievementCount,
       hasJoinCode ? '1' : '0',
@@ -1882,6 +1898,15 @@ export class Hud {
         </div>
         <div class="ui-seg-group">${boButtons}</div>
         ${this.renderTierAndSetupRows(this.selectedVariant, false, true)}
+        <div class="field compact-field">
+          <label>AI 吐烟干扰</label>
+          <div class="pill-row compact-pills">
+            ${AI_DISRUPTION_LEVELS.map(
+              (lvl) =>
+                `<button class="pill ${st.settings.aiDisruptionLevel === lvl ? 'active' : ''}" data-ai-disrupt="${lvl}">${AI_DISRUPTION_LABEL_ZH[lvl]}</button>`,
+            ).join('')}
+          </div>
+        </div>
         <button class="ui-btn ui-btn--primary ui-btn--block" data-act="start-ai">${aiStartLabel}</button>
       `;
     } else if (this.menuTab === 'practice') {
@@ -2633,9 +2658,12 @@ export class Hud {
     n.power.classList.toggle('is-active', st.drawing);
     const maxCueSpeed = st.maxCueSpeed || spec.table.maxCueSpeed;
     const pct = st.drawing ? Math.min(100, Math.max(0, (st.power / maxCueSpeed) * 100)) : 0;
-    const cancelZone = st.drawing && this.powerDragging && this.powerFrac <= 0.06;
+    const railCancelZone = st.drawing && this.powerDragging && this.powerFrac <= 0.06;
+    const shiftCancelZone = st.drawing && st.shiftPullActive && st.shiftPullCancelZone && st.shiftPullCharged;
+    const shiftArming = st.drawing && st.shiftPullActive && !st.shiftPullCharged && st.shiftPullCancelZone;
+    const cancelZone = railCancelZone || shiftCancelZone;
     n.power.classList.toggle('is-cancel', cancelZone);
-    n.powerLabel.textContent = cancelZone ? '取消' : st.drawing ? '松手' : '拉杆';
+    n.powerLabel.textContent = cancelZone ? '取消' : shiftArming ? '后拉' : st.drawing ? '松手' : '拉杆';
     n.powerFill.style.height = `${pct.toFixed(1)}%`;
     n.powerKnob.style.top = `${pct.toFixed(1)}%`;
     n.powerVal.textContent = st.drawing ? `${st.power.toFixed(1)}m/s` : '0.0';
@@ -2841,9 +2869,10 @@ export class Hud {
           : `
             <span class="kbd">W A S D / 拖拽</span><span>默认站立持杆环视漫游，直接查看皮头磨损与巧粉，按 T 随时擦粉</span>
             <span class="kbd">2 / Space / E</span><span>从当前站位与视线伏身切入瞄准；再按 1 或 2 起身回到站立</span>
-            <span class="kbd">左键拖拽 / A D</span><span>伏身瞄准与视线高度 (按住 Shift 精调)</span>
+            <span class="kbd">左键拖拽 / A D</span><span>伏身瞄准与视线高度 (按住 Alt 精调)</span>
             <span class="kbd">右键拖拽</span><span>围绕母球侧身观察袋口，松开回正</span>
-            <span class="kbd">拉杆 / Space</span><span>伏身状态下蓄力松开出杆，右键或 Esc 取消</span>
+            <span class="kbd">Shift + 鼠标后拉</span><span>按住 Shift 向下拉动鼠标蓄力，松开 Shift 出杆；推回起点或右键 / Esc 取消</span>
+            <span class="kbd">拉杆 / Space</span><span>拖动左侧拉杆或长按 Space 蓄力松开出杆，右键或 Esc 取消</span>
             <span class="kbd">F / C</span><span>贴杆聚焦瞄准 / 试杆预演节奏</span>
             <span class="kbd">G</span><span>切换手架 / 架杆器（自动 · 架杆 · 徒手）</span>
             <span class="kbd">I J K L / X</span><span>调整高低杆与左右塞 / 归中</span>
@@ -3134,6 +3163,7 @@ export class Hud {
       s.quality,
       s.ambience ? '1' : '0',
       s.muteOpponentEmotes ? '1' : '0',
+      s.aiDisruptionLevel,
       st.mode,
       st.role,
       st.roomCode,
@@ -3183,6 +3213,15 @@ export class Hud {
           <div class="setting-row">
             <span>屏蔽对手表情</span>
             <button class="ui-ghost ${s.muteOpponentEmotes ? 'is-active' : ''}" data-act="toggle-mute-emotes">${s.muteOpponentEmotes ? '已开启' : '已关闭'}</button>
+          </div>
+          <div class="setting-row">
+            <span>AI 吐烟干扰</span>
+            <div class="ui-seg-group">
+              ${AI_DISRUPTION_LEVELS.map(
+                (lvl) =>
+                  `<button class="ui-seg ${s.aiDisruptionLevel === lvl ? 'is-active' : ''}" data-ai-disrupt="${lvl}">${AI_DISRUPTION_LABEL_ZH[lvl]}</button>`,
+              ).join('')}
+            </div>
           </div>
           <div class="setting-row">
             <span>${touchUi ? '触控灵敏度' : '鼠标灵敏度'} (<span data-role="sens-val">${s.sensitivity.toFixed(1)}</span>x)</span>
@@ -3286,7 +3325,7 @@ export class Hud {
 
     if (this.hubTab === 'settings') {
       const touchUi = st.viewport.touchCapable || st.viewport.compactHud;
-      const bodyKey = `settings|${st.settings.quality}|${st.settings.ambience ? '1' : '0'}|${st.settings.muteOpponentEmotes ? '1' : '0'}|${touchUi ? '1' : '0'}`;
+      const bodyKey = `settings|${st.settings.quality}|${st.settings.ambience ? '1' : '0'}|${st.settings.muteOpponentEmotes ? '1' : '0'}|${st.settings.aiDisruptionLevel}|${touchUi ? '1' : '0'}`;
       if (tabChanged || bodyKey !== this.lastHubBodyKey) {
         this.lastHubBodyKey = bodyKey;
         this.setHtml(bodyEl, this.renderSettingsTab(st));
@@ -3462,6 +3501,15 @@ export class Hud {
         <div class="setting-row">
           <span>屏蔽对手表情</span>
           <button class="ui-ghost ${s.muteOpponentEmotes ? 'is-active' : ''}" data-act="toggle-mute-emotes">${s.muteOpponentEmotes ? '已开启' : '已关闭'}</button>
+        </div>
+        <div class="setting-row">
+          <span>AI 吐烟干扰</span>
+          <div class="ui-seg-group">
+            ${AI_DISRUPTION_LEVELS.map(
+              (lvl) =>
+                `<button class="ui-seg ${s.aiDisruptionLevel === lvl ? 'is-active' : ''}" data-ai-disrupt="${lvl}">${AI_DISRUPTION_LABEL_ZH[lvl]}</button>`,
+            ).join('')}
+          </div>
         </div>
         <div class="setting-row">
           <span>${touchUi ? '触控灵敏度' : '鼠标灵敏度'} (<span data-role="sens-val">${s.sensitivity.toFixed(1)}</span>x)</span>
@@ -4736,6 +4784,10 @@ export class Hud {
       }
       if (btn.dataset.q) {
         this.actions.onUpdateSettings({ quality: btn.dataset.q as QualityName });
+        return;
+      }
+      if (btn.dataset.aiDisrupt && isAiDisruptionLevel(btn.dataset.aiDisrupt)) {
+        this.actions.onUpdateSettings({ aiDisruptionLevel: btn.dataset.aiDisrupt });
         return;
       }
 

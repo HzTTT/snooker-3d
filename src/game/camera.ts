@@ -475,6 +475,7 @@ export class CameraRig {
   private walkPhase = 0;
   private walkMoved = false;
   private downBlend = 0;
+  private drawBack = 0;
   private preAimWalk: PreAimWalkSnapshot | null = null;
   private readonly transition: CameraTransitionState = {
     active: false,
@@ -732,6 +733,7 @@ export class CameraRig {
     this.peekLift = 0;
     this.peeking = false;
     this.sightFocus = false;
+    this.drawBack = 0;
   }
 
   getEyePosition(): [number, number, number] {
@@ -745,6 +747,7 @@ export class CameraRig {
     aim: AimState,
     world: World,
     inHandZone: InHandZone = 'd',
+    drawTension = 0,
   ): void {
     const safeDt = Math.min(dt, 0.05);
     if (this.stage.camera.aspect > 0 && Number.isFinite(this.stage.camera.aspect)) {
@@ -754,6 +757,9 @@ export class CameraRig {
     const framing = computeCameraFraming(this.mode, this.aspect, spec, this.sightFocus);
     let lerpRate = 10;
     this.desiredUp.set(0, 1, 0);
+    if (this.mode !== 'down') {
+      this.drawBack *= Math.exp(-12 * safeDt);
+    }
 
     switch (this.mode) {
       case 'menu': {
@@ -795,11 +801,15 @@ export class CameraRig {
         const contactY = spec.ballR + spec.ballR * (aim.ob * Math.cos(aim.el) + oc * Math.sin(aim.el));
         const elevFactor = THREE.MathUtils.clamp((aim.el - 0.06) / 0.34, 0, 1);
         const baseDist = this.sightFocus ? Math.min(this.downDist, 0.84) : this.downDist;
+        const targetDraw = Number.isFinite(drawTension) ? THREE.MathUtils.clamp(drawTension, 0, 1) : 0;
+        const drawRate = 1 - Math.exp(-12 * safeDt);
+        this.drawBack += (targetDraw - this.drawBack) * drawRate;
         const dist =
           baseDist
           + elevFactor * 0.22
           + this.downLift * 0.45
-          + this.peekLift * 0.35;
+          + this.peekLift * 0.35
+          + this.drawBack * 0.048;
         const shaftY = contactY + Math.sin(aim.el) * dist;
         const chinClear = this.sightFocus ? 0.068 : 0.092;
         const rx = -aimDz;

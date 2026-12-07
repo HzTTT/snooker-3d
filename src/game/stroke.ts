@@ -48,6 +48,25 @@ const FEATHER_MIN_PULL = 0.015;
 const FEATHER_MAX_PULL = 0.135;
 const FEATHER_REST_PULL = 0.02;
 
+export const SHIFT_PULL_CANCEL_FRAC = 0.06;
+export const SHIFT_PULL_REST_PULL = 0.02;
+export const SHIFT_PULL_MAX_EXTRA = 0.36;
+
+export interface ShiftPullFrame {
+  active: boolean;
+  frac: number;
+  targetFrac: number;
+  pull: number;
+  inCancelZone: boolean;
+  hasCharged: boolean;
+  milestoneCrossed: number | null;
+}
+
+export interface ShiftPullRelease {
+  shouldFire: boolean;
+  frac: number;
+}
+
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
@@ -254,5 +273,139 @@ export class FeatherMotion {
     const u = this.elapsed / FEATHER_DURATION;
     const wave = 0.5 * (1 - Math.cos(u * Math.PI * 4));
     return FEATHER_MIN_PULL + (FEATHER_MAX_PULL - FEATHER_MIN_PULL) * wave;
+  }
+}
+
+function computeShiftPullTravelPx(anchorY: number, viewportHeight: number): number {
+  const safeH = Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 720;
+  const preferred = clamp(safeH * 0.34, 180, 320);
+  const available = Math.max(96, safeH - anchorY - 16);
+  return clamp(Math.min(preferred, available), 96, 320);
+}
+
+/** State machine for hold-Shift backward mouse pull-to-charge stroke. */
+export class ShiftPullStroke {
+  private isActive = false;
+  private anchorY: number | null = null;
+  private travelPx = 240;
+  private targetFrac = 0;
+  private currentFrac = 0;
+  private hasCharged = false;
+  private lastMilestone = 0;
+
+  get active(): boolean {
+    return this.isActive;
+  }
+
+  get frac(): number {
+    return this.currentFrac;
+  }
+
+  get targetFracValue(): number {
+    return this.targetFrac;
+  }
+
+  get inCancelZone(): boolean {
+    return this.targetFrac <= SHIFT_PULL_CANCEL_FRAC;
+  }
+
+  get hasChargedEver(): boolean {
+    return this.hasCharged;
+  }
+
+  begin(initialY: number | null, viewportHeight: number): void {
+    this.isActive = true;
+    this.targetFrac = 0;
+    this.currentFrac = 0;
+    this.hasCharged = false;
+    this.lastMilestone = 0;
+    if (initialY !== null && Number.isFinite(initialY)) {
+      this.anchorY = initialY;
+      this.travelPx = computeShiftPullTravelPx(initialY, viewportHeight);
+    } else {
+      this.anchorY = null;
+      const safeH = Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 720;
+      this.travelPx = clamp(safeH * 0.34, 180, 320);
+    }
+  }
+
+  updatePointer(clientY: number, viewportHeight: number): void {
+    if (!this.isActive || !Number.isFinite(clientY)) return;
+    if (this.anchorY === null) {
+      this.anchorY = clientY;
+      this.travelPx = computeShiftPullTravelPx(clientY, viewportHeight);
+      return;
+    }
+    if (clientY < this.anchorY && !this.hasCharged) {
+      this.anchorY = clientY;
+      this.travelPx = computeShiftPullTravelPx(clientY, viewportHeight);
+    }
+    const deltaY = Math.max(0, clientY - this.anchorY);
+    this.targetFrac = clamp(deltaY / this.travelPx, 0, 1);
+    if (this.targetFrac > SHIFT_PULL_CANCEL_FRAC) {
+      this.hasCharged = true;
+    }
+  }
+
+  step(dt: number): ShiftPullFrame {
+    if (!this.isActive) {
+      return {
+        active: false,
+        frac: 0,
+        targetFrac: 0,
+        pull: SHIFT_PULL_REST_PULL,
+        inCancelZone: true,
+        hasCharged: false,
+        milestoneCrossed: null,
+      };
+    }
+    const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.1) : 0;
+    const rate = lerp(28, 16, this.currentFrac);
+    const alpha = safeDt > 0 ? 1 - Math.exp(-rate * safeDt) : 0;
+    this.currentFrac += (this.targetFrac - this.currentFrac) * alpha;
+    if (Math.abs(this.targetFrac - this.currentFrac) < 1e-4) {
+      this.currentFrac = this.targetFrac;
+    }
+
+    const bucket = Math.floor(this.currentFrac * 4 + 1e-6);
+    let milestoneCrossed: number | null = null;
+    if (bucket > this.lastMilestone) {
+      milestoneCrossed = bucket / 4;
+      this.lastMilestone = bucket;
+    } else if (bucket < this.lastMilestone) {
+      this.lastMilestone = bucket;
+    }
+
+    return {
+      active: true,
+      frac: this.currentFrac,
+      targetFrac: this.targetFrac,
+      pull: SHIFT_PULL_REST_PULL + this.currentFrac * SHIFT_PULL_MAX_EXTRA,
+      inCancelZone: this.targetFrac <= SHIFT_PULL_CANCEL_FRAC,
+      hasCharged: this.hasCharged,
+      milestoneCrossed,
+    };
+  }
+
+  release(): ShiftPullRelease {
+    if (!this.isActive) {
+      return { shouldFire: false, frac: 0 };
+    }
+    const finalFrac = clamp(this.targetFrac, 0, 1);
+    this.cancel();
+    if (finalFrac <= SHIFT_PULL_CANCEL_FRAC) {
+      return { shouldFire: false, frac: 0 };
+    }
+    return { shouldFire: true, frac: finalFrac };
+  }
+
+  cancel(): void {
+    this.isActive = false;
+    this.anchorY = null;
+    this.travelPx = 240;
+    this.targetFrac = 0;
+    this.currentFrac = 0;
+    this.hasCharged = false;
+    this.lastMilestone = 0;
   }
 }

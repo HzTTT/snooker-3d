@@ -27,7 +27,7 @@ import type { SoundEngine } from '../audio/sound.ts';
 import type { Stage } from '../render/stage.ts';
 import type { AvatarMotionController, ResolvedSeatMotion } from './avatarMotion.ts';
 import type { GameSession } from './session.ts';
-import type { GameMode, ScreenState } from './types.ts';
+import type { AiDisruptionLevel, GameMode, ScreenState } from './types.ts';
 
 export interface HudDisruptionState {
   readonly visible: boolean;
@@ -74,10 +74,70 @@ const AVATAR_MAX_ARRIVAL_SEC = 0.95;
 const AVATAR_ARRIVAL_DIST = 0.42;
 const AVATAR_STAND_HOLD_SEC = 2.8;
 const CHALK_DUST_RELEASE_SEC = 0.25;
-const AI_IDLE_MIN_SEC = 4.5;
-const AI_COOLDOWN_SEC = 13.5;
-const AI_TOUR_IDLE_MIN_SEC = 7.0;
-const AI_TOUR_COOLDOWN_SEC = 18.0;
+
+export interface AiDisruptionProfile {
+  readonly enabled: boolean;
+  readonly idleMinSec: number;
+  readonly tourIdleMinSec: number;
+  readonly cooldownSec: number;
+  readonly tourCooldownSec: number;
+  readonly initialCooldownSec: number;
+  readonly minHumanShotsBetween: number;
+  readonly minShotNo: number;
+  readonly triggerChance: number;
+  readonly maxPerFrame: number;
+}
+
+export const AI_DISRUPTION_PROFILES: Record<AiDisruptionLevel, AiDisruptionProfile> = {
+  off: {
+    enabled: false,
+    idleMinSec: 0,
+    tourIdleMinSec: 0,
+    cooldownSec: 0,
+    tourCooldownSec: 0,
+    initialCooldownSec: 0,
+    minHumanShotsBetween: 0,
+    minShotNo: 0,
+    triggerChance: 0,
+    maxPerFrame: 0,
+  },
+  low: {
+    enabled: true,
+    idleMinSec: 11.0,
+    tourIdleMinSec: 13.0,
+    cooldownSec: 40.0,
+    tourCooldownSec: 48.0,
+    initialCooldownSec: 28.0,
+    minHumanShotsBetween: 3,
+    minShotNo: 1,
+    triggerChance: 0.35,
+    maxPerFrame: 2,
+  },
+  normal: {
+    enabled: true,
+    idleMinSec: 8.5,
+    tourIdleMinSec: 10.5,
+    cooldownSec: 32.0,
+    tourCooldownSec: 38.0,
+    initialCooldownSec: 18.0,
+    minHumanShotsBetween: 2,
+    minShotNo: 1,
+    triggerChance: 0.45,
+    maxPerFrame: 3,
+  },
+  high: {
+    enabled: true,
+    idleMinSec: 5.5,
+    tourIdleMinSec: 7.0,
+    cooldownSec: 16.0,
+    tourCooldownSec: 20.0,
+    initialCooldownSec: 8.0,
+    minHumanShotsBetween: 1,
+    minShotNo: 0,
+    triggerChance: 0.75,
+    maxPerFrame: 6,
+  },
+};
 
 export class DisruptionController {
   private seatStates: SeatDisruptionState[] = [];
@@ -85,9 +145,12 @@ export class DisruptionController {
   private pending: PendingDisruptionEffect[] = [];
   private predictedSmoke: PredictedSmokeState | null = null;
   private aiIdleAimSec = 0;
-  private aiCooldownSec = 4.0;
-  private lastTurn = -1;
-  private lastShotNo = -1;
+  private aiCooldownSec = -1;
+  private aiShotKey = '';
+  private aiRolledShotKey = '';
+  private humanShotCount = 0;
+  private aiDisruptCountThisFrame = 0;
+  private aiLastDisruptHumanShot = -999;
   private wasBusyLocal = false;
 
   clearTransient(stage: Stage): void {
@@ -112,9 +175,12 @@ export class DisruptionController {
     this.pending.length = 0;
     this.predictedSmoke = null;
     this.aiIdleAimSec = 0;
-    this.aiCooldownSec = 4.0;
-    this.lastTurn = -1;
-    this.lastShotNo = -1;
+    this.aiCooldownSec = -1;
+    this.aiShotKey = '';
+    this.aiRolledShotKey = '';
+    this.humanShotCount = 0;
+    this.aiDisruptCountThisFrame = 0;
+    this.aiLastDisruptHumanShot = -999;
     this.wasBusyLocal = false;
     stage.disruption.clearPlumes();
     stage.disruption.clearAshtrayButts();
@@ -388,6 +454,8 @@ export class DisruptionController {
     stage: Stage;
     playerCount: number;
     muteOpponentEmotes: boolean;
+    aiDisruptionLevel?: AiDisruptionLevel;
+    rand?: () => number;
     avatarMotion?: AvatarMotionController;
     resolvedAvatars?: readonly ResolvedSeatMotion[];
     localSmokeEmitterPos?: { x: number; y: number; z: number } | null;
@@ -409,6 +477,8 @@ export class DisruptionController {
       stage,
       playerCount,
       muteOpponentEmotes,
+      aiDisruptionLevel = 'normal',
+      rand = Math.random,
       avatarMotion,
       resolvedAvatars,
       localSmokeEmitterPos,
@@ -416,6 +486,9 @@ export class DisruptionController {
       onToast,
       onSyncHud,
     } = params;
+
+    const profile = AI_DISRUPTION_PROFILES[aiDisruptionLevel];
+    const aiModeDisabled = (mode === 'ai' || mode === 'tour') && !profile.enabled;
 
     const nowMs = Date.now();
     const localState =
@@ -447,7 +520,7 @@ export class DisruptionController {
         this.pending.splice(i, 1);
         continue;
       }
-      if (!item.isSelf && muteOpponentEmotes) {
+      if (!item.isSelf && (muteOpponentEmotes || aiModeDisabled)) {
         this.pending.splice(i, 1);
         continue;
       }
@@ -490,16 +563,20 @@ export class DisruptionController {
       game.phase === 'over' ||
       (mode !== 'ai' && mode !== 'tour') ||
       playerCount < 2 ||
-      muteOpponentEmotes
+      muteOpponentEmotes ||
+      !profile.enabled
     ) {
       this.aiIdleAimSec = 0;
       return;
     }
 
-    if (game.turn !== this.lastTurn || game.shotNo !== this.lastShotNo) {
-      this.lastTurn = game.turn;
-      this.lastShotNo = game.shotNo;
-      this.aiIdleAimSec = 0;
+    if (this.aiCooldownSec < 0) {
+      this.aiCooldownSec = profile.initialCooldownSec;
+    } else {
+      const maxProfileCd = Math.max(profile.cooldownSec, profile.tourCooldownSec);
+      if (this.aiCooldownSec > maxProfileCd) {
+        this.aiCooldownSec = maxProfileCd;
+      }
     }
 
     if (this.aiCooldownSec > 0) {
@@ -512,11 +589,30 @@ export class DisruptionController {
       return;
     }
 
-    const idleThreshold = mode === 'tour' ? AI_TOUR_IDLE_MIN_SEC : AI_IDLE_MIN_SEC;
-    const aiCooldown = mode === 'tour' ? AI_TOUR_COOLDOWN_SEC : AI_COOLDOWN_SEC;
+    const shotKey = `${game.frameNo}:${game.shotNo}:${game.turn}`;
+    if (shotKey !== this.aiShotKey) {
+      this.aiShotKey = shotKey;
+      this.humanShotCount += 1;
+      this.aiIdleAimSec = 0;
+    }
+
+    const idleThreshold = mode === 'tour' ? profile.tourIdleMinSec : profile.idleMinSec;
+    const aiCooldown = mode === 'tour' ? profile.tourCooldownSec : profile.cooldownSec;
 
     this.aiIdleAimSec += dt;
-    if (this.aiIdleAimSec >= idleThreshold && this.aiCooldownSec <= 0 && session?.disrupt) {
+    if (
+      game.shotNo >= profile.minShotNo &&
+      this.aiDisruptCountThisFrame < profile.maxPerFrame &&
+      this.humanShotCount - this.aiLastDisruptHumanShot >= profile.minHumanShotsBetween &&
+      this.aiIdleAimSec >= idleThreshold &&
+      this.aiCooldownSec <= 0 &&
+      this.aiRolledShotKey !== shotKey &&
+      session?.disrupt
+    ) {
+      this.aiRolledShotKey = shotKey;
+      if (rand() >= profile.triggerChance) {
+        return;
+      }
       let aiSeat = -1;
       let aiCanSmoke = false;
       let aiCanDust = false;
@@ -541,6 +637,8 @@ export class DisruptionController {
       if (ok) {
         this.aiIdleAimSec = 0;
         this.aiCooldownSec = aiCooldown;
+        this.aiDisruptCountThisFrame += 1;
+        this.aiLastDisruptHumanShot = this.humanShotCount;
       }
     }
   }

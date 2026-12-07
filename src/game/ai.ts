@@ -659,6 +659,25 @@ export function chooseAiShot(
   return jitteredSafety;
 }
 
+const DISRUPTION_JITTER: Record<AiDifficulty, { aimSigma: number; speedSigma: number }> = {
+  club: { aimSigma: 0.016, speedSigma: 0.12 },
+  county: { aimSigma: 0.011, speedSigma: 0.08 },
+  pro: { aimSigma: 0.007, speedSigma: 0.05 },
+};
+
+export function applyDisruptionJitter(
+  state: GameState,
+  cmd: ShotCmd,
+  difficulty: AiDifficulty,
+  strength: number,
+  rand: () => number = Math.random,
+): ShotCmd {
+  const s = Math.max(0, Math.min(1.5, Number.isFinite(strength) ? strength : 0));
+  if (s <= 0) return cmd;
+  const d = DISRUPTION_JITTER[difficulty];
+  return applyJitter(state, cmd, d.aimSigma * s, d.speedSigma * s, rand);
+}
+
 function applyJitter(
   state: GameState,
   cmd: ShotCmd,

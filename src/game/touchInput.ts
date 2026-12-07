@@ -4,7 +4,7 @@ export interface PointerSample {
   button: number;
   clientX: number;
   clientY: number;
-  shiftKey: boolean;
+  altKey: boolean;
 }
 
 export type PointerContext =
@@ -253,7 +253,7 @@ export class CanvasGestureController {
         }
         return [{ kind: 'place-preview', x: ev.clientX, y: ev.clientY, fromTouch: this.gesture.isTouch }];
       case 'aim':
-        return [{ kind: 'aim-drag', dx, dy, fine: ev.shiftKey }];
+        return [{ kind: 'aim-drag', dx, dy, fine: ev.altKey }];
       case 'peek':
         return [{ kind: 'peek-drag', dx, dy }];
       case 'overheadAim':

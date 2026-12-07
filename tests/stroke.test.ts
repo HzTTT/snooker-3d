@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { FeatherMotion, StrokeMotion } from '../src/game/stroke.ts';
+import {
+  FeatherMotion,
+  SHIFT_PULL_REST_PULL,
+  ShiftPullStroke,
+  StrokeMotion,
+} from '../src/game/stroke.ts';
 import type { StrokeFrame, StrokeStage } from '../src/game/stroke.ts';
 
 function runMotion(motion: StrokeMotion, dt = 1 / 60): StrokeFrame[] {
@@ -173,4 +178,89 @@ test('FeatherMotion runs smooth sinusoidal practice strokes and stops cleanly', 
   feather.stop();
   assert.equal(feather.active, false);
   assert.equal(feather.step(0.016), null);
+});
+
+test('ShiftPullStroke arms with initial or deferred anchor, ratchets upward drift, and applies weighted tension', () => {
+  const sp = new ShiftPullStroke();
+  assert.equal(sp.active, false);
+  assert.deepEqual(sp.release(), { shouldFire: false, frac: 0 });
+
+  // Deferred anchor when pointer position is unknown on Shift press
+  sp.begin(null, 800);
+  assert.equal(sp.active, true);
+  assert.equal(sp.inCancelZone, true);
+  assert.equal(sp.hasChargedEver, false);
+  sp.updatePointer(300, 800);
+  assert.equal(sp.targetFracValue, 0);
+
+  // Upward mouse drift before charging ratchets the anchor upward without dead slack
+  sp.updatePointer(250, 800);
+  assert.equal(sp.targetFracValue, 0);
+  sp.updatePointer(386, 800); // deltaY = 136 out of 272px -> 0.5
+  assert.ok(Math.abs(sp.targetFracValue - 0.5) < 1e-6);
+  assert.equal(sp.hasChargedEver, true);
+  assert.equal(sp.inCancelZone, false);
+
+  // Weighted follow converges smoothly and emits 25% and 50% milestones once
+  const milestones: number[] = [];
+  for (let i = 0; i < 45; i++) {
+    const f = sp.step(1 / 60);
+    if (f.milestoneCrossed !== null) milestones.push(f.milestoneCrossed);
+  }
+  assert.deepEqual(milestones, [0.25, 0.5]);
+  assert.ok(Math.abs(sp.frac - 0.5) < 1e-3);
+
+  // Pushing back slightly then pulling forward again still behaves smoothly
+  sp.updatePointer(340, 800);
+  for (let i = 0; i < 20; i++) sp.step(1 / 60);
+  sp.updatePointer(530, 800);
+  const fullMilestones: number[] = [];
+  for (let i = 0; i < 60; i++) {
+    const f = sp.step(1 / 60);
+    if (f.milestoneCrossed !== null) fullMilestones.push(f.milestoneCrossed);
+  }
+  assert.ok(fullMilestones.includes(0.75));
+  assert.ok(fullMilestones.includes(1));
+  assert.ok(Math.abs(sp.frac - 1) < 1e-3);
+
+  const rel = sp.release();
+  assert.equal(rel.shouldFire, true);
+  assert.equal(rel.frac, 1);
+  assert.equal(sp.active, false);
+});
+
+test('ShiftPullStroke clamps travel near viewport bottom and cancels cleanly in deadzone or pushback', () => {
+  const sp = new ShiftPullStroke();
+
+  // Near-bottom cursor (y=680 in 720px viewport) still reaches 100% within available space
+  sp.begin(680, 720);
+  sp.updatePointer(780, 720);
+  assert.equal(sp.targetFracValue, 1);
+  const fullRelease = sp.release();
+  assert.equal(fullRelease.shouldFire, true);
+  assert.equal(fullRelease.frac, 1);
+
+  // Quick Shift tap with no pull cancels
+  sp.begin(300, 800);
+  assert.deepEqual(sp.release(), { shouldFire: false, frac: 0 });
+  assert.equal(sp.active, false);
+
+  // Pull back then push all the way back into cancel zone cancels on release
+  sp.begin(300, 800);
+  sp.updatePointer(450, 800);
+  assert.equal(sp.hasChargedEver, true);
+  assert.equal(sp.inCancelZone, false);
+  sp.updatePointer(305, 800);
+  assert.equal(sp.hasChargedEver, true);
+  assert.equal(sp.inCancelZone, true);
+  assert.deepEqual(sp.release(), { shouldFire: false, frac: 0 });
+
+  // Explicit cancel resets state completely
+  sp.begin(300, 800);
+  sp.updatePointer(450, 800);
+  sp.step(0.1);
+  sp.cancel();
+  assert.equal(sp.active, false);
+  assert.equal(sp.frac, 0);
+  assert.equal(sp.step(0.016).pull, SHIFT_PULL_REST_PULL);
 });

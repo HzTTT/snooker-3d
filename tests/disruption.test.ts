@@ -44,12 +44,27 @@ import {
 } from '../shared/progression.ts';
 import { PROTOCOL } from '../shared/protocol.ts';
 import type { ClientMsg, ServerMsg } from '../shared/protocol.ts';
-import { newFrame } from '../shared/rules.ts';
+import { ballsOn, defaultCuePlacement, newFrame } from '../shared/rules.ts';
+import type { GameState } from '../shared/rules.ts';
 import { TABLE_SPECS, VARIANTS } from '../shared/variants.ts';
+import { applyDisruptionJitter } from '../src/game/ai.ts';
+import { AvatarMotionController } from '../src/game/avatarMotion.ts';
 import type { ResolvedSeatMotion } from '../src/game/avatarMotion.ts';
+import { AI_DISRUPTION_PROFILES, DisruptionController } from '../src/game/disruptionController.ts';
+import {
+  AI_AIM_STEPS,
+  AI_DISRUPT_HOLD_TICKS,
+  AI_FEATHER_STEPS,
+  AI_POSE_TICK_MS,
+  AI_THINK_DELAY_MS,
+  LocalSession,
+} from '../src/game/session.ts';
+import type { GameSession } from '../src/game/session.ts';
+import type { AiDisruptionLevel } from '../src/game/types.ts';
 import { AVATAR_DIMENSIONS, solveAvatarKinematics } from '../src/render/avatarKinematics.ts';
 import { AvatarPool } from '../src/render/avatarMesh.ts';
 import { DisruptionEffects } from '../src/render/disruptionEffects.ts';
+import type { Stage } from '../src/render/stage.ts';
 
 class Peer implements Conn {
   readonly inbox: ServerMsg[] = [];
@@ -762,4 +777,342 @@ test('ballistic smoke blow carries particles across full 12ft table onto target 
   }
   assert.ok(onTarget / landed.length >= 0.85, `expected >=85% landed on target balls, got ${onTarget}/${landed.length}`);
   fx.dispose();
+});
+
+function createHeadlessStage(): { stage: Stage; dispose: () => void } {
+  const disruption = new DisruptionEffects();
+  const avatars = new AvatarPool('fast', 0.5, 'medium');
+  const stage = {
+    disruption,
+    avatars,
+    effects: {
+      emitPocketChalkCloud: () => {},
+    },
+  } as unknown as Stage;
+  return {
+    stage,
+    dispose: () => {
+      disruption.dispose();
+      avatars.dispose();
+    },
+  };
+}
+
+test('DisruptionController enforces AI frequency presets, off toggle, non-consecutive shots, and per-frame cap', () => {
+  const { stage, dispose } = createHeadlessStage();
+  try {
+    const ctrl = new DisruptionController();
+    const game = newFrame(42, 0, [0, 0], 1, { variant: 'snooker', playerCount: 2 });
+    const sight = { cueX: -1.1, cueZ: 0, dirX: 1, dirZ: 0, active: true };
+
+    let disruptCalls = 0;
+    const mockSession = {
+      disrupt: () => {
+        disruptCalls++;
+        return true;
+      },
+    } as unknown as GameSession;
+
+    const stepUpdate = (opts: {
+      dt: number;
+      nowSec: number;
+      shotNo: number;
+      level: AiDisruptionLevel;
+      rand?: () => number;
+    }): void => {
+      game.turn = 0;
+      game.shotNo = opts.shotNo;
+      ctrl.update({
+        dt: opts.dt,
+        nowSec: opts.nowSec,
+        mode: 'ai',
+        screen: 'table',
+        game,
+        localSeat: 0,
+        phaseKind: 'aim',
+        isAimingIdle: true,
+        sight,
+        session: mockSession,
+        stage,
+        playerCount: 2,
+        muteOpponentEmotes: false,
+        aiDisruptionLevel: opts.level,
+        rand: opts.rand ?? (() => 0),
+      });
+    };
+
+    ctrl.resetFrame(2, ['hongtashan', 'zhonghua'], stage, 0, 'open');
+    for (let i = 0; i < 60; i++) {
+      stepUpdate({ dt: 1.0, nowSec: i + 1, shotNo: 2, level: 'off' });
+    }
+    assert.equal(disruptCalls, 0, 'off level must never trigger AI disruption');
+
+    ctrl.resetFrame(2, ['hongtashan', 'zhonghua'], stage, 0, 'open');
+    for (let i = 0; i < 30; i++) {
+      stepUpdate({ dt: 1.0, nowSec: i + 1, shotNo: 0, level: 'normal' });
+    }
+    assert.equal(disruptCalls, 0, 'normal level must skip break shot (shotNo === 0)');
+
+    let rollCalls = 0;
+    for (let i = 0; i < 12; i++) {
+      stepUpdate({
+        dt: 1.0,
+        nowSec: 40 + i,
+        shotNo: 2,
+        level: 'normal',
+        rand: () => {
+          rollCalls++;
+          return 0.99;
+        },
+      });
+    }
+    assert.equal(rollCalls, 1, 'probability roll must evaluate at most once per human shot');
+    assert.equal(disruptCalls, 0);
+
+    for (let i = 0; i < 10; i++) {
+      stepUpdate({ dt: 1.0, nowSec: 60 + i, shotNo: 4, level: 'normal', rand: () => 0.1 });
+    }
+    assert.equal(disruptCalls, 1);
+
+    for (let i = 0; i < 40; i++) {
+      stepUpdate({ dt: 1.0, nowSec: 100 + i, shotNo: 6, level: 'normal', rand: () => 0.1 });
+    }
+    assert.equal(disruptCalls, 1, 'normal level must not trigger on consecutive human shots');
+
+    for (let i = 0; i < 40; i++) {
+      stepUpdate({ dt: 1.0, nowSec: 150 + i, shotNo: 8, level: 'normal', rand: () => 0.1 });
+    }
+    assert.equal(disruptCalls, 2);
+
+    for (let i = 0; i < 40; i++) {
+      stepUpdate({ dt: 1.0, nowSec: 200 + i, shotNo: 10, level: 'normal', rand: () => 0.1 });
+    }
+    assert.equal(disruptCalls, 2);
+
+    for (let i = 0; i < 40; i++) {
+      stepUpdate({ dt: 1.0, nowSec: 250 + i, shotNo: 12, level: 'normal', rand: () => 0.1 });
+    }
+    assert.equal(disruptCalls, AI_DISRUPTION_PROFILES.normal.maxPerFrame);
+
+    for (let i = 0; i < 50; i++) {
+      stepUpdate({ dt: 1.0, nowSec: 310 + i, shotNo: 14, level: 'normal', rand: () => 0.1 });
+      stepUpdate({ dt: 1.0, nowSec: 360 + i, shotNo: 16, level: 'normal', rand: () => 0.1 });
+    }
+    assert.equal(disruptCalls, AI_DISRUPTION_PROFILES.normal.maxPerFrame, 'normal level must cap at 3 per frame');
+
+    disruptCalls = 0;
+    ctrl.resetFrame(2, ['hongtashan', 'zhonghua'], stage, 0, 'open');
+    for (let shot = 2; shot <= 22; shot += 2) {
+      for (let i = 0; i < 55; i++) {
+        stepUpdate({ dt: 1.0, nowSec: shot * 60 + i, shotNo: shot, level: 'low', rand: () => 0.1 });
+      }
+    }
+    assert.equal(disruptCalls, AI_DISRUPTION_PROFILES.low.maxPerFrame, 'low level caps at 2 per frame');
+
+    const avatarMotion = new AvatarMotionController();
+    const realStates = createSeatDisruptionStates(2, ['hongtashan', 'zhonghua'], 'open');
+    const validated = validateAndConsumeDisruption({
+      seat: 1,
+      kind: 'smoke',
+      seatStates: realStates,
+      drState: createInitialDrState(0),
+      shooterSeat: 0,
+      shooterActivity: 'aiming',
+      phaseOver: false,
+      chalkStock: 1,
+      chalkColorHex: 0x3b82f6,
+      xz: game.xz,
+      on: game.on,
+      spec: TABLE_SPECS.snooker12,
+      sight,
+      nowMs: 500_000,
+    });
+    assert.equal(validated.ok, true);
+    if (!validated.ok) return;
+
+    let toastCount = 0;
+    ctrl.handleDisruptEvent(
+      validated.event,
+      validated.nextSeatState,
+      10,
+      0,
+      avatarMotion,
+      stage,
+      {} as never,
+      () => {
+        toastCount++;
+      },
+      'Crucible Master',
+      false,
+    );
+    ctrl.update({
+      dt: 0.1,
+      nowSec: 10.1,
+      mode: 'ai',
+      screen: 'table',
+      game,
+      localSeat: 0,
+      phaseKind: 'aim',
+      isAimingIdle: true,
+      sight,
+      session: mockSession,
+      stage,
+      playerCount: 2,
+      muteOpponentEmotes: false,
+      aiDisruptionLevel: 'off',
+      avatarMotion,
+      onToast: () => {
+        toastCount++;
+      },
+    });
+    ctrl.update({
+      dt: 2.0,
+      nowSec: 15.0,
+      mode: 'ai',
+      screen: 'table',
+      game,
+      localSeat: 0,
+      phaseKind: 'aim',
+      isAimingIdle: true,
+      sight,
+      session: mockSession,
+      stage,
+      playerCount: 2,
+      muteOpponentEmotes: false,
+      aiDisruptionLevel: 'normal',
+      avatarMotion,
+      onToast: () => {
+        toastCount++;
+      },
+    });
+    assert.equal(toastCount, 0, 'switching aiDisruptionLevel to off must drop pending AI exhale');
+    assert.equal(stage.disruption.getActiveParticleCount(), 0);
+  } finally {
+    dispose();
+  }
+});
+
+test('LocalSession gives player a multi-second AI aiming window, pauses on smoke, blocks feathering, and applies jitter', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] });
+
+  let latest: GameState | null = null;
+  let lastAiCmd: Parameters<LocalSession['shoot']>[0] | null = null;
+  const aiActivities: string[] = [];
+  const rejectReasons: string[] = [];
+  let disruptEvents = 0;
+
+  const session = new LocalSession(
+    'ai',
+    'Human',
+    1,
+    'pro',
+    'standard',
+    {
+      onRoom: (r) => {
+        latest = r.state;
+      },
+      onPlayers: () => {},
+      onFrame: (s) => {
+        latest = s;
+      },
+      onShot: (seat, cmd, res) => {
+        latest = res.state;
+        if (seat === 1) lastAiCmd = cmd;
+      },
+      onUpdate: (s) => {
+        latest = s;
+      },
+      onPose: () => {},
+      onPresence: (seat, p) => {
+        if (seat === 1 && (p.m === 'aiming' || p.m === 'feathering')) {
+          aiActivities.push(p.m);
+        }
+      },
+      onDisrupt: () => {
+        disruptEvents++;
+      },
+      onDisruptRejected: (reason) => {
+        rejectReasons.push(reason);
+      },
+      onReject: () => assert.fail('unexpected shot reject'),
+      onError: () => assert.fail('unexpected session error'),
+    },
+    { variant: 'snooker' },
+  );
+
+  try {
+    assert.ok(latest !== null);
+    const s0: GameState = latest;
+    const cue = defaultCuePlacement(s0);
+    const target = ballsOn(s0)[0] ?? 1;
+    const dx = s0.xz[target * 2] - cue[0];
+    const dz = s0.xz[target * 2 + 1] - cue[1];
+    const len = Math.hypot(dx, dz) || 1;
+    session.shoot({
+      shot: { dx: dx / len, dz: dz / len, ec: Math.cos(0.05), es: Math.sin(0.05), oa: 0, ob: 0, speed: 0.7 },
+      nominated: -1,
+      cue,
+    });
+    assert.equal(session.state.turn, 1);
+    session.onShotPlaybackDone();
+
+    t.mock.timers.tick(AI_THINK_DELAY_MS + 20);
+    for (let i = 0; i < 4; i++) {
+      t.mock.timers.tick(AI_POSE_TICK_MS);
+    }
+    assert.ok(aiActivities.length >= 4);
+    assert.ok(aiActivities.every((m) => m === 'aiming'), 'AI starts in aiming rather than immediately feathering');
+
+    const ok = session.disrupt('smoke', undefined, undefined, {
+      cueX: session.state.xz[0],
+      cueZ: session.state.xz[1],
+      dirX: 1,
+      dirZ: 0,
+      active: true,
+    }, 0, 'aiming');
+    assert.equal(ok, true, 'smoke disruption must succeed while AI is aiming');
+    assert.equal(disruptEvents, 1);
+
+    for (let i = 0; i < AI_AIM_STEPS - 4; i++) {
+      t.mock.timers.tick(AI_POSE_TICK_MS);
+    }
+    assert.equal(lastAiCmd, null, 'AI must hold before shooting so smoke exhale visibly lands');
+    assert.ok(aiActivities.every((m) => m === 'aiming'), 'AI stays in aiming during single-use smoke hold');
+
+    for (let i = 0; i < AI_DISRUPT_HOLD_TICKS + 1; i++) {
+      t.mock.timers.tick(AI_POSE_TICK_MS);
+    }
+    assert.equal(aiActivities.at(-1), 'feathering', 'AI enters feathering right before strike');
+
+    const blocked = session.disrupt('chalk_dust', undefined, undefined, {
+      cueX: session.state.xz[0],
+      cueZ: session.state.xz[1],
+      dirX: 1,
+      dirZ: 0,
+      active: true,
+    }, 0, 'feathering');
+    assert.equal(blocked, false);
+    assert.equal(rejectReasons.at(-1), 'phase_locked');
+
+    for (let i = 0; i < AI_FEATHER_STEPS; i++) {
+      t.mock.timers.tick(AI_POSE_TICK_MS);
+    }
+    assert.ok(lastAiCmd !== null, 'AI completes its shot after feathering');
+
+    const sampleState = newFrame(9, 0, [0, 0], 1, { variant: 'snooker', playerCount: 2 });
+    const baseCmd = {
+      shot: { dx: 1, dz: 0, ec: Math.cos(0.05), es: Math.sin(0.05), oa: 0, ob: 0, speed: 2.0 },
+      nominated: -1,
+      cue: defaultCuePlacement(sampleState),
+    };
+    assert.equal(applyDisruptionJitter(sampleState, baseCmd, 'pro', 0), baseCmd);
+    for (const diff of ['club', 'county', 'pro'] as const) {
+      const shifted = applyDisruptionJitter(sampleState, baseCmd, diff, 1.0, () => 0.15);
+      assert.notDeepEqual(shifted.shot, baseCmd.shot);
+      assert.ok(Number.isFinite(shifted.shot.dx) && Number.isFinite(shifted.shot.dz));
+      assert.ok(shifted.shot.speed > 0);
+    }
+  } finally {
+    session.dispose();
+  }
 });

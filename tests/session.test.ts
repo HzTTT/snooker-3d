@@ -15,7 +15,14 @@ import type { ClientMsg, ServerMsg } from '../shared/protocol.ts';
 import { ballsOn, defaultCuePlacement } from '../shared/rules.ts';
 import type { GameState } from '../shared/rules.ts';
 import { getVariant } from '../shared/variants.ts';
-import { LocalSession, OnlineSession } from '../src/game/session.ts';
+import {
+  AI_AIM_STEPS,
+  AI_FEATHER_STEPS,
+  AI_POSE_TICK_MS,
+  AI_THINK_DELAY_MS,
+  LocalSession,
+  OnlineSession,
+} from '../src/game/session.ts';
 import type { RoomSnapshot } from '../src/game/session.ts';
 
 test('LocalSession practice mode allows shooting, keeps turn on seat 0, and supports undo/rerack', () => {
@@ -229,9 +236,9 @@ test('LocalSession supports 3-player chase9 AI mode where both AI seats 1 and 2 
       });
     }
     session.onShotPlaybackDone();
-    t.mock.timers.tick(500);
-    for (let step = 0; step < 14; step++) {
-      t.mock.timers.tick(65);
+    t.mock.timers.tick(AI_THINK_DELAY_MS + 20);
+    for (let step = 0; step < AI_AIM_STEPS + AI_FEATHER_STEPS + 2; step++) {
+      t.mock.timers.tick(AI_POSE_TICK_MS);
     }
   }
 
@@ -328,8 +335,8 @@ test('LocalSession emits AI presence with distinct cueStyles and enforces local 
   });
   assert.equal(session.state.turn, 1, 'gentle pack touch must pass turn cleanly to AI seat 1');
   session.onShotPlaybackDone();
-  t.mock.timers.tick(500);
-  for (let i = 0; i < 14; i++) t.mock.timers.tick(65);
+  t.mock.timers.tick(AI_THINK_DELAY_MS + 20);
+  for (let i = 0; i < AI_AIM_STEPS + AI_FEATHER_STEPS + 2; i++) t.mock.timers.tick(AI_POSE_TICK_MS);
 
   assert.ok(aiPresences.some((e) => e.seat === 1 && e.p.m === 'feathering'));
   assert.ok(aiPresences.some((e) => e.seat === 1 && e.p.m === 'aiming'));
@@ -771,9 +778,9 @@ test('LocalSession supports 4-player chase9 AI mode with 4 distinct names, 3 dis
       });
     }
     session.onShotPlaybackDone();
-    t.mock.timers.tick(500);
-    for (let step = 0; step < 14; step++) {
-      t.mock.timers.tick(65);
+    t.mock.timers.tick(AI_THINK_DELAY_MS + 20);
+    for (let step = 0; step < AI_AIM_STEPS + AI_FEATHER_STEPS + 2; step++) {
+      t.mock.timers.tick(AI_POSE_TICK_MS);
     }
   }
 

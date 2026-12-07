@@ -1148,6 +1148,14 @@ input {
   margin-top: 2px;
 }
 
+canvas.is-shift-pulling {
+  cursor: ns-resize;
+}
+
+canvas.is-shift-pulling.is-shift-charged {
+  cursor: grabbing;
+}
+
 .power-rail {
   grid-area: left-rail;
   justify-self: start;

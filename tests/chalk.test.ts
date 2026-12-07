@@ -29,7 +29,15 @@ import type { ClientMsg, Pose, ServerMsg } from '../shared/protocol.ts';
 import { applyShot, ballsOn, defaultCuePlacement, newFrame, putBack, replaceBalls } from '../shared/rules.ts';
 import type { GameState } from '../shared/rules.ts';
 import { TABLE_SPECS } from '../shared/variants.ts';
-import { LocalSession } from '../src/game/session.ts';
+import {
+  AI_AIM_STEPS,
+  AI_CHALK_STEPS,
+  AI_CHALK_TICK_MS,
+  AI_FEATHER_STEPS,
+  AI_POSE_TICK_MS,
+  AI_THINK_DELAY_MS,
+  LocalSession,
+} from '../src/game/session.ts';
 import { layout } from './helpers.ts';
 
 type Of<T extends ServerMsg['t']> = Extract<ServerMsg, { t: T }>;
@@ -437,9 +445,12 @@ test('LocalSession practice undo restores pre-shot chalk and AI auto-chalks belo
     } else {
       aiSession.onShotPlaybackDone();
     }
-    t.mock.timers.tick(500);
-    for (let step = 0; step < 14; step++) {
-      t.mock.timers.tick(65);
+    t.mock.timers.tick(AI_THINK_DELAY_MS + 20);
+    for (let step = 0; step < AI_CHALK_STEPS + 1; step++) {
+      t.mock.timers.tick(AI_CHALK_TICK_MS);
+    }
+    for (let step = 0; step < AI_AIM_STEPS + AI_FEATHER_STEPS + 2; step++) {
+      t.mock.timers.tick(AI_POSE_TICK_MS);
     }
   }
 

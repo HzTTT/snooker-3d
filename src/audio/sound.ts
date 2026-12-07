@@ -300,6 +300,26 @@ export class SoundEngine {
     osc.stop(now + 0.035);
   }
 
+  /** Plays a soft tactile tension tick as backward draw crosses power thresholds. */
+  playDrawTensionTick(tension01: number): void {
+    if (!this.isReady() || !this.dryBus) return;
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    const t = Math.min(1, Math.max(0, Number.isFinite(tension01) ? tension01 : 0));
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    const startHz = 340 + t * 200;
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(startHz, now);
+    osc.frequency.exponentialRampToValueAtTime(startHz * 0.72, now + 0.024);
+    g.gain.setValueAtTime(0.022 + t * 0.016, now);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.028);
+    osc.connect(g);
+    g.connect(this.dryBus);
+    osc.start(now);
+    osc.stop(now + 0.03);
+  }
+
   playShotClockTick(urgent: boolean): void {
     if (!this.isReady() || !this.dryBus) return;
     const ctx = this.ctx!;

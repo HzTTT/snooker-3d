@@ -26,6 +26,13 @@ import type { BridgeAccessoryId } from './bridge.ts';
 
 export type GameMode = 'practice' | 'ai' | 'online' | 'exam' | 'ghost' | 'daily' | 'tour';
 export type AiDifficulty = 'club' | 'county' | 'pro';
+export const AI_DISRUPTION_LEVELS = ['off', 'low', 'normal', 'high'] as const;
+export type AiDisruptionLevel = (typeof AI_DISRUPTION_LEVELS)[number];
+
+export function isAiDisruptionLevel(v: unknown): v is AiDisruptionLevel {
+  return typeof v === 'string' && (AI_DISRUPTION_LEVELS as readonly string[]).includes(v);
+}
+
 export type Stance = 'walk' | 'down' | 'overhead';
 export type WaitStance = 'walk' | 'broadcast' | 'overhead';
 export type SpectatorStance = 'walk' | 'broadcast' | 'overhead';
@@ -51,6 +58,7 @@ export interface Settings {
   ambience: boolean;
   autoChalk: boolean;
   muteOpponentEmotes: boolean;
+  aiDisruptionLevel: AiDisruptionLevel;
   sensitivity: number;
 }
 
@@ -71,6 +79,7 @@ export const DEFAULT_SETTINGS: Settings = {
   ambience: true,
   autoChalk: false,
   muteOpponentEmotes: false,
+  aiDisruptionLevel: 'normal',
   sensitivity: 1,
 };
 

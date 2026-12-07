@@ -19,7 +19,7 @@ function sample(
     button: opts.button ?? 0,
     clientX,
     clientY,
-    shiftKey: opts.shiftKey ?? false,
+    altKey: opts.altKey ?? false,
   };
 }
 
@@ -58,7 +58,7 @@ test('computeViewportProfile classifies phone portrait, phone landscape, tablet,
   assert.equal(clamped.aspect, 1);
 });
 
-test('CanvasGestureController handles aim drag, shiftKey fine aim, and mouse vs touch tap thresholds', () => {
+test('CanvasGestureController handles aim drag, altKey fine aim, and mouse vs touch tap thresholds', () => {
   const ctrl = new CanvasGestureController();
   const downCtx: PointerContext = { phase: 'aim', stance: 'down' };
 
@@ -71,7 +71,7 @@ test('CanvasGestureController handles aim drag, shiftKey fine aim, and mouse vs 
   assert.deepEqual(ctrl.onDown(sample(1, 100, 100, { pointerType: 'mouse', button: 0 }), downCtx), []);
   assert.equal(ctrl.activeMode, 'aim');
   assert.deepEqual(
-    ctrl.onMove(sample(1, 118, 94, { pointerType: 'mouse', shiftKey: true }), downCtx),
+    ctrl.onMove(sample(1, 118, 94, { pointerType: 'mouse', altKey: true }), downCtx),
     [{ kind: 'aim-drag', dx: 18, dy: -6, fine: true }],
   );
   assert.deepEqual(
@@ -80,7 +80,7 @@ test('CanvasGestureController handles aim drag, shiftKey fine aim, and mouse vs 
     'stray pointer must be ignored during active single-pointer gesture',
   );
   assert.deepEqual(
-    ctrl.onMove(sample(1, 128, 94, { pointerType: 'mouse', shiftKey: false }), downCtx),
+    ctrl.onMove(sample(1, 128, 94, { pointerType: 'mouse', altKey: false }), downCtx),
     [{ kind: 'aim-drag', dx: 10, dy: 0, fine: false }],
   );
   assert.deepEqual(ctrl.onUp(sample(1, 128, 94, { pointerType: 'mouse', button: 0 }), downCtx), []);

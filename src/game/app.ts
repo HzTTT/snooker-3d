@@ -167,11 +167,11 @@ import {
 } from './session.ts';
 import type { GameSession, OnlineConnectAction, RoomSnapshot } from './session.ts';
 import type { SightlineQuery } from './smartZones.ts';
-import { FeatherMotion, StrokeMotion } from './stroke.ts';
+import { FeatherMotion, ShiftPullStroke, StrokeMotion } from './stroke.ts';
 import type { StrokeFrame, StrokeStage } from './stroke.ts';
 import { CanvasGestureController } from './touchInput.ts';
 import type { GestureAction, PointerContext, PointerSample } from './touchInput.ts';
-import { DEFAULT_SETTINGS } from './types.ts';
+import { DEFAULT_SETTINGS, isAiDisruptionLevel } from './types.ts';
 import type {
   ActiveDailyState,
   ActiveExamState,
@@ -301,6 +301,9 @@ function loadSettings(): Settings {
         typeof parsed.muteOpponentEmotes === 'boolean'
           ? parsed.muteOpponentEmotes
           : DEFAULT_SETTINGS.muteOpponentEmotes,
+      aiDisruptionLevel: isAiDisruptionLevel(parsed.aiDisruptionLevel)
+        ? parsed.aiDisruptionLevel
+        : DEFAULT_SETTINGS.aiDisruptionLevel,
       sensitivity: typeof parsed.sensitivity === 'number' ? THREE.MathUtils.clamp(parsed.sensitivity, 0.4, 2) : DEFAULT_SETTINGS.sensitivity,
     };
   } catch {
@@ -496,6 +499,11 @@ export class SnookerApp {
   private keys = new Set<string>();
   private spaceCharging = false;
   private spaceDir = 1;
+  private readonly shiftPull = new ShiftPullStroke();
+  private lastPointerY: number | null = null;
+  private lastShiftHudFrac = -1;
+  private lastShiftHudCancel = false;
+  private lastShiftHudCharged = false;
   private readonly gestures = new CanvasGestureController();
   private viewport: ViewportProfile = readViewportProfile();
   private fineAim = false;
@@ -864,6 +872,7 @@ export class SnookerApp {
       smokeViewmodelVisible: this.stage.smokeViewmodel.group.visible,
       smokeParticleCount: this.stage.disruption.getActiveParticleCount(),
       muteOpponentEmotes: this.settings.muteOpponentEmotes,
+      aiDisruptionLevel: this.settings.aiDisruptionLevel,
       featherActive: this.feather.active,
       chalk: this.myChalkLevel(),
       chalkStock: this.myChalkStock(),
@@ -895,6 +904,7 @@ export class SnookerApp {
       viewport: this.viewport.tier,
       touchCapable: this.viewport.touchCapable,
       fineAim: this.fineAim,
+      shiftPullActive: this.shiftPull.active,
       flukePending: this.flukeApology.getPending(),
       sportsmanship: this.account.getUser()?.sportsmanship ?? null,
       shotClockSec: this.activeShotClockSec,
@@ -1884,6 +1894,7 @@ export class SnookerApp {
     this.fineAim = false;
     this.lastPlaceShadowKey = '';
     this.spaceCharging = false;
+    this.clearShiftPullState();
     this.applyGestureActions(this.gestures.reset());
     this.cameraRig.setSightFocus(false);
     this.stage.setHandGesture(this.settings.handGesture);
@@ -3105,6 +3116,7 @@ export class SnookerApp {
       this.feather.stop();
       if (aimStance !== 'down') this.cameraRig.setSightFocus(false);
       this.spaceCharging = false;
+      this.clearShiftPullState();
       this.applyGestureActions(this.gestures.reset());
 
       if (aimStance === 'overhead' && prevStance !== 'overhead') {
@@ -3794,6 +3806,8 @@ export class SnookerApp {
     this.cancelChalk();
     this.sound.unlock();
     this.feather.stop();
+    this.spaceCharging = false;
+    this.clearShiftPullState();
     const f = THREE.MathUtils.clamp(frac, 0, 1);
     this.aim.power = this.speedFromFrac(f);
     this.phase = { ...this.phase, drawing: true, pull: 0.02 + f * 0.36 };
@@ -3863,6 +3877,7 @@ export class SnookerApp {
       cue: this.game.inHand ? this.placedCue : null,
     };
     this.spaceCharging = false;
+    this.clearShiftPullState();
     this.applyGestureActions(this.gestures.reset());
     this.stage.effects.clearHighlights();
     if (this.seat !== null) {
@@ -4492,6 +4507,9 @@ export class SnookerApp {
       initialJoinCode: '',
       viewport: this.viewport,
       fineAim: this.fineAim,
+      shiftPullActive: this.shiftPull.active,
+      shiftPullCancelZone: this.shiftPull.inCancelZone,
+      shiftPullCharged: this.shiftPull.hasChargedEver,
       authState,
       user,
       unlocks: this.account.getUnlocks(),
@@ -4699,7 +4717,48 @@ export class SnookerApp {
     document.addEventListener('visibilitychange', () => {
       this.sound.setSuspended(document.hidden);
       if (document.hidden) {
+        this.keys.clear();
+        if (this.shiftPull.active || this.spaceCharging) {
+          this.cancelStroke();
+        } else {
+          this.applyGestureActions(this.gestures.reset());
+        }
+      }
+    });
+
+    window.addEventListener('blur', () => {
+      this.keys.clear();
+      if (this.shiftPull.active || this.spaceCharging) {
+        this.cancelStroke();
+      } else {
         this.applyGestureActions(this.gestures.reset());
+      }
+    });
+
+    window.addEventListener(
+      'pointermove',
+      (ev) => {
+        if (ev.pointerType !== 'touch') {
+          this.lastPointerY = ev.clientY;
+        }
+        if (this.shiftPull.active) {
+          this.shiftPull.updatePointer(ev.clientY, window.innerHeight);
+        }
+      },
+      { passive: true },
+    );
+
+    window.addEventListener('pointerdown', (ev) => {
+      if (this.shiftPull.active && ev.button === 2) {
+        ev.preventDefault();
+        this.cancelStroke();
+      }
+    });
+
+    window.addEventListener('contextmenu', (ev) => {
+      if (this.shiftPull.active) {
+        ev.preventDefault();
+        this.cancelStroke();
       }
     });
 
@@ -4739,6 +4798,10 @@ export class SnookerApp {
       }
 
       if (this.paused || this.screen !== 'table' || this.hud.isHubOpen()) return;
+
+      if (code === 'AltLeft' || code === 'AltRight') {
+        ev.preventDefault();
+      }
 
       if (code === 'Tab' || code === 'KeyV') {
         ev.preventDefault();
@@ -4846,6 +4909,30 @@ export class SnookerApp {
         this.confirmAutoPlace();
         return;
       }
+      if (code === 'ShiftLeft' || code === 'ShiftRight') {
+        if (
+          !ev.repeat &&
+          this.phase.kind === 'aim' &&
+          (ctx === 'aimDown' || ctx === 'overhead') &&
+          !this.phase.drawing &&
+          !this.spaceCharging &&
+          !this.shiftPull.active
+        ) {
+          if (this.referee.isBusy()) this.cancelRefereePresentation();
+          this.cancelChalk();
+          this.feather.stop();
+          this.applyGestureActions(this.gestures.reset());
+          this.shiftPull.begin(this.lastPointerY, window.innerHeight);
+          this.aim.power = 0;
+          this.phase = { ...this.phase, drawing: true, pull: 0.02 };
+          this.setShiftPullCursor(true, false);
+          this.lastShiftHudFrac = 0;
+          this.lastShiftHudCancel = true;
+          this.lastShiftHudCharged = false;
+          this.syncHud();
+        }
+        return;
+      }
       if (code === 'Space') {
         ev.preventDefault();
         if (this.phase.kind === 'aim') {
@@ -4853,7 +4940,13 @@ export class SnookerApp {
             if (!ev.repeat) {
               this.setStance('down');
             }
-          } else if ((ctx === 'aimDown' || ctx === 'overhead') && !this.spaceCharging && !ev.repeat) {
+          } else if (
+            (ctx === 'aimDown' || ctx === 'overhead') &&
+            !this.spaceCharging &&
+            !this.shiftPull.active &&
+            !this.phase.drawing &&
+            !ev.repeat
+          ) {
             if (this.referee.isBusy()) this.cancelRefereePresentation();
             this.cancelChalk();
             this.feather.stop();
@@ -4870,6 +4963,28 @@ export class SnookerApp {
     window.addEventListener('keyup', (ev) => {
       this.keys.delete(ev.code);
       if (!this.account.isLoggedIn()) return;
+      if (
+        (ev.code === 'ShiftLeft' || ev.code === 'ShiftRight') &&
+        this.shiftPull.active &&
+        !this.keys.has('ShiftLeft') &&
+        !this.keys.has('ShiftRight')
+      ) {
+        if (this.phase.kind === 'aim' && !this.paused && this.screen === 'table' && !this.hud.isHubOpen()) {
+          const released = this.shiftPull.release();
+          this.clearShiftPullState();
+          if (released.shouldFire) {
+            this.executeShot(this.speedFromFrac(released.frac));
+          } else {
+            this.cancelStroke();
+          }
+        } else {
+          this.clearShiftPullState();
+          if (this.phase.kind === 'aim' && this.phase.drawing) {
+            this.cancelStroke();
+          }
+        }
+        return;
+      }
       if (ev.code === 'Space' && this.spaceCharging && this.phase.kind === 'aim') {
         this.spaceCharging = false;
         this.executeShot(this.aim.power);
@@ -4881,6 +4996,12 @@ export class SnookerApp {
     this.canvas.addEventListener('pointerdown', (ev) => {
       this.sound.unlock();
       if (!this.account.isLoggedIn() || this.paused || this.screen !== 'table' || this.hud.isHubOpen()) return;
+      if (this.shiftPull.active) {
+        if (ev.button === 2) {
+          this.cancelStroke();
+        }
+        return;
+      }
       if (ev.button === 2 && this.smokeAimActive) {
         this.cancelSmokeAim();
         return;
@@ -4899,6 +5020,9 @@ export class SnookerApp {
 
     this.canvas.addEventListener('pointermove', (ev) => {
       if (!this.account.isLoggedIn() || this.paused || this.screen !== 'table' || this.hud.isHubOpen()) return;
+      if (this.shiftPull.active) {
+        return;
+      }
       if (this.smokeAimActive) {
         this.smokeAimPointer = { x: ev.clientX, y: ev.clientY };
       }
@@ -4964,9 +5088,23 @@ export class SnookerApp {
     this.recomputeMinElevation();
   }
 
+  private setShiftPullCursor(active: boolean, charged: boolean): void {
+    this.canvas.classList.toggle('is-shift-pulling', active);
+    this.canvas.classList.toggle('is-shift-charged', active && charged);
+  }
+
+  private clearShiftPullState(): void {
+    this.shiftPull.cancel();
+    this.lastShiftHudFrac = -1;
+    this.lastShiftHudCancel = false;
+    this.lastShiftHudCharged = false;
+    this.setShiftPullCursor(false, false);
+  }
+
   private cancelStroke(): void {
     this.feather.stop();
     this.spaceCharging = false;
+    this.clearShiftPullState();
     this.applyGestureActions(this.gestures.reset());
     if (this.phase.kind === 'aim') {
       this.phase = { ...this.phase, drawing: false, pull: 0.02 };
@@ -5052,7 +5190,11 @@ export class SnookerApp {
     this.stepSimulation(rawDt);
 
     const [cx, cz] = this.activeCueXZ();
-    this.cameraRig.update(dt, cx, cz, this.aim, this.world, this.currentInHandZone());
+    const drawTension =
+      this.phase.kind === 'aim' && this.phase.drawing
+        ? THREE.MathUtils.clamp((this.phase.pull - 0.02) / 0.36, 0, 1)
+        : 0;
+    this.cameraRig.update(dt, cx, cz, this.aim, this.world, this.currentInHandZone(), drawTension);
 
     this.stepVisuals(dt);
     let localSmokeEmitterPos: { x: number; y: number; z: number } | null = null;
@@ -5080,6 +5222,7 @@ export class SnookerApp {
       stage: this.stage,
       playerCount: this.playerCount,
       muteOpponentEmotes: this.settings.muteOpponentEmotes,
+      aiDisruptionLevel: this.settings.aiDisruptionLevel,
       avatarMotion: this.avatarMotion,
       resolvedAvatars: this.lastResolvedAvatars,
       localSmokeEmitterPos,
@@ -5099,6 +5242,9 @@ export class SnookerApp {
   };
 
   private setPausedState(nextPaused: boolean): void {
+    if (nextPaused && (this.shiftPull.active || this.spaceCharging)) {
+      this.cancelStroke();
+    }
     this.paused = nextPaused;
     this.localClockPausedAt = nextPaused && this.mode !== 'online' ? Date.now() : null;
     this.session?.setPaused?.(nextPaused);
@@ -5228,7 +5374,7 @@ export class SnookerApp {
       this.cancelChalk();
     }
 
-    const shift = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const altFine = this.keys.has('AltLeft') || this.keys.has('AltRight') || this.fineAim;
     const ctx = this.currentInputContext();
 
     if (ctx === 'walk') {
@@ -5239,10 +5385,30 @@ export class SnookerApp {
     }
 
     if (this.phase.kind === 'aim' && (ctx === 'aimDown' || ctx === 'overhead')) {
+      if (this.shiftPull.active) {
+        const snap = this.shiftPull.step(dt);
+        this.aim.power = snap.frac > 0.001 ? this.speedFromFrac(snap.frac) : 0;
+        this.phase = { ...this.phase, drawing: true, pull: snap.pull };
+        this.setShiftPullCursor(true, !snap.inCancelZone);
+        if (snap.milestoneCrossed !== null) {
+          this.sound.playDrawTensionTick(snap.milestoneCrossed);
+        }
+        if (
+          Math.abs(snap.frac - this.lastShiftHudFrac) > 0.002 ||
+          snap.inCancelZone !== this.lastShiftHudCancel ||
+          snap.hasCharged !== this.lastShiftHudCharged
+        ) {
+          this.lastShiftHudFrac = snap.frac;
+          this.lastShiftHudCancel = snap.inCancelZone;
+          this.lastShiftHudCharged = snap.hasCharged;
+          this.syncHud();
+        }
+      }
+
       const turn = (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
-      if (turn !== 0) {
+      if (turn !== 0 && !this.shiftPull.active) {
         if (this.referee.isBusy()) this.cancelRefereePresentation();
-        this.aim.yaw += turn * dt * (shift ? 0.14 : 0.72);
+        this.aim.yaw += turn * dt * (altFine ? 0.14 : 0.72);
         this.recomputeMinElevation();
       }
 
@@ -5273,6 +5439,8 @@ export class SnookerApp {
         this.phase = { ...this.phase, drawing: true, pull: 0.02 + frac * 0.36 };
         this.syncHud();
       }
+    } else if (this.shiftPull.active) {
+      this.cancelStroke();
     }
   }
 
@@ -5991,6 +6159,10 @@ export class SnookerApp {
         const slipOb = wobbleAmp > 0 ? Math.cos(this.idleClock * 47) * wobbleAmp * 0.7 : 0;
 
         const breath = !this.phase.drawing && !this.feather.active ? Math.sin(this.idleClock * 2.1) * 0.0012 : 0;
+        const tensionTremor =
+          this.shiftPull.active && tension > 0.72
+            ? Math.sin(this.idleClock * 52) * ((tension - 0.72) / 0.28) * 0.00055
+            : 0;
         const tablePose: CuePose = {
           x: cx,
           z: cz,
@@ -5999,7 +6171,7 @@ export class SnookerApp {
           el: this.aim.el,
           oa: this.aim.oa + slipOa,
           ob: this.aim.ob + slipOb,
-          pull: this.phase.pull + breath,
+          pull: this.phase.pull + breath + tensionTremor,
           lift: 0,
         };
 
@@ -6607,7 +6779,7 @@ function toPointerSample(ev: PointerEvent): PointerSample {
     button: ev.button,
     clientX: ev.clientX,
     clientY: ev.clientY,
-    shiftKey: ev.shiftKey,
+    altKey: ev.altKey,
   };
 }
 

@@ -66,7 +66,7 @@ import {
 import type { ShotClockSec, ShotClockState } from '../../shared/shotClock.ts';
 import { getVariant } from '../../shared/variants.ts';
 import type { GameVariant } from '../../shared/variants.ts';
-import { chooseAiDecision, chooseAiShot, createDrillState } from './ai.ts';
+import { applyDisruptionJitter, chooseAiDecision, chooseAiShot, createDrillState } from './ai.ts';
 import { computeBridgePlacement } from './bridge.ts';
 import type { AiDifficulty, GameMode, PracticeDrill } from './types.ts';
 
@@ -229,6 +229,14 @@ const AI_CUE_STYLES: Record<AiDifficulty, readonly [CueStyleId, CueStyleId, CueS
   pro: ['ivory', 'imperial', 'carbon'],
 };
 
+export const AI_THINK_DELAY_MS = 900;
+export const AI_CHALK_STEPS = 8;
+export const AI_CHALK_TICK_MS = 65;
+export const AI_AIM_STEPS = 17;
+export const AI_FEATHER_STEPS = 5;
+export const AI_POSE_TICK_MS = 140;
+export const AI_DISRUPT_HOLD_TICKS = 9;
+
 export class LocalSession implements GameSession {
   readonly mode: 'practice' | 'ai';
   readonly role: RoomRole = 'player';
@@ -271,6 +279,9 @@ export class LocalSession implements GameSession {
   private shotClockTimer: ReturnType<typeof setInterval> | null = null;
   private clockPausedAt: number | null = null;
   private aiResumeAfterPause = false;
+  private aiTurnDisruption = 0;
+  private aiDisruptHoldApplied = false;
+  private aiAimHoldTicksRemaining = 0;
   private inPlayback = false;
   private disposed = false;
 
@@ -666,6 +677,14 @@ export class LocalSession implements GameSession {
     this.shooterDr = validated.nextDrState;
     this.state = cloneState(this.match.state);
     this.cb.onDisrupt?.(validated.event, validated.nextSeatState, this.state.chalkStock?.slice());
+    if (this.mode === 'ai' && actorSeat === this.seat && activeTurn !== this.seat) {
+      const weight = kind === 'smoke' ? 1.0 : 0.75;
+      this.aiTurnDisruption = Math.min(1.5, this.aiTurnDisruption + validated.event.drScale * weight);
+      if (!this.aiDisruptHoldApplied) {
+        this.aiDisruptHoldApplied = true;
+        this.aiAimHoldTicksRemaining = AI_DISRUPT_HOLD_TICKS;
+      }
+    }
     return true;
   }
 
@@ -1007,6 +1026,9 @@ export class LocalSession implements GameSession {
       clearInterval(this.aiPoseTimer);
       this.aiPoseTimer = null;
     }
+    this.aiTurnDisruption = 0;
+    this.aiDisruptHoldApplied = false;
+    this.aiAimHoldTicksRemaining = 0;
   }
 
   private clearAiTimers(): void {
@@ -1094,18 +1116,29 @@ export class LocalSession implements GameSession {
 
       const startAimSequence = (): void => {
         let step = 0;
-        const totalSteps = 12;
+        const totalSteps = AI_AIM_STEPS + AI_FEATHER_STEPS;
         this.aiPoseTimer = setInterval(() => {
           if (this.disposed) {
             this.clearAiTimers();
             return;
           }
-          step++;
-          const frac = step / totalSteps;
-          const pull =
-            frac < 0.7
-              ? 0.02 + 0.025 * Math.sin(frac * Math.PI * 3)
-              : 0.02 + ((frac - 0.7) / 0.3) * Math.min(0.28, cmd.shot.speed * 0.06);
+          if (step > 0 && step <= AI_AIM_STEPS && this.aiAimHoldTicksRemaining > 0) {
+            this.aiAimHoldTicksRemaining--;
+          } else {
+            step++;
+          }
+          const isAiming = step <= AI_AIM_STEPS;
+          let pull: number;
+          if (isAiming) {
+            pull = 0.02 + 0.008 * Math.sin((step / AI_AIM_STEPS) * Math.PI * 2);
+          } else {
+            const f = (step - AI_AIM_STEPS) / AI_FEATHER_STEPS;
+            const targetPull = Math.min(0.28, cmd.shot.speed * 0.06);
+            pull =
+              f < 0.5
+                ? 0.02 + 0.025 * Math.sin(f * Math.PI * 2)
+                : 0.02 + ((f - 0.5) / 0.5) * targetPull;
+          }
           this.cb.onPose(
             {
               m: 1,
@@ -1124,7 +1157,7 @@ export class LocalSession implements GameSession {
             activeSeat,
           );
           this.cb.onPresence?.(activeSeat, {
-            m: frac < 0.7 ? 'feathering' : 'aiming',
+            m: isAiming ? 'aiming' : 'feathering',
             x: ex,
             z: ez,
             yaw,
@@ -1141,30 +1174,35 @@ export class LocalSession implements GameSession {
             seq: ++this.aiPresenceSeq,
           });
           if (step >= totalSteps) {
+            const disruptionStrength = this.aiTurnDisruption;
             this.clearAiTurnTimers();
             if (this.disposed || this.match.state.phase === 'over' || this.match.state.turn !== activeSeat) return;
+            const finalCmd =
+              disruptionStrength > 0
+                ? applyDisruptionJitter(this.match.state, cmd, this.difficulty, disruptionStrength)
+                : cmd;
             this.humanPotRun = 0;
             const pre = cloneState(this.match.state);
             const usedMaintenance = { ...(this.seatMaintenance[activeSeat] ?? FULL_CUE_MAINTENANCE) };
-            const res = this.match.shoot(activeSeat, cmd);
+            const res = this.match.shoot(activeSeat, finalCmd);
             if (res) {
               this.state = cloneState(res.state);
               const pendingNow = this.trackShotFluke(activeSeat, pre, res);
               this.inPlayback = true;
               this.clearLocalShotClock();
-              this.cb.onShot(activeSeat, cmd, { ...res, state: this.state }, usedMaintenance);
+              this.cb.onShot(activeSeat, finalCmd, { ...res, state: this.state }, usedMaintenance);
               if (pendingNow !== null && this.pendingFluke?.id === pendingNow.fluke.id) {
                 this.cb.onFlukePending?.(this.pendingFluke, pendingNow.now);
               }
             }
           }
-        }, 65);
+        }, AI_POSE_TICK_MS);
       };
 
       const aiStock = this.match.state.chalkStock?.[activeSeat] ?? CHALK_STOCK_INITIAL;
       if ((this.match.state.chalk[activeSeat] ?? CHALK_INITIAL) < CHALK_AI_THRESHOLD && (this.match.infiniteChalkStock || aiStock > 0)) {
         let chalkStep = 0;
-        const chalkSteps = 8;
+        const chalkSteps = AI_CHALK_STEPS;
         this.aiChalkTimer = setInterval(() => {
           if (this.disposed) {
             this.clearAiTimers();
@@ -1202,12 +1240,12 @@ export class LocalSession implements GameSession {
             }
             startAimSequence();
           }
-        }, 65);
+        }, AI_CHALK_TICK_MS);
         return;
       }
 
       startAimSequence();
-    }, 480 + Math.max(0, extraDelayMs));
+    }, AI_THINK_DELAY_MS + Math.max(0, extraDelayMs));
   }
 }
 

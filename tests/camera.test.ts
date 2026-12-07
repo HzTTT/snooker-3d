@@ -355,3 +355,35 @@ test('resolveInputContext and ADS entry/exit guards partition walk, aimDown, ove
   assert.equal(canStandUpFromAim('aim', 'walk'), false);
   assert.equal(canStandUpFromAim('stroke', 'down'), false);
 });
+
+test('CameraRig.update draws down camera back strictly along aim sightline with drawTension and relaxes cleanly', () => {
+  const stage = makeMockStage();
+  const rig = new CameraRig(stage);
+  const spec = TABLE_SPECS.snooker12;
+  const world = new World(spec);
+  rig.setTableSpec(spec);
+
+  const aim = makeAim();
+  aim.yaw = 0;
+  rig.mode = 'down';
+  rig.snap(new THREE.Vector3(-1.8, 0.25, 0), new THREE.Vector3(0.45, spec.ballR, 0));
+
+  for (let i = 0; i < 40; i++) {
+    rig.update(0.04, -1.0, 0.0, aim, world, 'd', 0);
+  }
+  const restPos = stage.camera.position.clone();
+
+  for (let i = 0; i < 40; i++) {
+    rig.update(0.04, -1.0, 0.0, aim, world, 'd', 1);
+  }
+  const drawnPos = stage.camera.position.clone();
+
+  const backShift = restPos.x - drawnPos.x;
+  assert.ok(backShift > 0.04 && backShift < 0.06, `expected ~0.048m backward draw, got ${backShift}`);
+  assert.ok(Math.abs(drawnPos.z - restPos.z) < 1e-6, 'draw-back must have zero lateral drift');
+
+  for (let i = 0; i < 40; i++) {
+    rig.update(0.04, -1.0, 0.0, aim, world, 'd', 0);
+  }
+  assert.ok(Math.abs(stage.camera.position.x - restPos.x) < 1e-3);
+});

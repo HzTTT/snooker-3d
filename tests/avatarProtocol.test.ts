@@ -21,7 +21,16 @@ import { PROTOCOL } from '../shared/protocol.ts';
 import type { ClientMsg, PlayerInfo, Pose, ServerMsg } from '../shared/protocol.ts';
 import { ballsOn, defaultCuePlacement } from '../shared/rules.ts';
 import type { Call, GameState } from '../shared/rules.ts';
-import { LocalSession, OnlineSession } from '../src/game/session.ts';
+import {
+  AI_AIM_STEPS,
+  AI_CHALK_STEPS,
+  AI_CHALK_TICK_MS,
+  AI_FEATHER_STEPS,
+  AI_POSE_TICK_MS,
+  AI_THINK_DELAY_MS,
+  LocalSession,
+  OnlineSession,
+} from '../src/game/session.ts';
 import type { RoomSnapshot } from '../src/game/session.ts';
 
 type Of<T extends ServerMsg['t']> = Extract<ServerMsg, { t: T }>;
@@ -517,10 +526,15 @@ test('LocalSession AI emits timed chalking presence before onChalk, then feather
     }
 
     session.onShotPlaybackDone();
-    t.mock.timers.tick(500);
-    const ticks = expectAiChalk ? 24 : 14;
-    for (let step = 0; step < ticks; step++) {
-      t.mock.timers.tick(65);
+    t.mock.timers.tick(AI_THINK_DELAY_MS + 20);
+    if (expectAiChalk) {
+      for (let step = 0; step < AI_CHALK_STEPS + 1; step++) {
+        t.mock.timers.tick(AI_CHALK_TICK_MS);
+      }
+    }
+    const poseSteps = AI_AIM_STEPS + AI_FEATHER_STEPS + 1;
+    for (let step = 0; step < poseSteps; step++) {
+      t.mock.timers.tick(AI_POSE_TICK_MS);
     }
   }
 
@@ -550,15 +564,16 @@ test('LocalSession AI emits timed chalking presence before onChalk, then feather
   }
 
   const betweenChalkAndShot = timeline.slice(chalkIdx + 1, shotIdx);
-  assert.equal(betweenChalkAndShot.length, 12);
+  assert.equal(betweenChalkAndShot.length, AI_AIM_STEPS + AI_FEATHER_STEPS);
   const activities = betweenChalkAndShot.map((e) => (e.kind === 'presence' ? e.presence.m : ''));
-  assert.ok(activities.includes('feathering'), 'AI emits feathering presence during practice strokes');
-  assert.ok(activities.includes('aiming'), 'AI emits aiming presence during final draw');
-  const firstAim = activities.indexOf('aiming');
+  assert.ok(activities.includes('aiming'), 'AI emits aiming presence first so opponent can observe and disrupt');
+  assert.ok(activities.includes('feathering'), 'AI emits feathering presence right before striking');
+  const firstFeather = activities.indexOf('feathering');
+  assert.equal(firstFeather, AI_AIM_STEPS);
   assert.ok(
-    activities.slice(0, firstAim).every((a) => a === 'feathering') &&
-      activities.slice(firstAim).every((a) => a === 'aiming'),
-    'AI transitions cleanly from feathering to aiming',
+    activities.slice(0, firstFeather).every((a) => a === 'aiming') &&
+      activities.slice(firstFeather).every((a) => a === 'feathering'),
+    'AI transitions cleanly from aiming to feathering',
   );
   for (const entry of betweenChalkAndShot) {
     assert.equal(entry.kind, 'presence');
