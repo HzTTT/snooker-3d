@@ -317,3 +317,27 @@ test('a ball driven over the rail lands on the floor and is off the table', () =
   assert.ok(w.pos[3] > HL + TABLE_OUT);
   assert.ok(Math.abs(w.pos[4] - (R - BED_HEIGHT)) < 1e-9);
 });
+
+test('World.save() and restore() preserve active card physics modifiers and jumped state bit-for-bit', () => {
+  const mods = { pocketScale: 1.25, frictionScale: 0.72, restitutionScale: 1.12, windX: 0.18, windZ: -0.14 };
+
+  const a = breakOff(3.8);
+  a.setModifiers(mods);
+  a.simulate(60);
+
+  const b = breakOff(3.8);
+  b.setModifiers(mods);
+  for (let i = 0; i < 400; i++) b.step();
+  const snap = b.save();
+  assert.equal(snap.modPocket, mods.pocketScale);
+  assert.equal(snap.modFriction, mods.frictionScale);
+  assert.equal(snap.modRestitution, mods.restitutionScale);
+  assert.equal(snap.modWindX, mods.windX);
+  assert.equal(snap.modWindZ, mods.windZ);
+
+  const restored = new World();
+  restored.restore(snap);
+  restored.simulate(60);
+  assert.equal(restored.hash(), a.hash(), 'restored world must reproduce modified physics bit-for-bit');
+  assert.equal(restored.steps, a.steps);
+});

@@ -40,6 +40,7 @@ import {
 import type { CueBagSpec, CueMaintenanceState, SetupMode, TableTierId } from '../shared/equipment.ts';
 import type { EtiquetteResolutionKind, FlukeReason, SanctionLevel } from '../shared/etiquette.ts';
 import { Match, isShotCmd } from '../shared/match.ts';
+import type { MatchOptions } from '../shared/match.ts';
 import {
   DEFAULT_LOADOUT,
   INITIAL_RATING,
@@ -55,7 +56,7 @@ import type {
   UserKey,
 } from '../shared/progression.ts';
 import { BEST_OF, MAX_SPECTATORS, NAME_MAX, PROTOCOL } from '../shared/protocol.ts';
-import type { PlayerInfo, Pose, RoomError, RoomMsg, ServerMsg, SpectatorInfo } from '../shared/protocol.ts';
+import type { ClientMsg, PlayerInfo, Pose, RoomError, RoomMsg, ServerMsg, SpectatorInfo } from '../shared/protocol.ts';
 import type { GameState } from '../shared/rules.ts';
 import {
   DEFAULT_SHOT_CLOCK_SEC,
@@ -149,6 +150,7 @@ export interface LobbyHooks {
   resolvePlayerRating?(name: string, variant: GameVariant): number;
   resolveAuthorizedSeatLoadout?(name: string, requested: SeatLoadoutRequest): AuthorizedSeatLoadout;
   resolvePlayerMaintenance?(name: string): CueMaintenanceState;
+  createMatch?(bestOf: number, seed: number, options: MatchOptions): Match;
   onOnlineShot?(event: OnlineShotEvent): void;
   onOnlineFrame?(event: OnlineFrameEvent): void;
   onOnlineMatch?(event: OnlineMatchEvent): void;
@@ -221,6 +223,31 @@ interface FrameFinishFlags {
   respotBlackWin: boolean;
   comebackSnookers: boolean;
 }
+
+type RoomViewer =
+  | { readonly role: 'player'; readonly seat: number; readonly token: string }
+  | { readonly role: 'spectator' };
+
+export const CLIENT_MSG_ROLE_POLICY: Readonly<Record<ClientMsg['t'], 'any' | 'seated'>> = {
+  ping: 'any',
+  create: 'any',
+  join: 'any',
+  spectate: 'any',
+  rejoin: 'any',
+  pose: 'seated',
+  presence: 'seated',
+  shoot: 'seated',
+  decide: 'seated',
+  concede: 'seated',
+  chalk: 'seated',
+  play_card: 'seated',
+  next: 'seated',
+  emote: 'seated',
+  disrupt: 'seated',
+  loadout: 'seated',
+};
+
+const SPECTATOR_SILENT_MSGS: ReadonlySet<ClientMsg['t']> = new Set<ClientMsg['t']>(['pose', 'presence']);
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const CODE_LENGTH = 5;
@@ -333,22 +360,16 @@ export class Lobby {
       return;
     }
     if (at.kind === 'spectator') {
-      if (msg.t === 'pose' || msg.t === 'presence') return;
-      if (
-        msg.t === 'shoot' ||
-        msg.t === 'decide' ||
-        msg.t === 'concede' ||
-        msg.t === 'chalk' ||
-        msg.t === 'play_card' ||
-        msg.t === 'next' ||
-        msg.t === 'emote' ||
-        msg.t === 'disrupt' ||
-        msg.t === 'loadout'
-      ) {
-        conn.send({ t: 'reject', state: at.room.match?.state ?? null });
+      const msgType =
+        typeof msg.t === 'string' && Object.prototype.hasOwnProperty.call(CLIENT_MSG_ROLE_POLICY, msg.t)
+          ? (msg.t as ClientMsg['t'])
+          : null;
+      if (!msgType || CLIENT_MSG_ROLE_POLICY[msgType] !== 'seated') {
+        this.fail(conn, 'bad');
         return;
       }
-      this.fail(conn, 'bad');
+      if (SPECTATOR_SILENT_MSGS.has(msgType)) return;
+      conn.send({ t: 'reject', state: at.room.match?.state ?? null });
       return;
     }
     const { room, seat } = at;
@@ -466,10 +487,7 @@ export class Lobby {
     switch (msg.t) {
       case 'shoot': {
         const now = this.now();
-        this.resolveExpiredFluke(room, now);
-        if (room.shotClock && now >= room.shotClock.deadlineAt + 300) {
-          this.resolveExpiredShotClock(room, now);
-        }
+        this.syncRoomClocks(room, now);
         const cmd = msg.cmd;
         const valid = isShotCmd(cmd, match.spec.numBalls);
         const prev = match.state;
@@ -564,9 +582,7 @@ export class Lobby {
       }
       case 'decide': {
         const now = this.now();
-        if (room.shotClock && now >= room.shotClock.deadlineAt + 300) {
-          this.resolveExpiredShotClock(room, now);
-        }
+        this.syncRoomClocks(room, now);
         const what = msg.what;
         const ruling =
           (what === 'putBack' || what === 'replace') && now >= room.busyUntil ? match.decide(seat, what) : null;
@@ -593,7 +609,7 @@ export class Lobby {
           conn.send({ t: 'reject', state: match.state, shotClock: room.shotClock, serverNow: now });
           return;
         }
-        room.shotClock = null;
+        this.resetFrameEndedOverlay(room);
         let clearedByOpponent = false;
         const pending = room.fluke.pending;
         if (pending) {
@@ -647,7 +663,9 @@ export class Lobby {
           this.fail(conn, 'bad');
           return;
         }
-        if (this.now() < room.busyUntil) {
+        const nowMs = this.now();
+        this.syncRoomClocks(room, nowMs);
+        if (nowMs < room.busyUntil) {
           conn.send({ t: 'reject', state: match.state });
           return;
         }
@@ -683,7 +701,6 @@ export class Lobby {
         const tableSpec = resolveTableSpec(room.variant, room.tableTier);
         const chalkColorHex = getChalkBrand(room.seatBags[seat]?.chalkId).color;
         const chalkStock = match.state.chalkStock?.[seat] ?? CHALK_STOCK_INITIAL;
-        const nowMs = this.now();
         const validated = validateAndConsumeDisruption({
           seat,
           kind: kind as DisruptionKind,
@@ -732,7 +749,9 @@ export class Lobby {
           this.fail(conn, 'bad');
           return;
         }
-        const played = this.now() >= room.busyUntil ? match.playCard(seat, cardId) : null;
+        const now = this.now();
+        this.syncRoomClocks(room, now);
+        const played = now >= room.busyUntil ? match.playCard(seat, cardId) : null;
         if (!played) {
           conn.send({ t: 'reject', state: match.state });
           return;
@@ -759,27 +778,7 @@ export class Lobby {
           const state = match.next();
           for (const s of room.seats) if (s) s.ready = false;
           if (state) {
-            if (finishedMatch) {
-              room.matchSeq += 1;
-              room.recordedFrames.clear();
-              room.matchTpaMade.fill(0);
-              room.matchTpaErrors.fill(0);
-              room.pendingMatchFinish = null;
-              room.fluke.resetForMatch();
-            } else {
-              room.fluke.clearPending();
-            }
-            room.potStreak.fill(0);
-            room.frameFouls.fill(0);
-            room.presences.fill(null);
-            room.activeActions.fill(null);
-            room.activeEmotes.fill(null);
-            room.disruptionSeats = createSeatDisruptionStates(
-              room.playerCount,
-              room.seats.map((s) => s?.cigaretteId ?? DEFAULT_CIGARETTE_ID),
-              room.setupMode,
-            );
-            room.shooterDr = createInitialDrState(state.turn);
+            this.resetFrameState(room, state.turn, { rematch: finishedMatch });
             this.startTurnClock(room, now);
             this.broadcast(room, { t: 'frame', state, shotClock: room.shotClock, serverNow: now });
           }
@@ -804,12 +803,10 @@ export class Lobby {
     const { room, seat: seatIdx } = at;
     const seat = room.seats[seatIdx];
     if (seat?.conn === conn) {
-      room.presences[seatIdx] = null;
       if (room.match === null) {
-        room.seats[seatIdx] = null;
-        room.seatBags[seatIdx] = { ...DEFAULT_CUE_BAG };
-        room.seatMaintenance[seatIdx] = { ...FULL_CUE_MAINTENANCE };
+        this.resetSeatSlot(room, seatIdx);
       } else {
+        room.presences[seatIdx] = null;
         seat.conn = null;
       }
     }
@@ -877,7 +874,7 @@ export class Lobby {
     }
 
     if (ruling.state.phase === 'over') {
-      room.shotClock = null;
+      this.resetFrameEndedOverlay(room);
     } else {
       this.startTurnClock(room, now);
     }
@@ -1142,94 +1139,114 @@ export class Lobby {
     }
   }
 
+  private resetSeatSlot(room: Room, seatIdx: number): void {
+    room.seats[seatIdx] = null;
+    room.seatBags[seatIdx] = { ...DEFAULT_CUE_BAG };
+    room.seatMaintenance[seatIdx] = { ...FULL_CUE_MAINTENANCE };
+    room.presences[seatIdx] = null;
+    room.presenceSeq[seatIdx] = 0;
+    room.activeActions[seatIdx] = null;
+    room.activeEmotes[seatIdx] = null;
+    room.disruptionSeats[seatIdx] = createSeatDisruptionState(DEFAULT_CIGARETTE_ID, room.setupMode);
+    room.potStreak[seatIdx] = 0;
+    room.frameFouls[seatIdx] = 0;
+    room.matchTpaMade[seatIdx] = 0;
+    room.matchTpaErrors[seatIdx] = 0;
+  }
+
+  private resetFrameEndedOverlay(room: Room): void {
+    room.busyUntil = 0;
+    room.shotClock = null;
+    room.activeActions.fill(null);
+    room.activeEmotes.fill(null);
+  }
+
+  private resetFrameState(room: Room, turn: number, options: { rematch: boolean }): void {
+    if (options.rematch) {
+      room.matchSeq += 1;
+      room.recordedFrames.clear();
+      room.recordedMatches.clear();
+      room.matchTpaMade.fill(0);
+      room.matchTpaErrors.fill(0);
+      room.pendingMatchFinish = null;
+      room.fluke.resetForMatch();
+    } else {
+      room.fluke.clearPending();
+    }
+    room.busyUntil = 0;
+    room.potStreak.fill(0);
+    room.frameFouls.fill(0);
+    room.presences.fill(null);
+    room.activeActions.fill(null);
+    room.activeEmotes.fill(null);
+    room.disruptionSeats = createSeatDisruptionStates(
+      room.playerCount,
+      room.seats.map((s) => s?.cigaretteId ?? DEFAULT_CIGARETTE_ID),
+      room.setupMode,
+    );
+    room.shooterDr = createInitialDrState(turn);
+  }
+
+  private syncRoomClocks(room: Room, now: number): void {
+    this.resolveExpiredFluke(room, now);
+    if (room.shotClock && now >= room.shotClock.deadlineAt + 300) {
+      this.resolveExpiredShotClock(room, now);
+    }
+  }
+
+  private buildRoomMsg(room: Room, viewer: RoomViewer, now: number): RoomMsg {
+    this.resolveExpiredFluke(room, now);
+    this.pruneRoomTransientState(room, now);
+    const identity =
+      viewer.role === 'player'
+        ? ({ role: 'player', seat: viewer.seat, token: viewer.token } as const)
+        : ({ role: 'spectator', seat: null, token: null } as const);
+    const msg: RoomMsg = {
+      t: 'room',
+      ...identity,
+      code: room.code,
+      bestOf: room.bestOf,
+      variant: room.variant,
+      playerCount: room.playerCount,
+      tableTier: room.tableTier,
+      setupMode: room.setupMode,
+      handicap: room.handicap,
+      handicapPlan: room.handicapPlan,
+      seatBags: room.seatBags.map((bag) => ({ ...bag })),
+      seatMaintenance: room.seatMaintenance.map((m) => ({ ...m })),
+      players: this.players(room),
+      spectators: this.spectators(room),
+      state: room.match?.state ?? null,
+      shotClockSec: room.shotClockSec,
+      shotClock: room.shotClock,
+      serverNow: now,
+    };
+    if (room.presences.some((p) => p !== null)) {
+      msg.presences = room.presences.slice();
+    }
+    if (room.activeActions.some((a) => a !== null)) {
+      msg.activeActions = room.activeActions.slice();
+    }
+    if (room.activeEmotes.some((e) => e !== null)) {
+      msg.activeEmotes = room.activeEmotes.slice();
+    }
+    if (room.fluke.pending) {
+      msg.pendingFluke = room.fluke.pending;
+    }
+    if (room.disruptionSeats.length > 0) {
+      msg.disruptionSeats = room.disruptionSeats.slice();
+    }
+    return msg;
+  }
+
   private sendRoom(room: Room, seat: number): void {
     const s = room.seats[seat];
     if (!s?.conn) return;
-    const now = this.now();
-    this.resolveExpiredFluke(room, now);
-    this.pruneRoomTransientState(room, now);
-    const msg: RoomMsg = {
-      t: 'room',
-      role: 'player',
-      code: room.code,
-      seat,
-      token: s.token,
-      bestOf: room.bestOf,
-      variant: room.variant,
-      playerCount: room.playerCount,
-      tableTier: room.tableTier,
-      setupMode: room.setupMode,
-      handicap: room.handicap,
-      handicapPlan: room.handicapPlan,
-      seatBags: room.seatBags.map((bag) => ({ ...bag })),
-      seatMaintenance: room.seatMaintenance.map((m) => ({ ...m })),
-      players: this.players(room),
-      spectators: this.spectators(room),
-      state: room.match?.state ?? null,
-      shotClockSec: room.shotClockSec,
-      shotClock: room.shotClock,
-      serverNow: now,
-    };
-    if (room.presences.some((p) => p !== null)) {
-      msg.presences = room.presences.slice();
-    }
-    if (room.activeActions.some((a) => a !== null)) {
-      msg.activeActions = room.activeActions.slice();
-    }
-    if (room.activeEmotes.some((e) => e !== null)) {
-      msg.activeEmotes = room.activeEmotes.slice();
-    }
-    if (room.fluke.pending) {
-      msg.pendingFluke = room.fluke.pending;
-    }
-    if (room.disruptionSeats.length > 0) {
-      msg.disruptionSeats = room.disruptionSeats.slice();
-    }
-    s.conn.send(msg);
+    s.conn.send(this.buildRoomMsg(room, { role: 'player', seat, token: s.token }, this.now()));
   }
 
   private sendSpectatorRoom(room: Room, conn: Conn): void {
-    const now = this.now();
-    this.resolveExpiredFluke(room, now);
-    this.pruneRoomTransientState(room, now);
-    const msg: RoomMsg = {
-      t: 'room',
-      role: 'spectator',
-      code: room.code,
-      seat: null,
-      token: null,
-      bestOf: room.bestOf,
-      variant: room.variant,
-      playerCount: room.playerCount,
-      tableTier: room.tableTier,
-      setupMode: room.setupMode,
-      handicap: room.handicap,
-      handicapPlan: room.handicapPlan,
-      seatBags: room.seatBags.map((bag) => ({ ...bag })),
-      seatMaintenance: room.seatMaintenance.map((m) => ({ ...m })),
-      players: this.players(room),
-      spectators: this.spectators(room),
-      state: room.match?.state ?? null,
-      shotClockSec: room.shotClockSec,
-      shotClock: room.shotClock,
-      serverNow: now,
-    };
-    if (room.presences.some((p) => p !== null)) {
-      msg.presences = room.presences.slice();
-    }
-    if (room.activeActions.some((a) => a !== null)) {
-      msg.activeActions = room.activeActions.slice();
-    }
-    if (room.activeEmotes.some((e) => e !== null)) {
-      msg.activeEmotes = room.activeEmotes.slice();
-    }
-    if (room.fluke.pending) {
-      msg.pendingFluke = room.fluke.pending;
-    }
-    if (room.disruptionSeats.length > 0) {
-      msg.disruptionSeats = room.disruptionSeats.slice();
-    }
-    conn.send(msg);
+    conn.send(this.buildRoomMsg(room, { role: 'spectator' }, this.now()));
   }
 
   private seatConn(conn: Conn, room: Room, seat: number): boolean {
@@ -1440,9 +1457,6 @@ export class Lobby {
     room.seatMaintenance[slot] = this.resolveSeatMaintenance(joinName);
     this.seatConn(conn, room, slot);
     if (room.seats.every((s) => s !== null && s.conn !== null)) {
-      room.presences.fill(null);
-      room.activeActions.fill(null);
-      room.activeEmotes.fill(null);
       let handicapPlan: HandicapPlan | null = null;
       if (room.handicap && room.playerCount === 2) {
         const ratingA = this.hooks.resolvePlayerRating?.(room.seats[0]!.name, room.variant) ?? INITIAL_RATING;
@@ -1450,7 +1464,7 @@ export class Lobby {
         handicapPlan = computeHandicap(ratingA, ratingB, room.variant, room.bestOf);
       }
       room.handicapPlan = handicapPlan;
-      room.match = new Match(room.bestOf, randomInt(2 ** 32), {
+      const matchOptions: MatchOptions = {
         variant: room.variant,
         playerCount: room.playerCount,
         tableTier: room.tableTier,
@@ -1459,13 +1473,12 @@ export class Lobby {
         seatMaintenance: room.seatMaintenance,
         startingScores: handicapPlan?.enabled ? handicapPlan.startingScores : undefined,
         raceTargets: handicapPlan?.enabled ? handicapPlan.raceTargets : undefined,
-      });
-      room.disruptionSeats = createSeatDisruptionStates(
-        room.playerCount,
-        room.seats.map((s) => s?.cigaretteId ?? DEFAULT_CIGARETTE_ID),
-        room.setupMode,
-      );
-      room.shooterDr = createInitialDrState(room.match.state.turn);
+      };
+      const matchSeed = randomInt(2 ** 32);
+      room.match = this.hooks.createMatch
+        ? this.hooks.createMatch(room.bestOf, matchSeed, matchOptions)
+        : new Match(room.bestOf, matchSeed, matchOptions);
+      this.resetFrameState(room, room.match.state.turn, { rematch: false });
       this.startTurnClock(room, this.now());
       for (let i = 0; i < room.seats.length; i++) this.sendRoom(room, i);
       for (const sp of room.spectators.values()) this.sendSpectatorRoom(room, sp.conn);

@@ -353,7 +353,7 @@ test('Lobby enforces authoritative smoke/chalk_dust disruption, blocks shooter t
   const a = new Peer();
   const b = new Peer();
 
-  say(lobby, a, { t: 'create', v: PROTOCOL, name: 'Alice', bestOf: 3, setupMode: 'open', cigaretteId: 'hongtashan' });
+  say(lobby, a, { t: 'create', v: PROTOCOL, name: 'Alice', bestOf: 3, setupMode: 'open', shotClockSec: 0, cigaretteId: 'hongtashan' });
   const made = a.take('room');
   say(lobby, b, { t: 'join', v: PROTOCOL, name: 'Bob', code: made.code, cigaretteId: 'hongtashan' });
   const roomA = a.take('room');
@@ -691,7 +691,7 @@ test('player-directed smoke aim validation, evaluateSmokePhase curve, and Lobby 
   const b = new Peer();
   const specPeer = new Peer();
 
-  say(lobby, a, { t: 'create', v: PROTOCOL, name: 'Alice', bestOf: 3, setupMode: 'open', cigaretteId: 'hongtashan' });
+  say(lobby, a, { t: 'create', v: PROTOCOL, name: 'Alice', bestOf: 3, setupMode: 'open', shotClockSec: 0, cigaretteId: 'hongtashan' });
   const made = a.take('room');
   say(lobby, b, { t: 'join', v: PROTOCOL, name: 'Bob', code: made.code, cigaretteId: 'hongtashan' });
   const roomB = b.take('room');
@@ -1182,7 +1182,7 @@ test('validateAndConsumeDisruption enforces smoke aim origin bounds when actorPo
   const lobby = new Lobby(() => clock.now);
   const a = new Peer();
   const b = new Peer();
-  say(lobby, a, { t: 'create', v: PROTOCOL, name: 'Alice', bestOf: 3, setupMode: 'open', cigaretteId: 'hongtashan' });
+  say(lobby, a, { t: 'create', v: PROTOCOL, name: 'Alice', bestOf: 3, setupMode: 'open', shotClockSec: 0, cigaretteId: 'hongtashan' });
   const made = a.take('room');
   say(lobby, b, { t: 'join', v: PROTOCOL, name: 'Bob', code: made.code, cigaretteId: 'hongtashan' });
   const started = a.take('room');

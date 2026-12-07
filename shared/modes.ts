@@ -2,7 +2,7 @@ import {
   BLACK, BLUE, BROWN, CUE, GREEN, PINK, RED_FIRST, RED_LAST, SPOTS, YELLOW,
 } from './constants.ts';
 import type { TableTierId } from './equipment.ts';
-import { makeRng, newFrame } from './rules.ts';
+import { cloneGameState, makeRng, newFrame } from './rules.ts';
 import type { GameState } from './rules.ts';
 import type { ShotTelemetry } from './telemetry.ts';
 import { getVariant } from './variants.ts';
@@ -146,20 +146,6 @@ export function gradeExamScore(examId: ExamId, score: number): ExamGrade {
   return 'none';
 }
 
-function cloneGameState(s: GameState): GameState {
-  return {
-    ...s,
-    xz: s.xz.slice(),
-    on: s.on.slice(),
-    scores: s.scores.slice(),
-    frames: s.frames.slice(),
-    suits: s.suits.slice(),
-    consecFouls: s.consecFouls.slice(),
-    lastDeltas: s.lastDeltas.slice(),
-    chalk: s.chalk ? s.chalk.slice() : new Array<number>(s.playerCount).fill(1),
-  };
-}
-
 function createClearedState(variant: GameVariant, seed: number): GameState {
   const s = newFrame(seed, 0, [0, 0], 1, { variant, playerCount: 2 });
   s.on.fill(false);
@@ -168,7 +154,7 @@ function createClearedState(variant: GameVariant, seed: number): GameState {
   s.shotNo = 1;
   s.turn = 0;
   s.breaker = 0;
-  if (variant === 'chinese8' || variant === 'cards') {
+  if (getVariant(variant).family === 'eightBall') {
     s.suits = ['solids', 'stripes'];
     s.scores = [0, 0];
   }

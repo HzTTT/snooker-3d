@@ -49,7 +49,15 @@ import { applyShot, newFrame } from '../shared/rules.ts';
 import type { GameState } from '../shared/rules.ts';
 import { classifyShotTelemetry, observeShot } from '../shared/telemetry.ts';
 import { getVariant } from '../shared/variants.ts';
-import { LocalSession } from '../src/game/session.ts';
+import {
+  AI_AIM_STEPS,
+  AI_CHALK_STEPS,
+  AI_CHALK_TICK_MS,
+  AI_FEATHER_STEPS,
+  AI_POSE_TICK_MS,
+  AI_THINK_DELAY_MS,
+  LocalSession,
+} from '../src/game/session.ts';
 
 function strokeFor(
   s: GameState,
@@ -590,11 +598,16 @@ function findMiscueFlukeSetup(lobby: Lobby): { code: string; seat0: MockConn; se
 
 test('Lobby fluke window opens on fluke, bypasses emote cooldown on apologize, handles timeout/rejoin/frameOver, and graduates sanctions', () => {
   let now = 10_000;
-  const lobby = new Lobby(() => now);
+  let activeMatch: Match | null = null;
+  const lobby = new Lobby(() => now, {
+    createMatch: (bestOf, seed, opts) => {
+      activeMatch = new Match(bestOf, seed, opts);
+      return activeMatch;
+    },
+  });
   const { code, seat0, seat1, roomToken0 } = findMiscueFlukeSetup(lobby);
-
-  const internalRoom = (lobby as unknown as { rooms: Map<string, { match: Match; busyUntil: number }> }).rooms.get(code)!;
-  const match = internalRoom.match;
+  assert.ok(activeMatch !== null);
+  const match: Match = activeMatch;
   const miscueState = sparseSnooker([
     [CUE, 0, HW - 0.16],
     [1, 0, HW - 0.05],
@@ -632,8 +645,7 @@ test('Lobby fluke window opens on fluke, bypasses emote cooldown on apologize, h
   s2.chalk = [0, 0];
   s2.turn = 0;
   match.state = s2;
-  internalRoom.busyUntil = 0;
-  now += 5000;
+  now += Math.max(5000, Math.ceil(shotMsg.result.duration * 1000) + 100);
   sendClient(lobby, seat0, { t: 'shoot', cmd: strokeFor(s2, 0, 1, 2.0, 0, -0.45) });
   const shot2 = seat0.take('shot');
   seat1.take('shot');
@@ -653,7 +665,6 @@ test('Lobby fluke window opens on fluke, bypasses emote cooldown on apologize, h
   s3.chalk = [0, 0];
   s3.turn = 0;
   match.state = s3;
-  internalRoom.busyUntil = 0;
   now += 1000;
   sendClient(lobby, seat0, { t: 'shoot', cmd: strokeFor(s3, 0, 1, 2.0, 0, -0.45) });
   const shot3 = seat0.take('shot');
@@ -674,14 +685,13 @@ test('Lobby fluke window opens on fluke, bypasses emote cooldown on apologize, h
   s4.chalk = [0, 0];
   s4.turn = 0;
   match.state = s4;
-  internalRoom.busyUntil = 0;
   now = shot3.pendingFluke!.deadlineAt + 10;
   sendClient(lobby, rejoined0, { t: 'shoot', cmd: strokeFor(s4, 0, 1, 2.0, 0, -0.45) });
   const snub2 = rejoined0.take('etiquette');
   assert.equal(snub2.event.kind, 'snubbed');
   assert.equal(snub2.event.sanctionLevel, 2);
   assert.equal(snub2.event.srDelta, -6);
-  rejoined0.take('shot');
+  const shot4 = rejoined0.take('shot');
 
   const frameEndState = sparseSnooker([
     [CUE, 0, HW - 0.16],
@@ -693,8 +703,7 @@ test('Lobby fluke window opens on fluke, bypasses emote cooldown on apologize, h
   frameEndState.chalk = [0, 0];
   frameEndState.turn = 0;
   match.state = frameEndState;
-  internalRoom.busyUntil = 0;
-  now += 5000;
+  now += Math.max(5000, Math.ceil(shot4.result.duration * 1000) + 100);
   sendClient(lobby, rejoined0, { t: 'shoot', cmd: strokeFor(frameEndState, 0, 1, 2.0, 0, -0.45) });
   const shotFrameOver = rejoined0.take('shot');
   assert.ok(shotFrameOver.pendingFluke);
@@ -706,7 +715,8 @@ test('Lobby fluke window opens on fluke, bypasses emote cooldown on apologize, h
   assert.equal(snub3.event.srDelta, -12);
 });
 
-test('LocalSession VS AI mirrors AI apologize via real scheduleAiTurn and clears fluke timing cleanly', async () => {
+test('LocalSession VS AI mirrors AI apologize via real scheduleAiTurn and clears fluke timing cleanly', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] });
   const emotes: EmoteEvent[] = [];
   const pendingList: (PendingFlukeAck | null)[] = [];
   const resolutions: EtiquetteResolutionEvent[] = [];
@@ -731,7 +741,7 @@ test('LocalSession VS AI mirrors AI apologize via real scheduleAiTurn and clears
     onEtiquette: (e) => resolutions.push(e),
     onReject: () => {},
     onError: () => {},
-  }, { initialState: initial });
+  }, { initialState: initial, aiRand: () => 0.25 });
 
   try {
     session.sendEmote('applaud');
@@ -771,11 +781,8 @@ test('LocalSession VS AI mirrors AI apologize via real scheduleAiTurn and clears
     const aiEmotes: EmoteEvent[] = [];
     const aiAimTimes: number[] = [];
     let aiShotReason: string | null = null;
+    let aiShotFired = false;
     let playbackDoneAt = 0;
-    let resolveAiFlukeDone: (() => void) | null = null;
-    const aiShotSeen = new Promise<void>((resolve) => {
-      resolveAiFlukeDone = resolve;
-    });
 
     const aiSession = new LocalSession('ai', 'Alice', 1, 'pro', 'lineup', {
       onRoom: () => {},
@@ -784,9 +791,9 @@ test('LocalSession VS AI mirrors AI apologize via real scheduleAiTurn and clears
       onShot: (seat, _cmd, res) => {
         if (seat === 1) {
           aiShotReason = res.telemetry.fluke?.reason ?? null;
+          aiShotFired = true;
           playbackDoneAt = Date.now();
           aiSession.onShotPlaybackDone();
-          resolveAiFlukeDone?.();
         }
       },
       onUpdate: () => {},
@@ -803,9 +810,14 @@ test('LocalSession VS AI mirrors AI apologize via real scheduleAiTurn and clears
 
     try {
       aiSession.decide('putBack');
-      await aiShotSeen;
+      t.mock.timers.tick(AI_THINK_DELAY_MS + 10);
+      const maxSteps = AI_CHALK_STEPS + AI_AIM_STEPS + AI_FEATHER_STEPS + 10;
+      for (let i = 0; i < maxSteps && !aiShotFired; i++) {
+        t.mock.timers.tick(Math.max(AI_CHALK_TICK_MS, AI_POSE_TICK_MS));
+      }
+      assert.equal(aiShotFired, true, 'AI must execute scheduled shot under mock timers');
       assert.equal(aiShotReason, 'unintended_ball');
-      await new Promise((r) => setTimeout(r, 700));
+      t.mock.timers.tick(700);
       assert.ok(aiEmotes.some((e) => e.seat === 1 && e.emote === 'apologize'), 'AI auto-waves apologize on real AI shot');
       assert.equal(aiAimTimes.length, 0, 'next AI aiming does not overwrite apologize wave immediately');
     } finally {
@@ -835,7 +847,12 @@ test('Lobby blocks opponent concede/next force-snubs, defers end-of-match settle
   let now = 20_000;
   const matchEvents: OnlineMatchEvent[] = [];
   const etiquetteEvents: OnlineEtiquetteEvent[] = [];
+  let match1: Match | null = null;
   const lobby = new Lobby(() => now, {
+    createMatch: (bestOf, seed, opts) => {
+      match1 = new Match(bestOf, seed, opts);
+      return match1;
+    },
     onOnlineMatch: (e) => matchEvents.push(e),
     onOnlineEtiquette: (e) => {
       etiquetteEvents.push(e);
@@ -843,9 +860,9 @@ test('Lobby blocks opponent concede/next force-snubs, defers end-of-match settle
     },
   });
 
-  const { code, seat0, seat1 } = findMiscueFlukeSetup(lobby);
-  const internalRoom = (lobby as unknown as { rooms: Map<string, { match: Match; busyUntil: number }> }).rooms.get(code)!;
-  const match = internalRoom.match;
+  const { seat0, seat1 } = findMiscueFlukeSetup(lobby);
+  assert.ok(match1 !== null);
+  const match: Match = match1;
 
   const liveMiscue = sparseSnooker([
     [CUE, 0, HW - 0.16],
@@ -874,7 +891,12 @@ test('Lobby blocks opponent concede/next force-snubs, defers end-of-match settle
   seat0.drain();
   seat1.drain();
 
+  let match2Ref: Match | null = null;
   const lobby2 = new Lobby(() => now, {
+    createMatch: (bestOf, seed, opts) => {
+      match2Ref = new Match(bestOf, seed, opts);
+      return match2Ref;
+    },
     onOnlineMatch: (e) => matchEvents.push(e),
     onOnlineEtiquette: (e) => {
       etiquetteEvents.push(e);
@@ -882,9 +904,8 @@ test('Lobby blocks opponent concede/next force-snubs, defers end-of-match settle
     },
   });
   const room2Setup = findMiscueFlukeSetup(lobby2);
-  const room2 = (lobby2 as unknown as { rooms: Map<string, { match: Match; busyUntil: number }> }).rooms.get(
-    room2Setup.code,
-  )!;
+  assert.ok(match2Ref !== null);
+  const match2: Match = match2Ref;
   const matchWin = sparseSnooker([
     [CUE, 0, HW - 0.16],
     [BLACK, 0, HW - 0.05],
@@ -894,7 +915,7 @@ test('Lobby blocks opponent concede/next force-snubs, defers end-of-match settle
   matchWin.scores = [50, 50];
   matchWin.chalk = [0, 0];
   matchWin.turn = 0;
-  room2.match.state = matchWin;
+  match2.state = matchWin;
   sendClient(lobby2, room2Setup.seat0, { t: 'shoot', cmd: strokeFor(matchWin, 0, 1, 2.0, 0, -0.45) });
   const winShot = room2Setup.seat0.take('shot');
   room2Setup.seat1.take('shot');
@@ -919,7 +940,12 @@ test('Lobby blocks opponent concede/next force-snubs, defers end-of-match settle
   const dir = mkdtempSync(join(tmpdir(), 'snooker-guest-escalation-'));
   try {
     const store = new ProfileStore(dir, () => now);
+    let guestMatchRef: Match | null = null;
     const guestLobby = new Lobby(() => now, {
+      createMatch: (bestOf, seed, opts) => {
+        guestMatchRef = new Match(bestOf, seed, opts);
+        return guestMatchRef;
+      },
       onOnlineEtiquette: (ev) =>
         store.recordEtiquetteOutcome(ev.playerName, ev.variant, ev.recordId, ev.outcome, ev.reason),
     });
@@ -930,9 +956,8 @@ test('Lobby blocks opponent concede/next force-snubs, defers end-of-match settle
     sendClient(guestLobby, g1, { t: 'join', v: PROTOCOL, name: 'Player 2', code: gr0.code });
     g0.take('room');
     g1.take('room');
-    const gRoom = (guestLobby as unknown as { rooms: Map<string, { match: Match; busyUntil: number }> }).rooms.get(
-      gr0.code,
-    )!;
+    assert.ok(guestMatchRef !== null);
+    const guestMatch: Match = guestMatchRef;
     const deltas: number[] = [];
     const levels: number[] = [];
     for (let k = 0; k < 3; k++) {
@@ -943,8 +968,7 @@ test('Lobby blocks opponent concede/next force-snubs, defers end-of-match settle
       ]);
       st.chalk = [0, 0];
       st.turn = 0;
-      gRoom.match.state = st;
-      gRoom.busyUntil = 0;
+      guestMatch.state = st;
       sendClient(guestLobby, g0, { t: 'shoot', cmd: strokeFor(st, 0, 1, 2.0, 0, -0.45) });
       const gs = g0.take('shot');
       g1.take('shot');

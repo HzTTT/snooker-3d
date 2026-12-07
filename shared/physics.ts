@@ -58,7 +58,8 @@ export interface PhysicsModifiers {
 
 export interface WorldSnapshot {
   pos: Float64Array; vel: Float64Array; ang: Float64Array; quat: Float64Array; state: Uint8Array;
-  offTable: Uint8Array; steps: number;
+  offTable: Uint8Array; jumped: Uint8Array; steps: number;
+  modPocket: number; modFriction: number; modRestitution: number; modWindX: number; modWindZ: number;
 }
 
 const NEAR = 0.06;
@@ -190,7 +191,9 @@ export class World {
   save(): WorldSnapshot {
     return {
       pos: this.pos.slice(), vel: this.vel.slice(), ang: this.ang.slice(), quat: this.quat.slice(),
-      state: this.state.slice(), offTable: this.offTable.slice(), steps: this.steps,
+      state: this.state.slice(), offTable: this.offTable.slice(), jumped: this.jumped.slice(), steps: this.steps,
+      modPocket: this.modPocket, modFriction: this.modFriction, modRestitution: this.modRestitution,
+      modWindX: this.modWindX, modWindZ: this.modWindZ,
     };
   }
 
@@ -201,7 +204,13 @@ export class World {
     this.quat.set(s.quat);
     this.state.set(s.state);
     this.offTable.set(s.offTable);
+    this.jumped.set(s.jumped);
     this.steps = s.steps;
+    this.modPocket = s.modPocket;
+    this.modFriction = s.modFriction;
+    this.modRestitution = s.modRestitution;
+    this.modWindX = s.modWindX;
+    this.modWindZ = s.modWindZ;
     this.still.fill(0);
     this.events.length = 0;
   }

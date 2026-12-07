@@ -57,7 +57,7 @@ import { MEME_USERNAMES } from './memeNames.ts';
 import { NAME_MAX } from './protocol.ts';
 import { SHOT_TAGS, computeTpa } from './telemetry.ts';
 import type { ShotTag } from './telemetry.ts';
-import { GAME_VARIANTS, isGameVariant } from './variants.ts';
+import { GAME_VARIANTS, getVariant, isGameVariant } from './variants.ts';
 import type { GameVariant } from './variants.ts';
 
 export type UserKey = string & { readonly __brand: 'UserKey' };
@@ -134,7 +134,7 @@ export const AI_TIER_RATING: Readonly<Record<AiTier, number>> = {
   pro: 1350,
 };
 
-export const SHOP_PRICES: Readonly<Record<string, number>> = {
+const SHOP_PRICE_TABLE = {
   'break:ash_power': 260,
   'break:phenolic_pro': 520,
   'break:carbon_breaker': 900,
@@ -149,7 +149,16 @@ export const SHOP_PRICES: Readonly<Record<string, number>> = {
   'cloth:snookerGreen': 200,
   'cloth:chineseGreen': 200,
   'cloth:tourBlue': 360,
-};
+} as const;
+
+export type ShopItemKey = keyof typeof SHOP_PRICE_TABLE;
+
+export const SHOP_PRICES: Readonly<Record<ShopItemKey, number>> & Readonly<Record<string, number>> =
+  SHOP_PRICE_TABLE;
+
+export function isShopItemKey(value: unknown): value is ShopItemKey {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(SHOP_PRICE_TABLE, value);
+}
 
 export interface DisciplineRating {
   rating: number;
@@ -380,7 +389,7 @@ export interface HandAccessoryDef {
 
 export interface EquipmentUnlockDef<T extends string> {
   readonly id: T;
-  readonly shopKey?: string;
+  readonly shopKey?: ShopItemKey;
   readonly unlock: UnlockCondition;
 }
 
@@ -402,7 +411,7 @@ export interface UnlockItemStatus<T extends string> {
   current: number;
   target: number;
   description: string;
-  shopKey?: string;
+  shopKey?: ShopItemKey;
   shopPrice?: number;
   owned?: boolean;
 }
@@ -1708,14 +1717,10 @@ export function createEmptyDisciplineRating(rating = INITIAL_RATING): Discipline
 }
 
 export function createEmptyRatingBook(seedRating = INITIAL_RATING): RatingBook {
-  const makeSide = (): Record<GameVariant, DisciplineRating> => ({
-    snooker: createEmptyDisciplineRating(seedRating),
-    chinese8: createEmptyDisciplineRating(seedRating),
-    cards: createEmptyDisciplineRating(seedRating),
-    chase9: createEmptyDisciplineRating(seedRating),
-    chase6: createEmptyDisciplineRating(seedRating),
-    chase4: createEmptyDisciplineRating(seedRating),
-  });
+  const makeSide = (): Record<GameVariant, DisciplineRating> =>
+    Object.fromEntries(
+      GAME_VARIANTS.map((variant) => [variant, createEmptyDisciplineRating(seedRating)]),
+    ) as Record<GameVariant, DisciplineRating>;
   return {
     online: makeSide(),
     ai: makeSide(),
@@ -1723,14 +1728,10 @@ export function createEmptyRatingBook(seedRating = INITIAL_RATING): RatingBook {
 }
 
 function cloneRatingBook(book: RatingBook): RatingBook {
-  const cloneSide = (side: Record<GameVariant, DisciplineRating>): Record<GameVariant, DisciplineRating> => ({
-    snooker: { ...side.snooker },
-    chinese8: { ...side.chinese8 },
-    cards: { ...side.cards },
-    chase9: { ...side.chase9 },
-    chase6: { ...side.chase6 },
-    chase4: { ...side.chase4 },
-  });
+  const cloneSide = (side: Record<GameVariant, DisciplineRating>): Record<GameVariant, DisciplineRating> =>
+    Object.fromEntries(
+      GAME_VARIANTS.map((variant) => [variant, { ...side[variant] }]),
+    ) as Record<GameVariant, DisciplineRating>;
   return {
     online: cloneSide(book.online),
     ai: cloneSide(book.ai),
@@ -1944,7 +1945,7 @@ export function computeHandicap(
     };
   }
 
-  if (variant === 'chinese8' || variant === 'cards') {
+  if (getVariant(variant).family === 'eightBall') {
     const extraRacks = Math.min(3, Math.max(1, Math.floor(absDiff / 120)));
     const raceTargets: readonly [number, number] =
       diff > 0 ? [baseTarget + extraRacks, baseTarget] : [baseTarget, baseTarget + extraRacks];
@@ -2297,7 +2298,7 @@ export function summarizeShotTelemetry(
   }
   const bigGold =
     calls.some((c) => c.k === 'chase' && c.kind === 'bigGold') ||
-    ((variant === 'chinese8' || variant === 'cards') &&
+    (getVariant(variant).family === 'eightBall' &&
       state.phase === 'over' &&
       state.winner === seat &&
       state.turnChanges === 0 &&

@@ -292,23 +292,25 @@ const COS_JAW_RATTLE_MAX = Math.cos((22 * Math.PI) / 180);
 const COS_OTHER_POCKET_MAX = Math.cos((22 * Math.PI) / 180);
 const COS_PLANT_MAX = Math.cos((28 * Math.PI) / 180);
 
-const CARD_PHYSICS_KEYS: readonly (keyof ShotModifiers)[] = [
-  'pocketScale',
-  'frictionScale',
-  'restitutionScale',
-  'windX',
-  'windZ',
-  'spinScale',
-  'forcedSpinX',
-  'minSpeed',
-  'maxSpeed',
-  'aimSightScale',
-  'foulShield',
-  'ghostFirstHit',
-  'mustBankFirst',
-  'scoreDouble',
-  'counterAction',
-];
+const CARD_PHYSICS_KEY_MAP = {
+  pocketScale: true,
+  frictionScale: true,
+  restitutionScale: true,
+  windX: true,
+  windZ: true,
+  spinScale: true,
+  forcedSpinX: true,
+  minSpeed: true,
+  maxSpeed: true,
+  aimSightScale: true,
+  foulShield: true,
+  ghostFirstHit: true,
+  mustBankFirst: true,
+  scoreDouble: true,
+  counterAction: true,
+} as const satisfies Record<keyof ShotModifiers, true>;
+
+const CARD_PHYSICS_KEYS = Object.keys(CARD_PHYSICS_KEY_MAP) as readonly (keyof ShotModifiers)[];
 
 export function hasActiveCardPhysicsModifier(cardState?: CardState): boolean {
   if (!cardState) return false;

@@ -44,9 +44,10 @@ import type {
   UserProfile,
   UserProfileView,
 } from '../shared/progression.ts';
+import { MAX_PLAYERS } from '../shared/variants.ts';
 import type { GameVariant } from '../shared/variants.ts';
 
-const DEFAULT_PLAYER_NAME = /^Player [1-4]$/i;
+const DEFAULT_PLAYER_NAME = new RegExp(`^Player [1-${MAX_PLAYERS}]$`, 'i');
 
 export type LoadoutUpdateResult =
   | { ok: true; view: UserProfileView }

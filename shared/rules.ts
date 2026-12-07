@@ -194,7 +194,7 @@ export function newFrame(
   const footX = spec.table.hl / 2;
   const ballR = spec.table.ballR;
 
-  if (variant === 'chinese8' || variant === 'cards') {
+  if (spec.family === 'eightBall') {
     const solids = shuffle([1, 2, 3, 4, 5, 6, 7], rand);
     const stripes = shuffle([9, 10, 11, 12, 13, 14, 15], rand);
     const bottomLeft = solids.pop()!;
@@ -554,18 +554,58 @@ function endFrame(s: GameState, calls: Call[]): void {
   calls.push({ k: 'respot' });
 }
 
-function cloneForShot(prev: GameState, o: ShotOutcome): GameState {
-  const n = prev.playerCount ?? prev.scores.length;
-  const chalk = prev.chalk ? prev.chalk.slice() : new Array<number>(n).fill(CHALK_INITIAL);
-  chalk[prev.turn] = consumeChalk(chalk[prev.turn] ?? CHALK_INITIAL, o.chalkWear ?? 0);
+function cloneCardState(cs: CardState): CardState {
   return {
+    deck: cs.deck.slice(),
+    discard: cs.discard.slice(),
+    hands: cs.hands.map((hand) => hand.slice()),
+    playedThisShot: cs.playedThisShot.map((entry) => ({
+      ...entry,
+      ...(entry.overrideModifiers ? { overrideModifiers: { ...entry.overrideModifiers } } : {}),
+    })),
+    activeField: cs.activeField ? { ...cs.activeField } : null,
+    pendingModifiers: { ...cs.pendingModifiers },
+    rngState: cs.rngState,
+  };
+}
+
+export function cloneGameState(prev: GameState): GameState {
+  const n = prev.playerCount ?? prev.scores.length;
+  const cloned: GameState = {
     ...prev,
     variant: prev.variant ?? 'snooker',
     playerCount: n,
-    xz: o.xz.slice(),
-    on: o.on.slice(),
+    xz: prev.xz.slice(),
+    on: prev.on.slice(),
     scores: prev.scores.slice(),
     frames: prev.frames.slice(),
+    suits: prev.suits ? prev.suits.slice() : Array.from({ length: n }, () => 'open'),
+    consecFouls: prev.consecFouls ? prev.consecFouls.slice() : new Array<number>(n).fill(0),
+    lastDeltas: prev.lastDeltas ? prev.lastDeltas.slice() : new Array<number>(n).fill(0),
+    chalk: prev.chalk ? prev.chalk.slice() : new Array<number>(n).fill(CHALK_INITIAL),
+    chalkStock: prev.chalkStock
+      ? prev.chalkStock.slice()
+      : new Array<number>(n).fill(CHALK_STOCK_INITIAL),
+    snapshot: prev.snapshot
+      ? {
+          ...prev.snapshot,
+          xz: prev.snapshot.xz.slice(),
+          on: prev.snapshot.on.slice(),
+          chalk: prev.snapshot.chalk.slice(),
+        }
+      : null,
+    ...(prev.cardState !== undefined ? { cardState: cloneCardState(prev.cardState) } : {}),
+  };
+  return cloned;
+}
+
+function cloneForShot(prev: GameState, o: ShotOutcome): GameState {
+  const base = cloneGameState(prev);
+  base.chalk[prev.turn] = consumeChalk(base.chalk[prev.turn] ?? CHALK_INITIAL, o.chalkWear ?? 0);
+  return {
+    ...base,
+    xz: o.xz.slice(),
+    on: o.on.slice(),
     shotNo: prev.shotNo + 1,
     snapshot: null,
     canPutBack: false,
@@ -573,14 +613,10 @@ function cloneForShot(prev: GameState, o: ShotOutcome): GameState {
     freeBall: false,
     inHand: false,
     inHandZone: prev.inHandZone ?? (getVariant(prev.variant).table.marking === 'baulkD' ? 'd' : 'kitchen'),
-    suits: prev.suits ? prev.suits.slice() : Array.from({ length: n }, () => 'open'),
     breaker: prev.breaker ?? 0,
     turnChanges: prev.turnChanges ?? 0,
-    consecFouls: prev.consecFouls ? prev.consecFouls.slice() : new Array<number>(n).fill(0),
-    lastDeltas: new Array<number>(n).fill(0),
+    lastDeltas: new Array<number>(base.playerCount).fill(0),
     lastChaseKind: null,
-    chalk,
-    chalkStock: prev.chalkStock ? prev.chalkStock.slice() : new Array<number>(n).fill(CHALK_STOCK_INITIAL),
   };
 }
 
@@ -1039,16 +1075,7 @@ export function applyShot(prev: GameState, nominated: number, o: ShotOutcome): {
 export function putBack(prev: GameState): { state: GameState; calls: Call[] } | null {
   if (getVariant(prev.variant).family !== 'snooker' || !prev.canPutBack || prev.phase === 'over') return null;
   const s: GameState = {
-    ...prev,
-    xz: prev.xz.slice(),
-    on: prev.on.slice(),
-    scores: prev.scores.slice(),
-    frames: prev.frames.slice(),
-    suits: prev.suits ? prev.suits.slice() : ['open', 'open'],
-    consecFouls: prev.consecFouls ? prev.consecFouls.slice() : [0, 0],
-    lastDeltas: prev.lastDeltas ? prev.lastDeltas.slice() : [0, 0],
-    chalk: prev.chalk.slice(),
-    chalkStock: prev.chalkStock ? prev.chalkStock.slice() : new Array<number>(prev.playerCount ?? 2).fill(CHALK_STOCK_INITIAL),
+    ...cloneGameState(prev),
     turn: 1 - prev.turn,
     canPutBack: false,
     missed: false,
@@ -1063,16 +1090,10 @@ export function replaceBalls(prev: GameState): { state: GameState; calls: Call[]
   const snap = prev.snapshot;
   if (getVariant(prev.variant).family !== 'snooker' || !prev.missed || !snap || prev.phase === 'over') return null;
   const s: GameState = {
-    ...prev,
+    ...cloneGameState(prev),
     xz: snap.xz.slice(),
     on: snap.on.slice(),
-    scores: prev.scores.slice(),
-    frames: prev.frames.slice(),
-    suits: prev.suits ? prev.suits.slice() : ['open', 'open'],
-    consecFouls: prev.consecFouls ? prev.consecFouls.slice() : [0, 0],
-    lastDeltas: prev.lastDeltas ? prev.lastDeltas.slice() : [0, 0],
     chalk: snap.chalk.slice(),
-    chalkStock: prev.chalkStock ? prev.chalkStock.slice() : new Array<number>(prev.playerCount ?? 2).fill(CHALK_STOCK_INITIAL),
     turn: 1 - prev.turn,
     inHand: snap.inHand,
     phase: snap.phase,
@@ -1094,19 +1115,12 @@ export function applyShotClockTimeout(prev: GameState): { state: GameState; call
   const striker = prev.turn;
   const next = (striker + 1) % n;
   const calls: Call[] = [];
+  const base = cloneGameState(prev);
   const s: GameState = {
-    ...prev,
-    xz: prev.xz.slice(),
-    on: prev.on.slice(),
-    scores: prev.scores.slice(),
-    frames: prev.frames.slice(),
-    suits: prev.suits ? prev.suits.slice() : new Array<Suit>(n).fill('open'),
-    consecFouls: prev.consecFouls ? prev.consecFouls.slice() : new Array<number>(n).fill(0),
+    ...base,
     lastDeltas: new Array<number>(n).fill(0),
     lastChaseKind: null,
-    chalk: prev.chalk.slice(),
-    chalkStock: prev.chalkStock ? prev.chalkStock.slice() : new Array<number>(n).fill(CHALK_STOCK_INITIAL),
-    cardState: prev.cardState ? onShotResolved(prev.cardState, striker, 0) : undefined,
+    ...(base.cardState ? { cardState: onShotResolved(base.cardState, striker, 0) } : {}),
     breakPts: 0,
     canPutBack: false,
     missed: false,

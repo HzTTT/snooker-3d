@@ -1,5 +1,6 @@
 import { CHALK_INITIAL, chalkToMuTip } from './chalk.ts';
 import { PHYS } from './constants.ts';
+import type { CueStyleId } from './progression.ts';
 import { VARIANTS } from './variants.ts';
 import type { ClothTheme, GameVariant, TableSpec } from './variants.ts';
 
@@ -178,7 +179,7 @@ export const SETUP_MODE_DEFS: Readonly<Record<SetupMode, SetupModeDef>> = {
   },
 };
 
-export const PLAYING_CUE_PHYSICS: Readonly<Record<string, PlayingCuePhysics>> = {
+export const PLAYING_CUE_PHYSICS: Readonly<Record<CueStyleId, PlayingCuePhysics>> = {
   classic: { cueMass: 0.5, cueEndMass: 0.005 },
   maple: { cueMass: 0.5, cueEndMass: 0.0047 },
   rosewood: { cueMass: 0.52, cueEndMass: 0.0052 },
@@ -475,7 +476,9 @@ export function getClothStyle(id?: ClothStyleId): ClothStyleDef {
 }
 
 export function getPlayingCuePhysics(cueStyle: string): PlayingCuePhysics {
-  return PLAYING_CUE_PHYSICS[cueStyle] ?? PLAYING_CUE_PHYSICS.classic;
+  return Object.prototype.hasOwnProperty.call(PLAYING_CUE_PHYSICS, cueStyle)
+    ? PLAYING_CUE_PHYSICS[cueStyle as CueStyleId]
+    : PLAYING_CUE_PHYSICS.classic;
 }
 
 export function normalizeMaintenanceState(

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { Lobby, ROOM_TTL_MS } from '../server/lobby.ts';
+import { CLIENT_MSG_ROLE_POLICY, Lobby, ROOM_TTL_MS } from '../server/lobby.ts';
 import type { Conn, OnlineFrameEvent, OnlineMatchEvent, OnlineShotEvent } from '../server/lobby.ts';
 import { EMOTE_COOLDOWN_MS } from '../shared/avatar.ts';
 import type { SeatPresence } from '../shared/avatar.ts';
@@ -859,4 +859,102 @@ test('Lobby.renameUser updates seated players and spectators in active rooms and
   assert.deepEqual(a.take('spectators').spectators, [{ name: 'WatcherPro' }]);
   assert.deepEqual(b.take('spectators').spectators, [{ name: 'WatcherPro' }]);
   assert.deepEqual(s.take('spectators').spectators, [{ name: 'WatcherPro' }]);
+});
+
+test('Lobby lifecycle resets clear busyUntil/activeActions/activeEmotes on concede/next, reset pre-match drop slots, and sync clocks on disrupt', () => {
+  // 1. Pre-match drop clears disruptionSeats/presenceSeq/activeActions/activeEmotes for departed seat
+  const clock = { now: 1_000_000 };
+  const lobby = new Lobby(() => clock.now);
+  const p0 = new Peer();
+  const p1 = new Peer();
+  const spec = new Peer();
+
+  say(lobby, p0, {
+    t: 'create',
+    v: PROTOCOL,
+    name: 'Host',
+    bestOf: 3,
+    variant: 'chase9',
+    playerCount: 3,
+    setupMode: 'open',
+    cigaretteId: 'hongtashan',
+  });
+  const created = p0.take('room');
+  say(lobby, p1, { t: 'join', v: PROTOCOL, name: 'Leaver', code: created.code, cigaretteId: 'cohiba' });
+  p1.take('room');
+  p0.take('players');
+  p1.take('players');
+
+  lobby.drop(p1);
+  p0.take('players');
+
+  say(lobby, spec, { t: 'spectate', v: PROTOCOL, name: 'Watch', code: created.code });
+  const specWait = spec.take('room');
+  assert.equal(
+    specWait.disruptionSeats?.[1]?.cigaretteId,
+    DEFAULT_CIGARETTE_ID,
+    'pre-match drop must reset departed seat disruptionSeats back to default cigarette',
+  );
+  assert.equal(specWait.disruptionSeats?.[1]?.puffsTotal, 7);
+
+  // 2. Long shot sets busyUntil; immediate concede + next MUST reset busyUntil = 0 and clear activeEmotes/activeActions
+  const t2 = table();
+  const striker = t2.state.turn === 0 ? t2.a : t2.b;
+  const nonShooter = t2.state.turn === 0 ? t2.b : t2.a;
+  say(t2.lobby, nonShooter, { t: 'emote', emote: 'applaud' });
+  t2.a.take('emote');
+  t2.b.take('emote');
+  say(t2.lobby, nonShooter, { t: 'disrupt', kind: 'smoke' });
+  t2.a.take('disrupt');
+  t2.b.take('disrupt');
+
+  // Fire a break shot which pushes room.busyUntil into the future
+  say(t2.lobby, striker, { t: 'shoot', cmd: breakOff(t2.state) });
+  const shot = t2.a.take('shot');
+  t2.b.take('shot');
+  assert.ok(shot.result.duration > 1);
+
+  // Immediately concede without advancing clock -> busyUntil, activeActions, activeEmotes must clear
+  say(t2.lobby, t2.a, { t: 'concede' });
+  t2.a.take('update');
+  t2.b.take('update');
+
+  const lateSpec = new Peer();
+  say(t2.lobby, lateSpec, { t: 'spectate', v: PROTOCOL, name: 'PostConcede', code: t2.code });
+  const postConcedeRoom = lateSpec.take('room');
+  assert.equal(postConcedeRoom.activeActions, undefined, 'concede clears activeActions');
+  assert.equal(postConcedeRoom.activeEmotes, undefined, 'concede clears activeEmotes');
+
+  // Immediately start next frame without advancing clock -> opening break shot must NOT be blocked by stale busyUntil
+  say(t2.lobby, t2.a, { t: 'next' });
+  say(t2.lobby, t2.b, { t: 'next' });
+  const frame2 = t2.a.take('frame');
+  t2.b.take('frame');
+  const nextStriker = frame2.state.turn === 0 ? t2.a : t2.b;
+  say(t2.lobby, nextStriker, { t: 'shoot', cmd: breakOff(frame2.state) });
+  const breakShot2 = nextStriker.take('shot');
+  assert.equal(breakShot2.result.state.shotNo, 1, 'next frame opening shot succeeds immediately without stale busyUntil');
+
+  // 3. Exhaustive CLIENT_MSG_ROLE_POLICY check
+  assert.equal(CLIENT_MSG_ROLE_POLICY.ping, 'any');
+  assert.equal(CLIENT_MSG_ROLE_POLICY.disrupt, 'seated');
+  assert.equal(CLIENT_MSG_ROLE_POLICY.play_card, 'seated');
+  assert.equal(CLIENT_MSG_ROLE_POLICY.loadout, 'seated');
+
+  // 4. disrupt invokes shot-clock expiry consistently when deadline has passed
+  const clock3 = { now: 5_000_000 };
+  const lobby3 = new Lobby(() => clock3.now);
+  const c0 = new Peer();
+  const c1 = new Peer();
+  say(lobby3, c0, { t: 'create', v: PROTOCOL, name: 'ClockA', bestOf: 1, shotClockSec: 20 });
+  const cr0 = c0.take('room');
+  say(lobby3, c1, { t: 'join', v: PROTOCOL, name: 'ClockB', code: cr0.code });
+  const crStart = c0.take('room');
+  c1.take('room');
+  assert.ok(crStart.shotClock !== null && crStart.shotClock !== undefined);
+  const waitingPeer = crStart.state!.turn === 0 ? c1 : c0;
+  clock3.now = crStart.shotClock.deadlineAt + 500;
+  say(lobby3, waitingPeer, { t: 'disrupt', kind: 'smoke' });
+  const timeoutUpdate = c0.take('update');
+  assert.ok(timeoutUpdate.calls.some((c) => c.k === 'foul' && c.reason === 'shotClock'));
 });

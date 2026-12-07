@@ -34,7 +34,7 @@ import {
   todayUtcDateKey,
 } from '../shared/modes.ts';
 import { World } from '../shared/physics.ts';
-import { applyShot, isSnookered } from '../shared/rules.ts';
+import { applyShot, cloneGameState, isSnookered, newFrame } from '../shared/rules.ts';
 import type { GameState } from '../shared/rules.ts';
 import { classifyShotTelemetry, observeShot } from '../shared/telemetry.ts';
 import type { ShotTelemetry } from '../shared/telemetry.ts';
@@ -567,4 +567,35 @@ test('Order of Merit Career Tour progresses 3 rounds, awards prizes/merit/trophy
   assert.equal(loseR1.trophyAwarded, null);
   assert.equal(loseR1.next.completed, true);
   assert.equal(loseR1.next.wonTitle, false);
+});
+
+test('canonical cloneGameState deep-clones chalkStock, cardState, and snapshot without aliasing', () => {
+  const original = newFrame(99, 0, [0, 0], 1, { variant: 'cards', playerCount: 2 });
+  assert.ok(original.cardState !== undefined);
+  assert.ok(original.chalkStock !== undefined);
+  original.snapshot = {
+    xz: original.xz.slice(),
+    on: original.on.slice(),
+    inHand: true,
+    phase: 'play',
+    onColour: false,
+    nextColour: 0,
+    freeBall: false,
+    chalk: [1, 1],
+  };
+
+  const copy = cloneGameState(original);
+  assert.deepEqual(copy, original);
+
+  copy.chalkStock![0] = 0.25;
+  copy.cardState!.hands[0].push('mutated_card');
+  copy.cardState!.deck.pop();
+  copy.cardState!.pendingModifiers.windX = 2.5;
+  copy.snapshot!.chalk[0] = 0.1;
+
+  assert.equal(original.chalkStock![0], 1);
+  assert.equal(original.cardState!.hands[0].includes('mutated_card'), false);
+  assert.equal(original.cardState!.deck.length, copy.cardState!.deck.length + 1);
+  assert.equal(original.cardState!.pendingModifiers.windX, undefined);
+  assert.equal(original.snapshot!.chalk[0], 1);
 });
