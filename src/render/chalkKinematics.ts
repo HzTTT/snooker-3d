@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 
+import { CHALK_CUBE_SIZE } from '../../shared/constants.ts';
 import {
   DEFAULT_LEFT_HAND_REST_RIG,
   FINGER_IDS,
@@ -15,8 +16,9 @@ import type {
   SolvedHandPose,
   TransformFrame,
 } from './handKinematics.ts';
+import { clamp, clamp01 } from './kinematicsMath.ts';
 
-export const CHALK_CUBE_SIZE = 0.023;
+export { CHALK_CUBE_SIZE };
 
 export interface ChalkPinchInput {
   readonly rubPhase: number;
@@ -132,12 +134,8 @@ const _tmpY = new THREE.Vector3();
 const _tmpZ = new THREE.Vector3();
 const _tmpMat = new THREE.Matrix4();
 
-function clamp(v: number, lo: number, hi: number): number {
-  return v < lo ? lo : v > hi ? hi : v;
-}
-
 function sanitize01(v: number, fallback: number): number {
-  return Number.isFinite(v) ? clamp(v, 0, 1) : fallback;
+  return Number.isFinite(v) ? clamp01(v) : clamp01(fallback);
 }
 
 function deltaToQuat(flex: number, splay: number, roll: number, out: THREE.Quaternion): THREE.Quaternion {

@@ -5,7 +5,6 @@ import test from 'node:test';
 import * as THREE from 'three';
 
 import { TABLE_SPECS } from '../shared/variants.ts';
-import type { SightlineQuery } from '../src/game/smartZones.ts';
 import { HUMANOID_BONES } from '../src/render/avatarKinematics.ts';
 import type { MaterialTier, QualityName } from '../src/render/engine.ts';
 import { solveRefereeFullBodyIK } from '../src/render/refereeKinematics.ts';
@@ -129,9 +128,4 @@ test('RefereeView loads real skinned GLB, retargets bones accurately, toggles Sp
       view.dispose();
     }
   }
-});
-
-test('Sightline type import sanity', () => {
-  const s: SightlineQuery = { cueX: 0, cueZ: 0, dirX: 1, dirZ: 0, active: false };
-  assert.equal(s.active, false);
 });

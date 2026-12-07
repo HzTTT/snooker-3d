@@ -6,15 +6,14 @@ import {
   resolveEffectiveCigaretteSpec,
 } from '../../shared/cigarettes.ts';
 import type { CigaretteBrandId } from '../../shared/cigarettes.ts';
-import { ROOM_HZ } from '../../shared/constants.ts';
+import { FLOOR_Y } from '../../shared/constants.ts';
 import type { DisruptionEvent, SmokeAimTarget } from '../../shared/disruption.ts';
 import type { SetupMode } from '../../shared/equipment.ts';
+import { ARMCHAIR_Z, SIDE_TABLE_XS } from '../game/smartZones.ts';
 import type { MaterialTier } from './engine.ts';
 
 const MAX_SMOKE_PARTICLES = 320;
-const FLOOR_Y = -0.85;
-const ARMCHAIR_Z = ROOM_HZ - 0.5;
-const SIDE_TABLE_XS = [-0.775, 0.775] as const;
+export const MAX_STUBBED_BUTTS = 16;
 const SIDE_TABLE_TOP_Y = FLOOR_Y + 0.5775;
 const SIDE_TABLE_Z = ARMCHAIR_Z + 0.05;
 const BASE_PAPER_LEN = 0.044;
@@ -280,6 +279,7 @@ export class DisruptionEffects {
   private ashtrayRimMat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
   private readonly ashtrayGeos: THREE.BufferGeometry[] = [];
   private readonly stubbedButts: CigarettePropHandles[] = [];
+  private stubbedButtSeq = 0;
   private readonly smokeReticleGroup = new THREE.Group();
   private readonly reticleOuterRing: THREE.Mesh;
   private readonly reticleInnerRing: THREE.Mesh;
@@ -648,17 +648,30 @@ export class DisruptionEffects {
   }
 
   addStubbedButt(seat: number, brandId: CigaretteBrandId): void {
-    const trayIdx = seat % SIDE_TABLE_XS.length;
+    const trayIdx = Math.abs(Math.trunc(seat)) % SIDE_TABLE_XS.length;
     const tray = this.ashtrayGroup.children[trayIdx];
     if (!tray) return;
 
+    while (this.stubbedButts.length >= MAX_STUBBED_BUTTS) {
+      const oldest = this.stubbedButts.shift();
+      if (oldest) {
+        oldest.root.parent?.remove(oldest.root);
+        disposeCigaretteProp(oldest);
+      }
+    }
+
+    const seq = this.stubbedButtSeq++;
     const butt = buildBrandCigaretteGroup(brandId, this.materialTier);
     applyCigaretteLength(butt, 0.08, false, 0);
-    const offset = ((this.stubbedButts.length % 4) - 1.5) * 0.011;
+    const offset = ((seq % 4) - 1.5) * 0.011;
     butt.root.position.set(offset, 0.013, (seat % 2 === 0 ? -0.008 : 0.008));
-    butt.root.rotation.set(Math.PI * 0.48, 0.4 + this.stubbedButts.length * 0.85, 0.2);
+    butt.root.rotation.set(Math.PI * 0.48, 0.4 + seq * 0.85, 0.2);
     tray.add(butt.root);
     this.stubbedButts.push(butt);
+  }
+
+  getStubbedButtCount(): number {
+    return this.stubbedButts.length;
   }
 
   clearAshtrayButts(): void {
@@ -667,6 +680,7 @@ export class DisruptionEffects {
       disposeCigaretteProp(butt);
     }
     this.stubbedButts.length = 0;
+    this.stubbedButtSeq = 0;
   }
 
   getActiveParticleCount(): number {

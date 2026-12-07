@@ -59,6 +59,67 @@ function algCosSin(angle: number): [number, number] {
   return swap ? [signCos * s, signSin * c] : [signCos * c, signSin * s];
 }
 
+export interface CueTipContact {
+  /** Unit cue strike direction (pointing from butt toward cue ball). */
+  readonly dirX: number;
+  readonly dirY: number;
+  readonly dirZ: number;
+  /** Contact offset vector from cue-ball center in metres. */
+  readonly rx: number;
+  readonly ry: number;
+  readonly rz: number;
+  /** World-space contact point on the cue ball surface (assuming ball resting at y = ballR). */
+  readonly px: number;
+  readonly py: number;
+  readonly pz: number;
+}
+
+/**
+ * Computes the canonical spherical cue-tip contact frame matching `World.strike`
+ * using only IEEE-754 `+ - * /` and `Math.sqrt`.
+ */
+export function computeCueTipContact(
+  cueX: number,
+  cueZ: number,
+  dx: number,
+  dz: number,
+  ce: number,
+  se: number,
+  oa: number,
+  ob: number,
+  ballR: number,
+): CueTipContact | null {
+  const hl = Math.sqrt(dx * dx + dz * dz);
+  const el = Math.sqrt(ce * ce + se * se);
+  if (!(hl > 1e-9) || !Number.isFinite(hl) || !(el > 1e-9) || !Number.isFinite(el)) {
+    return null;
+  }
+  const ax = dx / hl;
+  const az = dz / hl;
+  const nce = ce / el;
+  const nse = se / el;
+  const rad = 1 - oa * oa - ob * ob;
+  const oc = Math.sqrt(rad > 0 ? rad : 0);
+
+  const dirX = nce * ax;
+  const dirY = -nse;
+  const dirZ = nce * az;
+  const rx = ballR * (-oa * az + ob * nse * ax - oc * dirX);
+  const ry = ballR * (ob * nce - oc * dirY);
+  const rz = ballR * (oa * ax + ob * nse * az - oc * dirZ);
+  return {
+    dirX,
+    dirY,
+    dirZ,
+    rx,
+    ry,
+    rz,
+    px: cueX + rx,
+    py: ballR + ry,
+    pz: cueZ + rz,
+  };
+}
+
 export function cueClearDir(
   xz: ArrayLike<number>,
   on: ArrayLike<boolean | number>,
@@ -70,18 +131,10 @@ export function cueClearDir(
   se: number,
   spec: TableSpec = TABLE_SPECS.snooker12,
 ): boolean {
-  const hl = Math.sqrt(dx * dx + dz * dz);
-  const el = Math.sqrt(ce * ce + se * se);
-  if (!(hl > 1e-9) || !Number.isFinite(hl) || !(el > 1e-9) || !Number.isFinite(el)) return false;
-  const ax = dx / hl, az = dz / hl;
-  const nce = ce / el, nse = se / el;
-  const rad = 1 - oa * oa - ob * ob;
-  const oc = Math.sqrt(rad > 0 ? rad : 0);
   const ballR = spec.ballR;
-  const ddx = nce * ax, ddy = -nse, ddz = nce * az;
-  const px = xz[0] + ballR * (-oa * az + ob * nse * ax - oc * ddx);
-  const py = ballR + ballR * (ob * nce - oc * ddy);
-  const pz = xz[1] + ballR * (oa * ax + ob * nse * az - oc * ddz);
+  const contact = computeCueTipContact(xz[0], xz[1], dx, dz, ce, se, oa, ob, ballR);
+  if (!contact) return false;
+  const { dirX: ddx, dirY: ddy, dirZ: ddz, px, py, pz } = contact;
 
   for (let t = 0.02; t <= CUE_LENGTH; t += 0.01) {
     const r = CUE_TIP_R + ((CUE_BUTT_R - CUE_TIP_R) * t) / CUE_LENGTH;

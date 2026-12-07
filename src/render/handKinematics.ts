@@ -2,6 +2,7 @@ import * as THREE from 'three';
 
 import type { HandGestureId } from '../../shared/progression.ts';
 import type { BridgeAccessoryId, BridgePosture } from '../game/bridge.ts';
+import { clamp, clamp01, decaySpringVec3 } from './kinematicsMath.ts';
 
 export const MIN_ARCH_HEIGHT = 0.015;
 export const MAX_ARCH_HEIGHT = 0.105;
@@ -249,12 +250,8 @@ export const HAND_ROM_LIMITS = {
   },
 } as const;
 
-function clamp(v: number, lo: number, hi: number): number {
-  return v < lo ? lo : v > hi ? hi : v;
-}
-
 function effectiveMcpSplay(mcpFlex: number, mcpSplay: number): number {
-  const flexRatio = clamp(-mcpFlex / 1.48, 0, 1);
+  const flexRatio = clamp01(-mcpFlex / 1.48);
   const camMax = HAND_ROM_LIMITS.finger.mcpSplay[1] * (1 - 0.36 * flexRatio);
   return clamp(mcpSplay, -camMax, camMax);
 }
@@ -2481,23 +2478,6 @@ function rotVecToQuat(v: THREE.Vector3, out: THREE.Quaternion): THREE.Quaternion
   const half = angle * 0.5;
   const s = Math.sin(half) / angle;
   return out.set(v.x * s, v.y * s, v.z * s, Math.cos(half)).normalize();
-}
-
-function decaySpringVec3(off: THREE.Vector3, vel: THREE.Vector3, halfLife: number, dt: number): void {
-  const y = (4 * 0.6931471805599453) / Math.max(1e-4, halfLife);
-  const eydt = Math.exp(-y * dt);
-
-  const j1x = vel.x + off.x * y;
-  const j1y = vel.y + off.y * y;
-  const j1z = vel.z + off.z * y;
-
-  off.x = eydt * (off.x + j1x * dt);
-  off.y = eydt * (off.y + j1y * dt);
-  off.z = eydt * (off.z + j1z * dt);
-
-  vel.x = eydt * (vel.x - j1x * y * dt);
-  vel.y = eydt * (vel.y - j1y * y * dt);
-  vel.z = eydt * (vel.z - j1z * y * dt);
 }
 
 export class HandPoseInertializer {

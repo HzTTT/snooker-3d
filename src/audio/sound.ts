@@ -78,6 +78,8 @@ export class SoundEngine {
   private dryBus: GainNode | null = null;
   private wetBus: GainNode | null = null;
   private noiseBuf: AudioBuffer | null = null;
+  private rollSrc: AudioBufferSourceNode | null = null;
+  private ambSrc: AudioBufferSourceNode | null = null;
   private rollGain: GainNode | null = null;
   private rollFilter: BiquadFilterNode | null = null;
   private ambienceGain: GainNode | null = null;
@@ -114,7 +116,47 @@ export class SoundEngine {
     }
   }
 
+  /** Clears transient per-frame/per-match impact and throttle caches without tearing down audio nodes. */
+  reset(): void {
+    this.recentClacks = [];
+    this.recentPocketImpact.clear();
+    this.lastDryWarnAt = -1;
+    if (this.rollGain && this.ctx) {
+      this.rollGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.02);
+    }
+  }
+
+  private stopContinuousLoops(): void {
+    for (const src of [this.rollSrc, this.ambSrc]) {
+      if (!src) continue;
+      try {
+        src.stop();
+      } catch {
+        // Ignore already-stopped or closed-context nodes.
+      }
+      try {
+        src.disconnect();
+      } catch {
+        // Ignore already-disconnected nodes.
+      }
+    }
+    for (const node of [this.rollFilter, this.rollGain, this.ambienceGain]) {
+      if (!node) continue;
+      try {
+        node.disconnect();
+      } catch {
+        // Ignore already-disconnected nodes.
+      }
+    }
+    this.rollSrc = null;
+    this.ambSrc = null;
+    this.rollFilter = null;
+    this.rollGain = null;
+    this.ambienceGain = null;
+  }
+
   attachContext(ctx: BaseAudioContext, options: AttachContextOptions = {}): void {
+    this.stopContinuousLoops();
     this.ctx = ctx;
     this.offlineMode =
       options.offline ??
@@ -123,9 +165,7 @@ export class SoundEngine {
     if (options.volume !== undefined) {
       this.volume = clamp(options.volume, 0, 1);
     }
-    this.recentClacks = [];
-    this.recentPocketImpact.clear();
-    this.lastDryWarnAt = -1;
+    this.reset();
 
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -8;
@@ -240,6 +280,7 @@ export class SoundEngine {
         this.schedulePlan(planCushion(ev.speed, mergedCtx, this.rng(), ev.tanSpeed ?? 0), p, baseTime);
         break;
       case EV_POCKET: {
+        this.pruneRecentPocketImpact(baseTime);
         const prev = this.recentPocketImpact.get(ev.a);
         const maxSpeed = prev && baseTime - prev.at <= 0.35 ? Math.max(prev.speed, ev.speed) : ev.speed;
         this.recentPocketImpact.set(ev.a, { at: baseTime, speed: maxSpeed });
@@ -248,6 +289,7 @@ export class SoundEngine {
         break;
       }
       case EV_POT: {
+        this.pruneRecentPocketImpact(baseTime);
         let pocketImpactSpeed = mergedCtx.pocketImpactSpeed;
         if (pocketImpactSpeed === undefined) {
           const prev = this.recentPocketImpact.get(ev.a);
@@ -522,6 +564,14 @@ export class SoundEngine {
     osc.stop(now + 0.045);
   }
 
+  private pruneRecentPocketImpact(now: number): void {
+    for (const [ballId, entry] of this.recentPocketImpact) {
+      if (now - entry.at > 0.35 || entry.at > now + 0.05) {
+        this.recentPocketImpact.delete(ballId);
+      }
+    }
+  }
+
   private isReady(): boolean {
     return this.ctx !== null && (this.offlineMode || this.ctx.state === 'running');
   }
@@ -697,6 +747,7 @@ export class SoundEngine {
     rf.connect(rg);
     rg.connect(this.dryBus);
     rollSrc.start();
+    this.rollSrc = rollSrc;
     this.rollFilter = rf;
     this.rollGain = rg;
 
@@ -712,6 +763,7 @@ export class SoundEngine {
     af.connect(ag);
     ag.connect(this.master);
     ambSrc.start();
+    this.ambSrc = ambSrc;
     this.ambienceGain = ag;
   }
 

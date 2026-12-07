@@ -6,7 +6,7 @@
 
 import * as THREE from 'three';
 
-import { BALL_COLOR, BALL_R, ROOM_HZ } from '../../shared/constants.ts';
+import { BALL_COLOR, BALL_R, WALL_SCONCE_SPOTS } from '../../shared/constants.ts';
 import { MAX_BALLS, TABLE_SPECS, VARIANTS } from '../../shared/variants.ts';
 import type { ClothTheme, VariantSpec } from '../../shared/variants.ts';
 import { acquireCueSurfaceMaps, isSharedCueTexture } from './cueMaps.ts';
@@ -582,7 +582,14 @@ export function applyCueShaderPatch<T extends THREE.MeshStandardMaterial>(
  * reproducing high-tier club wall ambiance without adding 4 dynamic PointLights to every PBR shader.
  */
 function wallSconceLambert(m: THREE.MeshLambertMaterial): THREE.MeshLambertMaterial {
-  const zNear = (ROOM_HZ - 0.22).toFixed(4);
+  const sconceVecs = WALL_SCONCE_SPOTS.map(
+    ([sx, sy, sz], i) => `vec3 l${i} = vec3(${sx.toFixed(4)}, ${sy.toFixed(4)}, ${sz.toFixed(4)}) - vWp;`,
+  ).join('\n          ');
+  const sconceDists = WALL_SCONCE_SPOTS.map((_, i) => `float d${i} = max(dot(l${i}, l${i}), 0.04);`).join('\n          ');
+  const sconceInvs = WALL_SCONCE_SPOTS.map((_, i) => `float inv${i} = inversesqrt(d${i});`).join('\n          ');
+  const sconceAccum = WALL_SCONCE_SPOTS.map(
+    (_, i) => `s += max(dot(nW, l${i}), 0.0) * max(1.0 - d${i} * 0.0111, 0.0) * (inv${i} * inv${i} * inv${i});`,
+  ).join('\n          ');
   return composeMaterialShader(m, {
     patchId: 'wall-sconce-lambert',
     glslKey: { kind: 'wallSconceLambert' },
@@ -595,23 +602,11 @@ function wallSconceLambert(m: THREE.MeshLambertMaterial): THREE.MeshLambertMater
           /* glsl */ `#include <lights_fragment_end>
         {
           vec3 nW = inverseTransformDirection(normal, viewMatrix);
-          vec3 l0 = vec3(-1.35, 1.02, -${zNear}) - vWp;
-          vec3 l1 = vec3( 1.35, 1.02, -${zNear}) - vWp;
-          vec3 l2 = vec3(-2.70, 1.02,  ${zNear}) - vWp;
-          vec3 l3 = vec3( 2.70, 1.02,  ${zNear}) - vWp;
-          float d0 = max(dot(l0, l0), 0.04);
-          float d1 = max(dot(l1, l1), 0.04);
-          float d2 = max(dot(l2, l2), 0.04);
-          float d3 = max(dot(l3, l3), 0.04);
-          float inv0 = inversesqrt(d0);
-          float inv1 = inversesqrt(d1);
-          float inv2 = inversesqrt(d2);
-          float inv3 = inversesqrt(d3);
+          ${sconceVecs}
+          ${sconceDists}
+          ${sconceInvs}
           float s = 0.0;
-          s += max(dot(nW, l0), 0.0) * max(1.0 - d0 * 0.0111, 0.0) * (inv0 * inv0 * inv0);
-          s += max(dot(nW, l1), 0.0) * max(1.0 - d1 * 0.0111, 0.0) * (inv1 * inv1 * inv1);
-          s += max(dot(nW, l2), 0.0) * max(1.0 - d2 * 0.0111, 0.0) * (inv2 * inv2 * inv2);
-          s += max(dot(nW, l3), 0.0) * max(1.0 - d3 * 0.0111, 0.0) * (inv3 * inv3 * inv3);
+          ${sconceAccum}
           reflectedLight.directDiffuse += diffuseColor.rgb * (vec3(1.0, 0.51, 0.22) * (0.987 * s));
         }`,
         );

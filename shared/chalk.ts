@@ -1,4 +1,5 @@
-import { BALL_M, PHYS } from './constants.ts';
+import { BALL_M, PHYS, SPHERE_INERTIA_COEFF } from './constants.ts';
+import { computeCueTipContact } from './cue.ts';
 
 export const CHALK_INITIAL = 1;
 export const CHALK_MIN_MU = 0.24;
@@ -52,14 +53,12 @@ export function applyChalk(current: number, amount: number): number {
 export function tipImpulseRatio(offset: number, ballM: number = BALL_M): number {
   if (!Number.isFinite(offset) || offset <= 0 || !Number.isFinite(ballM) || ballM <= 0) return 0;
   const off = offset < 1 ? offset : 1;
-  const rad = 1 - off * off;
-  const oc = Math.sqrt(rad > 0 ? rad : 0);
+  const contact = computeCueTipContact(0, 0, 1, 0, 1, 0, off, 0, 1);
+  if (!contact) return Infinity;
 
-  const rx = -oc;
-  const ry = 0;
-  const rz = off;
-  const bi = 0.4 * ballM;
-  const kb = 3.5 / ballM;
+  const { rx, ry, rz } = contact;
+  const bi = SPHERE_INERTIA_COEFF * ballM;
+  const kb = 1 / ballM + 1 / bi;
   const ke = 1 / PHYS.cueEndMass;
   const kd = 1 / PHYS.cueMass - ke;
 

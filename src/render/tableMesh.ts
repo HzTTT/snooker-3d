@@ -8,6 +8,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
+import { CHALK_CUBE_SIZE } from '../../shared/constants.ts';
 import { getTableGeometry } from '../../shared/table.ts';
 import type { Cushion, JawEnd, Pocket, TableGeo } from '../../shared/table.ts';
 import { TABLE_SPECS } from '../../shared/variants.ts';
@@ -477,7 +478,6 @@ function addBadgePlaque(
   badges.push(face);
 }
 
-const CHALK_CUBE_SIZE = 0.023;
 const CHALK_CUBE_HALF = CHALK_CUBE_SIZE * 0.5;
 const CHALK_CUP_RADIUS = 0.0086;
 const CHALK_CUP_DEPTH = 0.0044;

@@ -8,7 +8,9 @@
 export const BALL_R = 0.02625; // 52.5 mm snooker ball
 export const BALL_D = 2 * BALL_R;
 export const BALL_M = 0.142;
-export const BALL_I = 0.4 * BALL_M * BALL_R * BALL_R;
+/** Solid-sphere moment-of-inertia coefficient (2/5). */
+export const SPHERE_INERTIA_COEFF = 0.4;
+export const BALL_I = SPHERE_INERTIA_COEFF * BALL_M * BALL_R * BALL_R;
 export const GRAVITY = 9.81;
 
 // Playing area, measured between cushion noses (full-size 12 ft table).
@@ -37,11 +39,25 @@ export const LEATHER_H = 0.04;
 export const LEATHER_LIP = 0.012;
 /** Bed height above the floor. */
 export const BED_HEIGHT = 0.86;
+/** Canonical room floor Y coordinate relative to the bed plane (`y = 0`). */
+export const FLOOR_Y = -BED_HEIGHT;
+/** Canonical billiard chalk cube edge length in metres (23 mm). */
+export const CHALK_CUBE_SIZE = 0.023;
 
 // Room (physics only needs the floor and the walls for balls that leave the table).
 export const ROOM_HX = 5.2;
 export const ROOM_HZ = 3.9;
 export const ROOM_H = 3.1;
+
+/** Wall sconce light world positions `[x, y, z]` shared between room lighting and analytic wall shaders. */
+export const WALL_SCONCE_Y = 1.02;
+export const WALL_SCONCE_Z_INSET = 0.22;
+export const WALL_SCONCE_SPOTS: readonly (readonly [number, number, number])[] = [
+  [-1.35, WALL_SCONCE_Y, -(ROOM_HZ - WALL_SCONCE_Z_INSET)],
+  [1.35, WALL_SCONCE_Y, -(ROOM_HZ - WALL_SCONCE_Z_INSET)],
+  [-2.7, WALL_SCONCE_Y, ROOM_HZ - WALL_SCONCE_Z_INSET],
+  [2.7, WALL_SCONCE_Y, ROOM_HZ - WALL_SCONCE_Z_INSET],
+];
 
 // Markings.
 export const BAULK_X = -HL + 0.737;

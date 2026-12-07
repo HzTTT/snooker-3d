@@ -1,11 +1,12 @@
 import * as THREE from 'three';
 
 import { BALL_R } from '../../shared/constants.ts';
-import { CUE_BUTT_R, CUE_LENGTH, CUE_TIP_R } from '../../shared/cue.ts';
+import { CUE_BUTT_R, CUE_LENGTH, CUE_TIP_R, computeCueTipContact } from '../../shared/cue.ts';
 import { getCueStyle } from '../../shared/progression.ts';
 import type { CueStyleId } from '../../shared/progression.ts';
 import { acquireCueSurfaceMaps } from './cueMaps.ts';
 import type { MaterialTier } from './engine.ts';
+import { clamp01 } from './kinematicsMath.ts';
 import { applyCueShaderPatch } from './materials.ts';
 
 export type CueLightingContext = 'room' | 'studio';
@@ -18,7 +19,6 @@ const SHAFT_SPAN = CUE_LENGTH - SHAFT_START;
 const RADIAL_SEGMENTS = 40;
 const UP = new THREE.Vector3(0, 1, 0);
 
-const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
 const radiusAt = (s: number): number => CUE_TIP_R + (CUE_BUTT_R - CUE_TIP_R) * (s / CUE_LENGTH);
 const sFromVNorm = (vNorm: number): number => SHAFT_START + vNorm * SHAFT_SPAN;
 
@@ -867,14 +867,21 @@ export class CueView {
   }
 
   private computePose(p: CuePose, outTip: THREE.Vector3, outDir: THREE.Vector3): void {
-    const ce = Math.cos(p.el), se = Math.sin(p.el);
-    const oc = Math.sqrt(Math.max(0, 1 - p.oa * p.oa - p.ob * p.ob));
-    outDir.set(ce * p.dx, -se, ce * p.dz).normalize();
-    const r = this.ballR;
-    const px = p.x + r * (-p.oa * p.dz + p.ob * se * p.dx - oc * outDir.x);
-    const py = r + r * (p.ob * ce - oc * outDir.y) + (p.lift ?? 0);
-    const pz = p.z + r * (p.oa * p.dx + p.ob * se * p.dz - oc * outDir.z);
-    outTip.set(px - outDir.x * p.pull, py - outDir.y * p.pull, pz - outDir.z * p.pull);
+    const ce = Math.cos(p.el);
+    const se = Math.sin(p.el);
+    const contact = computeCueTipContact(p.x, p.z, p.dx, p.dz, ce, se, p.oa, p.ob, this.ballR);
+    if (contact) {
+      outDir.set(contact.dirX, contact.dirY, contact.dirZ);
+      const py = contact.py + (p.lift ?? 0);
+      outTip.set(
+        contact.px - contact.dirX * p.pull,
+        py - contact.dirY * p.pull,
+        contact.pz - contact.dirZ * p.pull,
+      );
+      return;
+    }
+    outDir.set(1, 0, 0);
+    outTip.set(p.x - this.ballR - p.pull, this.ballR + (p.lift ?? 0), p.z);
   }
 
   private applyTipSurfaceAppearance(): void {
