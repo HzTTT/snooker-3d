@@ -1274,6 +1274,7 @@ function rebaseServerTimestampToLocal(serverTs: number, serverNow?: number): num
 }
 
 const SESSION_KEY = 'snooker_online_seat';
+const SAVED_ROOM_CODE_RE = /^[A-Z0-9]{5}$/;
 
 interface StoredSeat {
   code: string;
@@ -1288,7 +1289,16 @@ export function loadSavedOnlineSeat(): StoredSeat | null {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== 'object' || parsed === null) return null;
     const rec = parsed as Record<string, unknown>;
-    if (typeof rec.code === 'string' && typeof rec.token === 'string' && typeof rec.name === 'string') {
+    if (
+      typeof rec.code === 'string' &&
+      SAVED_ROOM_CODE_RE.test(rec.code) &&
+      typeof rec.token === 'string' &&
+      rec.token.length > 0 &&
+      rec.token.length <= 128 &&
+      typeof rec.name === 'string' &&
+      rec.name.length > 0 &&
+      rec.name.length <= 64
+    ) {
       return { code: rec.code, token: rec.token, name: rec.name };
     }
     return null;

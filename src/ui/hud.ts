@@ -1851,7 +1851,7 @@ export class Hud {
 
     const rejoinHtml = savedRoomCode
       ? `<div class="rejoin-strip">
-           <span>未结束联机房间 <strong>${savedRoomCode}</strong></span>
+           <span>未结束联机房间 <strong>${escapeHtml(savedRoomCode)}</strong></span>
            <button class="ui-btn ui-btn--sm ui-btn--primary" data-act="rejoin">立即重连</button>
          </div>`
       : '';
@@ -2189,7 +2189,7 @@ export class Hud {
     this.setHtml(this.lobbyEl, `
       <div class="lobby-card">
         <div class="brand-eyebrow">${eyebrow}</div>
-        <div class="room-code">${st.roomCode || '-----'}</div>
+        <div class="room-code">${escapeHtml(st.roomCode || '-----')}</div>
         <p class="modal-desc">${desc}</p>
         ${handicapLine}
         <div class="seat-list">${seatRows.join('')}</div>
