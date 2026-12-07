@@ -11,6 +11,130 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 export const VIEWMODEL_LAYER = 1;
 const VIEWMODEL_FOV = 46;
 
+export interface RendererStateOverrides {
+  /** Override `scene.background` for the duration of `fn` (`null` suppresses full-screen background clear). */
+  readonly background?: THREE.Color | THREE.Texture | THREE.CubeTexture | null;
+  readonly autoClear?: boolean;
+  readonly renderTarget?: THREE.WebGLRenderTarget | null;
+  readonly clearColor?: THREE.ColorRepresentation;
+  readonly clearAlpha?: number;
+  readonly shadowMapEnabled?: boolean;
+  readonly scissorTest?: boolean;
+}
+
+export interface OverlayPassOptions {
+  readonly renderTarget?: THREE.WebGLRenderTarget | null;
+  readonly clearColor?: THREE.ColorRepresentation;
+  readonly clearAlpha?: number;
+  /** Clear color buffer alongside depth buffer (for offscreen overlay targets). */
+  readonly clearColorBuffer?: boolean;
+}
+
+export type EngineResizeListener = (dpr: number, width: number, height: number) => void;
+
+/**
+ * RAII guard for WebGLRenderer + Scene state mutations.
+ * Captures and unconditionally restores `scene.background`, `autoClear`, `renderTarget`,
+ * `clearColor`/`clearAlpha`, `shadowMap.enabled`, and (when supported) viewport/scissor state in `finally`.
+ */
+export function withRendererState<T>(
+  renderer: THREE.WebGLRenderer,
+  scene: THREE.Scene | null,
+  overrides: RendererStateOverrides,
+  fn: () => T,
+): T {
+  const prevBg = scene ? scene.background : null;
+  const prevAutoClear = renderer.autoClear;
+  const prevRenderTarget = renderer.getRenderTarget();
+  const prevClearColor = new THREE.Color();
+  renderer.getClearColor(prevClearColor);
+  const prevClearAlpha = renderer.getClearAlpha();
+  const prevShadowEnabled = renderer.shadowMap.enabled;
+
+  const hasViewport = typeof renderer.getViewport === 'function' && typeof renderer.setViewport === 'function';
+  const hasScissor =
+    typeof renderer.getScissor === 'function'
+    && typeof renderer.setScissor === 'function'
+    && typeof renderer.getScissorTest === 'function'
+    && typeof renderer.setScissorTest === 'function';
+  const prevViewport = hasViewport ? new THREE.Vector4() : null;
+  const prevScissor = hasScissor ? new THREE.Vector4() : null;
+  let prevScissorTest = false;
+  if (prevViewport) renderer.getViewport(prevViewport);
+  if (prevScissor) {
+    renderer.getScissor(prevScissor);
+    prevScissorTest = renderer.getScissorTest();
+  }
+
+  try {
+    if (scene && 'background' in overrides) {
+      scene.background = overrides.background ?? null;
+    }
+    if (overrides.autoClear !== undefined) {
+      renderer.autoClear = overrides.autoClear;
+    }
+    if ('renderTarget' in overrides) {
+      renderer.setRenderTarget(overrides.renderTarget ?? null);
+    }
+    if (overrides.clearColor !== undefined || overrides.clearAlpha !== undefined) {
+      renderer.setClearColor(
+        overrides.clearColor ?? prevClearColor,
+        overrides.clearAlpha ?? prevClearAlpha,
+      );
+    }
+    if (overrides.shadowMapEnabled !== undefined) {
+      renderer.shadowMap.enabled = overrides.shadowMapEnabled;
+    }
+    if (overrides.scissorTest !== undefined && hasScissor) {
+      renderer.setScissorTest(overrides.scissorTest);
+    }
+    return fn();
+  } finally {
+    if (scene) {
+      scene.background = prevBg;
+    }
+    renderer.setRenderTarget(prevRenderTarget);
+    if (prevViewport) {
+      renderer.setViewport(prevViewport);
+    }
+    if (prevScissor) {
+      renderer.setScissor(prevScissor);
+      renderer.setScissorTest(prevScissorTest);
+    }
+    renderer.setClearColor(prevClearColor, prevClearAlpha);
+    renderer.shadowMap.enabled = prevShadowEnabled;
+    renderer.autoClear = prevAutoClear;
+  }
+}
+
+/**
+ * Renders an overlay pass (e.g., first-person viewmodel) without wiping the underlying world framebuffer.
+ * Always suppresses `scene.background = null`, sets `autoClear = false`, clears depth (and optional color),
+ * and restores all renderer/scene state in `finally`.
+ */
+export function renderOverlayPass(
+  renderer: THREE.WebGLRenderer,
+  scene: THREE.Scene,
+  camera: THREE.Camera,
+  options?: OverlayPassOptions,
+): void {
+  const overrides: RendererStateOverrides = {
+    background: null,
+    autoClear: false,
+    ...(options && 'renderTarget' in options ? { renderTarget: options.renderTarget } : {}),
+    ...(options?.clearColor !== undefined ? { clearColor: options.clearColor } : {}),
+    ...(options?.clearAlpha !== undefined ? { clearAlpha: options.clearAlpha } : {}),
+  };
+  withRendererState(renderer, scene, overrides, () => {
+    if (options?.clearColorBuffer) {
+      renderer.clear(true, true, false);
+    } else {
+      renderer.clearDepth();
+    }
+    renderer.render(scene, camera);
+  });
+}
+
 const VIEWMODEL_COMPOSITE_SHADER = {
   uniforms: {
     tWorld: { value: null as THREE.Texture | null },
@@ -35,14 +159,13 @@ const VIEWMODEL_COMPOSITE_SHADER = {
   `,
 };
 
-class ViewmodelPass extends Pass {
+export class ViewmodelPass extends Pass {
   private readonly isActive: () => boolean;
   private readonly getScene: () => THREE.Scene | null;
   private readonly getViewmodelCamera: () => THREE.PerspectiveCamera;
   private readonly vmTarget: THREE.WebGLRenderTarget;
   private readonly compositeMat: THREE.ShaderMaterial;
   private readonly fsQuad: FullScreenQuad;
-  private readonly oldClearColor = new THREE.Color();
 
   constructor(
     samples: number,
@@ -89,31 +212,27 @@ class ViewmodelPass extends Pass {
     }
     this.needsSwap = true;
 
-    const prevBg = scene.background;
-    const prevAutoClear = renderer.autoClear;
-    const prevClearAlpha = renderer.getClearAlpha();
-    renderer.getClearColor(this.oldClearColor);
+    renderOverlayPass(renderer, scene, this.getViewmodelCamera(), {
+      renderTarget: this.vmTarget,
+      clearColor: 0x000000,
+      clearAlpha: 0,
+      clearColorBuffer: true,
+    });
 
-    try {
-      scene.background = null;
-      renderer.autoClear = false;
-      renderer.setRenderTarget(this.vmTarget);
-      renderer.setClearColor(0x000000, 0);
-      renderer.clear(true, true, false);
-      renderer.render(scene, this.getViewmodelCamera());
-
-      scene.background = prevBg;
-      renderer.setClearColor(this.oldClearColor, prevClearAlpha);
-      this.compositeMat.uniforms.tWorld.value = readBuffer.texture;
-      this.compositeMat.uniforms.tViewmodel.value = this.vmTarget.texture;
-      renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
-      renderer.clear(true, false, false);
-      this.fsQuad.render(renderer);
-    } finally {
-      scene.background = prevBg;
-      renderer.setClearColor(this.oldClearColor, prevClearAlpha);
-      renderer.autoClear = prevAutoClear;
-    }
+    withRendererState(
+      renderer,
+      null,
+      {
+        autoClear: false,
+        renderTarget: this.renderToScreen ? null : writeBuffer,
+      },
+      () => {
+        this.compositeMat.uniforms.tWorld.value = readBuffer.texture;
+        this.compositeMat.uniforms.tViewmodel.value = this.vmTarget.texture;
+        renderer.clear(true, false, false);
+        this.fsQuad.render(renderer);
+      },
+    );
   }
 
   override dispose(): void {
@@ -221,13 +340,19 @@ export class Engine {
   private lastTriangles = 0;
   private contextLost = false;
   private contextListener: ((lost: boolean) => void) | null = null;
+  private readonly resizeListeners = new Set<EngineResizeListener>();
 
-  constructor(canvas: HTMLCanvasElement, antialias = false, powerPreference?: WebGLPowerPreference) {
+  constructor(
+    canvas: HTMLCanvasElement,
+    antialias = false,
+    powerPreference?: WebGLPowerPreference,
+    renderer?: THREE.WebGLRenderer,
+  ) {
     this.canvas = canvas;
     this.viewmodelCamera.layers.set(VIEWMODEL_LAYER);
     const coarsePointer = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
     const pref: WebGLPowerPreference = powerPreference ?? (coarsePointer ? 'default' : 'high-performance');
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias, powerPreference: pref, stencil: false });
+    this.renderer = renderer ?? new THREE.WebGLRenderer({ canvas, antialias, powerPreference: pref, stencil: false });
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = true;
@@ -253,6 +378,17 @@ export class Engine {
 
   setContextListener(cb: ((lost: boolean) => void) | null): void {
     this.contextListener = cb;
+  }
+
+  /**
+   * Registers a callback invoked whenever DPR or canvas dimensions update (`setup()` and `resize()`).
+   * Returns an unsubscribe function.
+   */
+  onResize(listener: EngineResizeListener): () => void {
+    this.resizeListeners.add(listener);
+    return () => {
+      this.resizeListeners.delete(listener);
+    };
   }
 
   get isContextLost(): boolean {
@@ -317,7 +453,7 @@ export class Engine {
   resize(): void {
     const w = Math.max(1, this.canvas.clientWidth);
     const h = Math.max(1, this.canvas.clientHeight);
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
     const coarsePointer = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
     const q = this.quality;
     let ratio: number;
@@ -334,6 +470,9 @@ export class Engine {
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
     }
+    for (const listener of this.resizeListeners) {
+      listener(ratio, w, h);
+    }
   }
 
   render(): void {
@@ -347,17 +486,7 @@ export class Engine {
         this.renderer.render(this.scene, this.camera);
         if (this.viewmodelActive) {
           this.syncViewmodelCamera();
-          const prevAutoClear = this.renderer.autoClear;
-          const prevBg = this.scene.background;
-          try {
-            this.scene.background = null;
-            this.renderer.autoClear = false;
-            this.renderer.clearDepth();
-            this.renderer.render(this.scene, this.viewmodelCamera);
-          } finally {
-            this.scene.background = prevBg;
-            this.renderer.autoClear = prevAutoClear;
-          }
+          renderOverlayPass(this.renderer, this.scene, this.viewmodelCamera);
         }
       }
       this.lastDrawCalls = this.renderer.info.render.calls;

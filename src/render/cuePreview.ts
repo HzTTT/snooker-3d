@@ -4,6 +4,7 @@ import { CUE_LENGTH } from '../../shared/cue.ts';
 import { CUE_STYLES } from '../../shared/progression.ts';
 import type { CueStyleId, CueVisualPattern } from '../../shared/progression.ts';
 import { CueView } from './cueMesh.ts';
+import { withRendererState } from './engine.ts';
 import type { MaterialTier } from './engine.ts';
 
 export type CuePreviewMap = Readonly<Partial<Record<CueStyleId, string>>>;
@@ -325,152 +326,139 @@ export class CuePreviewBaker {
     const scratch = this.acquireScratch(cfg.width, cfg.height);
     if (!scratch) return this.cache;
 
-    const prevTarget = this.renderer.getRenderTarget();
-    const prevClearColor = new THREE.Color();
-    this.renderer.getClearColor(prevClearColor);
-    const prevClearAlpha = this.renderer.getClearAlpha();
-    const prevViewport = new THREE.Vector4();
-    this.renderer.getViewport(prevViewport);
-    const prevScissor = new THREE.Vector4();
-    this.renderer.getScissor(prevScissor);
-    const prevScissorTest = this.renderer.getScissorTest();
-    const prevShadowEnabled = this.renderer.shadowMap.enabled;
-    const prevAutoClear = this.renderer.autoClear;
+    return withRendererState(
+      this.renderer,
+      null,
+      { shadowMapEnabled: false, autoClear: true, scissorTest: false },
+      () => {
+        let studioEnv: THREE.WebGLRenderTarget | null = null;
+        let hdrTarget: THREE.WebGLRenderTarget | null = null;
+        let ldrTarget: THREE.WebGLRenderTarget | null = null;
+        let cue: CueView | null = null;
+        let quadGeo: THREE.PlaneGeometry | null = null;
+        let quadMat: THREE.ShaderMaterial | null = null;
 
-    let studioEnv: THREE.WebGLRenderTarget | null = null;
-    let hdrTarget: THREE.WebGLRenderTarget | null = null;
-    let ldrTarget: THREE.WebGLRenderTarget | null = null;
-    let cue: CueView | null = null;
-    let quadGeo: THREE.PlaneGeometry | null = null;
-    let quadMat: THREE.ShaderMaterial | null = null;
+        try {
+          studioEnv = buildStudioPmrem(this.renderer, cfg.envSize);
 
-    try {
-      studioEnv = buildStudioPmrem(this.renderer, cfg.envSize);
+          const useHalfFloat = supportsHalfFloatRenderTarget(this.renderer);
+          const isWebGL2 = Boolean(this.renderer.capabilities?.isWebGL2);
+          const maxSamples = this.renderer.capabilities?.maxSamples ?? 4;
+          const samples = useHalfFloat && isWebGL2 ? Math.min(4, maxSamples) : 0;
 
-      const useHalfFloat = supportsHalfFloatRenderTarget(this.renderer);
-      const isWebGL2 = Boolean(this.renderer.capabilities?.isWebGL2);
-      const maxSamples = this.renderer.capabilities?.maxSamples ?? 4;
-      const samples = useHalfFloat && isWebGL2 ? Math.min(4, maxSamples) : 0;
+          hdrTarget = new THREE.WebGLRenderTarget(cfg.width, cfg.height, {
+            type: useHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
+            samples,
+            minFilter: THREE.NearestFilter,
+            magFilter: THREE.NearestFilter,
+            generateMipmaps: false,
+          });
 
-      hdrTarget = new THREE.WebGLRenderTarget(cfg.width, cfg.height, {
-        type: useHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
-        samples,
-        minFilter: THREE.NearestFilter,
-        magFilter: THREE.NearestFilter,
-        generateMipmaps: false,
-      });
+          ldrTarget = new THREE.WebGLRenderTarget(cfg.width, cfg.height, {
+            type: THREE.UnsignedByteType,
+            depthBuffer: false,
+            stencilBuffer: false,
+            minFilter: THREE.NearestFilter,
+            magFilter: THREE.NearestFilter,
+            generateMipmaps: false,
+          });
 
-      ldrTarget = new THREE.WebGLRenderTarget(cfg.width, cfg.height, {
-        type: THREE.UnsignedByteType,
-        depthBuffer: false,
-        stencilBuffer: false,
-        minFilter: THREE.NearestFilter,
-        magFilter: THREE.NearestFilter,
-        generateMipmaps: false,
-      });
+          const previewScene = new THREE.Scene();
 
-      const previewScene = new THREE.Scene();
+          const keyLight = new THREE.DirectionalLight(0xfff5e4, 1.85);
+          keyLight.position.set(0.4, 2.2, 2.6);
+          const rimLight = new THREE.DirectionalLight(0xd8e8ff, 0.85);
+          rimLight.position.set(-0.8, 1.9, -2.4);
+          const bounceLight = new THREE.DirectionalLight(0xc99c68, 0.45);
+          bounceLight.position.set(0.2, -1.8, 1.6);
+          const hemiLight = new THREE.HemisphereLight(0xd8d2c6, 0x26201a, 0.35);
+          previewScene.add(keyLight, rimLight, bounceLight, hemiLight);
 
-      const keyLight = new THREE.DirectionalLight(0xfff5e4, 1.85);
-      keyLight.position.set(0.4, 2.2, 2.6);
-      const rimLight = new THREE.DirectionalLight(0xd8e8ff, 0.85);
-      rimLight.position.set(-0.8, 1.9, -2.4);
-      const bounceLight = new THREE.DirectionalLight(0xc99c68, 0.45);
-      bounceLight.position.set(0.2, -1.8, 1.6);
-      const hemiLight = new THREE.HemisphereLight(0xd8d2c6, 0x26201a, 0.35);
-      previewScene.add(keyLight, rimLight, bounceLight, hemiLight);
+          const pivot = new THREE.Group();
+          pivot.rotation.z = -Math.PI / 2;
+          pivot.position.set(CUE_LENGTH * 0.5, 0, 0);
+          previewScene.add(pivot);
 
-      const pivot = new THREE.Group();
-      pivot.rotation.z = -Math.PI / 2;
-      pivot.position.set(CUE_LENGTH * 0.5, 0, 0);
-      previewScene.add(pivot);
+          cue = new CueView(cfg.previewTier, cfg.previewScale, 'classic', 'studio', PREVIEW_RADIAL_SCALE);
+          cue.group.visible = true;
+          pivot.add(cue.group);
 
-      cue = new CueView(cfg.previewTier, cfg.previewScale, 'classic', 'studio', PREVIEW_RADIAL_SCALE);
-      cue.group.visible = true;
-      pivot.add(cue.group);
+          const frustum = computeCuePreviewFrustum(cfg.width, cfg.height);
+          const camera = new THREE.OrthographicCamera(
+            frustum.left,
+            frustum.right,
+            frustum.top,
+            frustum.bottom,
+            0.05,
+            10,
+          );
+          camera.position.set(PREVIEW_CAMERA_POS[0], PREVIEW_CAMERA_POS[1], PREVIEW_CAMERA_POS[2]);
+          camera.lookAt(0, 0, 0);
+          camera.updateProjectionMatrix();
 
-      const frustum = computeCuePreviewFrustum(cfg.width, cfg.height);
-      const camera = new THREE.OrthographicCamera(
-        frustum.left,
-        frustum.right,
-        frustum.top,
-        frustum.bottom,
-        0.05,
-        10,
-      );
-      camera.position.set(PREVIEW_CAMERA_POS[0], PREVIEW_CAMERA_POS[1], PREVIEW_CAMERA_POS[2]);
-      camera.lookAt(0, 0, 0);
-      camera.updateProjectionMatrix();
+          const postScene = new THREE.Scene();
+          const postCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+          quadGeo = new THREE.PlaneGeometry(2, 2);
+          quadMat = new THREE.ShaderMaterial({
+            uniforms: {
+              uMap: { value: hdrTarget.texture },
+              uExposure: { value: PREVIEW_TONE_EXPOSURE },
+            },
+            vertexShader: TONEMAP_VERT,
+            fragmentShader: TONEMAP_FRAG,
+            depthTest: false,
+            depthWrite: false,
+            transparent: false,
+            blending: THREE.NoBlending,
+            toneMapped: false,
+          });
+          postScene.add(new THREE.Mesh(quadGeo, quadMat));
 
-      const postScene = new THREE.Scene();
-      const postCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-      quadGeo = new THREE.PlaneGeometry(2, 2);
-      quadMat = new THREE.ShaderMaterial({
-        uniforms: {
-          uMap: { value: hdrTarget.texture },
-          uExposure: { value: PREVIEW_TONE_EXPOSURE },
-        },
-        vertexShader: TONEMAP_VERT,
-        fragmentShader: TONEMAP_FRAG,
-        depthTest: false,
-        depthWrite: false,
-        transparent: false,
-        blending: THREE.NoBlending,
-        toneMapped: false,
-      });
-      postScene.add(new THREE.Mesh(quadGeo, quadMat));
+          this.renderer.shadowMap.enabled = false;
+          this.renderer.autoClear = true;
+          this.renderer.setScissorTest(false);
 
-      this.renderer.shadowMap.enabled = false;
-      this.renderer.autoClear = true;
-      this.renderer.setScissorTest(false);
+          const baked: Partial<Record<CueStyleId, string>> = {};
+          for (const style of CUE_STYLES) {
+            if (gl?.isContextLost?.()) return this.cache;
+            cue.setStyle(style.id);
+            cue.group.rotation.y = computeCuePreviewRollAngle(style.visual.pattern);
+            for (const m of cue.getEnvMaterials()) {
+              m.envMap = studioEnv.texture;
+              m.needsUpdate = true;
+            }
 
-      const baked: Partial<Record<CueStyleId, string>> = {};
-      for (const style of CUE_STYLES) {
-        if (gl?.isContextLost?.()) return this.cache;
-        cue.setStyle(style.id);
-        cue.group.rotation.y = computeCuePreviewRollAngle(style.visual.pattern);
-        for (const m of cue.getEnvMaterials()) {
-          m.envMap = studioEnv.texture;
-          m.needsUpdate = true;
+            this.renderer.setRenderTarget(hdrTarget);
+            this.renderer.setClearColor(0x000000, 0);
+            this.renderer.clear(true, true, false);
+            this.renderer.render(previewScene, camera);
+
+            this.renderer.setRenderTarget(ldrTarget);
+            this.renderer.setClearColor(0x000000, 0);
+            this.renderer.clear(true, false, false);
+            this.renderer.render(postScene, postCamera);
+
+            this.renderer.readRenderTargetPixels(ldrTarget, 0, 0, cfg.width, cfg.height, scratch.pixels);
+            flipRgbaRowsVertically(scratch.pixels, scratch.imageData.data, cfg.width, cfg.height);
+            scratch.ctx.putImageData(scratch.imageData, 0, 0);
+            baked[style.id] = scratch.canvas.toDataURL('image/png');
+          }
+
+          if (!gl?.isContextLost?.()) {
+            this.cache = baked;
+            this.cacheKey = key;
+          }
+          return this.cache;
+        } finally {
+          cue?.dispose();
+          studioEnv?.dispose();
+          hdrTarget?.dispose();
+          ldrTarget?.dispose();
+          quadGeo?.dispose();
+          quadMat?.dispose();
         }
-
-        this.renderer.setRenderTarget(hdrTarget);
-        this.renderer.setClearColor(0x000000, 0);
-        this.renderer.clear(true, true, false);
-        this.renderer.render(previewScene, camera);
-
-        this.renderer.setRenderTarget(ldrTarget);
-        this.renderer.setClearColor(0x000000, 0);
-        this.renderer.clear(true, false, false);
-        this.renderer.render(postScene, postCamera);
-
-        this.renderer.readRenderTargetPixels(ldrTarget, 0, 0, cfg.width, cfg.height, scratch.pixels);
-        flipRgbaRowsVertically(scratch.pixels, scratch.imageData.data, cfg.width, cfg.height);
-        scratch.ctx.putImageData(scratch.imageData, 0, 0);
-        baked[style.id] = scratch.canvas.toDataURL('image/png');
-      }
-
-      if (!gl?.isContextLost?.()) {
-        this.cache = baked;
-        this.cacheKey = key;
-      }
-      return this.cache;
-    } finally {
-      cue?.dispose();
-      studioEnv?.dispose();
-      hdrTarget?.dispose();
-      ldrTarget?.dispose();
-      quadGeo?.dispose();
-      quadMat?.dispose();
-
-      this.renderer.setRenderTarget(prevTarget);
-      this.renderer.setViewport(prevViewport);
-      this.renderer.setScissor(prevScissor);
-      this.renderer.setScissorTest(prevScissorTest);
-      this.renderer.setClearColor(prevClearColor, prevClearAlpha);
-      this.renderer.shadowMap.enabled = prevShadowEnabled;
-      this.renderer.autoClear = prevAutoClear;
-    }
+      },
+    );
   }
 
   private acquireScratch(

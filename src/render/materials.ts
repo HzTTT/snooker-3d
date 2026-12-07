@@ -11,6 +11,7 @@ import { MAX_BALLS, TABLE_SPECS, VARIANTS } from '../../shared/variants.ts';
 import type { ClothTheme, VariantSpec } from '../../shared/variants.ts';
 import { acquireCueSurfaceMaps, isSharedCueTexture } from './cueMaps.ts';
 import type { MaterialTier } from './engine.ts';
+import { composeMaterialShader } from './shaderComposer.ts';
 import {
   ballTexture, brushedGoldTextures, carpetTextures, clothTextures, joyBadgeTexture, lacquerTextures,
   leatherNormal, wallpaperTexture, woodTextures,
@@ -173,14 +174,17 @@ export function clothMaterial(
     if (!sharedTex) tex.normalMap?.dispose();
     const m = new THREE.MeshLambertMaterial({ color: palette.fast, map: tex.map, side });
     if (markings) {
-      m.onBeforeCompile = (shader) => {
-        Object.assign(shader.uniforms, clothUniforms);
-        patchVertex(shader);
-        shader.fragmentShader = shader.fragmentShader
-          .replace('#include <common>', `#include <common>\nvarying vec3 vWp;\n${CLOTH_MARKINGS_PARS}`)
-          .replace('#include <color_fragment>', `#include <color_fragment>\n${CLOTH_MARKINGS}`);
-      };
-      m.customProgramCacheKey = () => 'clothFast1';
+      composeMaterialShader(m, {
+        patchId: 'cloth-fast-markings',
+        glslKey: { kind: 'clothFast', markings: true },
+        apply: (shader) => {
+          Object.assign(shader.uniforms, clothUniforms);
+          patchVertex(shader);
+          shader.fragmentShader = shader.fragmentShader
+            .replace('#include <common>', `#include <common>\nvarying vec3 vWp;\n${CLOTH_MARKINGS_PARS}`)
+            .replace('#include <color_fragment>', `#include <color_fragment>\n${CLOTH_MARKINGS}`);
+        },
+      });
     }
     return m;
   }
@@ -194,26 +198,29 @@ export function clothMaterial(
       normalScale: new THREE.Vector2(0.55, 0.55),
       side,
     });
-    m.onBeforeCompile = (shader) => {
-      shader.uniforms.uClothSheen = { value: sheenCol };
-      if (markings) Object.assign(shader.uniforms, clothUniforms);
-      patchVertex(shader);
-      shader.fragmentShader = shader.fragmentShader
-        .replace(
-          '#include <common>',
-          `#include <common>\nvarying vec3 vWp;\nuniform vec3 uClothSheen;\n${markings ? CLOTH_MARKINGS_PARS : ''}`,
-        )
-        .replace(
-          '#include <color_fragment>',
-          /* glsl */ `#include <color_fragment>
+    composeMaterialShader(m, {
+      patchId: 'cloth-standard',
+      glslKey: { kind: 'clothStd', markings },
+      apply: (shader) => {
+        shader.uniforms.uClothSheen = { value: sheenCol };
+        if (markings) Object.assign(shader.uniforms, clothUniforms);
+        patchVertex(shader);
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>\nvarying vec3 vWp;\nuniform vec3 uClothSheen;\n${markings ? CLOTH_MARKINGS_PARS : ''}`,
+          )
+          .replace(
+            '#include <color_fragment>',
+            /* glsl */ `#include <color_fragment>
           float b1 = sin(vWp.x * 2.17 + sin(vWp.z * 1.93)) * 0.5 + 0.5;
           float b2 = sin(vWp.z * 3.41 - vWp.x * 1.37 + b1 * 1.4) * 0.5 + 0.5;
           diffuseColor.rgb *= 0.90 + 0.11 * b1 + 0.07 * b2;
           ${markings ? CLOTH_MARKINGS : ''}`,
-        )
-        .replace(
-          '#include <lights_fragment_end>',
-          /* glsl */ `#include <lights_fragment_end>
+          )
+          .replace(
+            '#include <lights_fragment_end>',
+            /* glsl */ `#include <lights_fragment_end>
           {
             ${markings ? `
             vec2 dEdge = max(uTableHalf - abs(vWp.xz), vec2(0.0));
@@ -227,10 +234,10 @@ export function clothMaterial(
             reflectedLight.directDiffuse += uClothSheen * (directLum * velvet * 0.44);
             reflectedLight.indirectDiffuse += uClothSheen * (indirectLum * velvet * 0.34);
           }`,
-        )
-        .replace('#include <opaque_fragment>', limitRadiance(12));
-    };
-    m.customProgramCacheKey = () => `clothStd${markings ? 1 : 0}`;
+          )
+          .replace('#include <opaque_fragment>', limitRadiance(12));
+      },
+    });
     return m;
   }
 
@@ -247,33 +254,36 @@ export function clothMaterial(
     envMapIntensity: 1,
     side,
   });
-  m.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, shared);
-    if (markings) Object.assign(shader.uniforms, clothUniforms);
-    patchVertex(shader);
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${COMMON_PARS}\n${markings ? CLOTH_MARKINGS_PARS : ''}`)
-      .replace(
-        '#include <color_fragment>',
-        /* glsl */ `#include <color_fragment>
+  composeMaterialShader(m, {
+    patchId: 'cloth-physical',
+    glslKey: { kind: 'clothPhys', markings },
+    apply: (shader) => {
+      Object.assign(shader.uniforms, shared);
+      if (markings) Object.assign(shader.uniforms, clothUniforms);
+      patchVertex(shader);
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', `#include <common>\n${COMMON_PARS}\n${markings ? CLOTH_MARKINGS_PARS : ''}`)
+        .replace(
+          '#include <color_fragment>',
+          /* glsl */ `#include <color_fragment>
         // Slow variation across the bed: brushing, wear, chalk.
         float lf = texture2D(map, vWp.xz * 0.61 + 0.13).g;
         float lf2 = texture2D(map, vWp.zx * 0.173 + 0.41).g;
         diffuseColor.rgb *= 0.86 + 0.17 * lf + 0.1 * lf2;
         ${markings ? CLOTH_MARKINGS : ''}`,
-      )
-      .replace(
-        '#include <lights_fragment_end>',
-        /* glsl */ `#include <lights_fragment_end>
+        )
+        .replace(
+          '#include <lights_fragment_end>',
+          /* glsl */ `#include <lights_fragment_end>
         float ballOpen = ballOcclusion(vWp, inverseTransformDirection(geometryNormal, viewMatrix));
         reflectedLight.indirectDiffuse *= ballOpen;
         reflectedLight.indirectSpecular *= ballOpen;
         sheenSpecularIndirect *= ballOpen;
         reflectedLight.directDiffuse *= mix(1.0, ballOpen, 0.5);`,
-      )
-      .replace('#include <opaque_fragment>', limitRadiance(12));
-  };
-  m.customProgramCacheKey = () => `cloth${markings ? 1 : 0}`;
+        )
+        .replace('#include <opaque_fragment>', limitRadiance(12));
+    },
+  });
   return m;
 }
 
@@ -328,22 +338,25 @@ function makeBallMaterial(color: number, map: THREE.Texture, tier: MaterialTier)
       metalness: 0,
       envMapIntensity: 1.05,
     });
-    m.onBeforeCompile = (shader) => {
-      shader.uniforms.uAmbient = shared.uAmbient;
-      shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\nuniform float uAmbient;')
-        .replace(
-          '#include <lights_fragment_begin>',
-          /* glsl */ `material.specularColor = vec3(0.052);
+    composeMaterialShader(m, {
+      patchId: 'ball-standard',
+      glslKey: { kind: 'ballStd' },
+      apply: (shader) => {
+        shader.uniforms.uAmbient = shared.uAmbient;
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', '#include <common>\nuniform float uAmbient;')
+          .replace(
+            '#include <lights_fragment_begin>',
+            /* glsl */ `material.specularColor = vec3(0.052);
           material.specularColorBlended = vec3(0.052);
           float polish = material.roughness;
           material.roughness = max(polish, 0.2);
           #include <lights_fragment_begin>
           material.roughness = polish;`,
-        )
-        .replace(
-          '#include <lights_fragment_maps>',
-          /* glsl */ `#include <lights_fragment_maps>
+          )
+          .replace(
+            '#include <lights_fragment_maps>',
+            /* glsl */ `#include <lights_fragment_maps>
           vec3 nW = inverseTransformDirection(geometryNormal, viewMatrix);
           vec3 vW = inverseTransformDirection(geometryViewDir, viewMatrix);
           float foot = smoothstep(-1.0, -0.25, nW.y);
@@ -352,15 +365,15 @@ function makeBallMaterial(color: number, map: THREE.Texture, tier: MaterialTier)
             radiance *= mix(0.22, 1.0, smoothstep(-0.95, -0.25, rW.y));
             iblIrradiance *= mix(0.20, 1.0, foot) * uAmbient;
           #endif`,
-        )
-        .replace(
-          '#include <lights_fragment_end>',
-          /* glsl */ `#include <lights_fragment_end>
+          )
+          .replace(
+            '#include <lights_fragment_end>',
+            /* glsl */ `#include <lights_fragment_end>
           reflectedLight.indirectDiffuse *= mix(0.45, 1.0, foot);`,
-        )
-        .replace('#include <opaque_fragment>', limitRadiance(10));
-    };
-    m.customProgramCacheKey = () => 'ballStd';
+          )
+          .replace('#include <opaque_fragment>', limitRadiance(10));
+      },
+    });
     return m;
   }
 
@@ -372,22 +385,25 @@ function makeBallMaterial(color: number, map: THREE.Texture, tier: MaterialTier)
     ior: 1.58,
     envMapIntensity: 1,
   });
-  m.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, shared);
-    patchVertex(shader);
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${COMMON_PARS}\n${BALL_PARS}`)
-      .replace(
-        '#include <lights_fragment_begin>',
-        /* glsl */ `// The lamps are tubes, not points: their highlights are spread as wide as a tube would be.
+  composeMaterialShader(m, {
+    patchId: 'ball-physical',
+    glslKey: { kind: 'ballPhys' },
+    apply: (shader) => {
+      Object.assign(shader.uniforms, shared);
+      patchVertex(shader);
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', `#include <common>\n${COMMON_PARS}\n${BALL_PARS}`)
+        .replace(
+          '#include <lights_fragment_begin>',
+          /* glsl */ `// The lamps are tubes, not points: their highlights are spread as wide as a tube would be.
         float polish = material.roughness;
         material.roughness = max(polish, 0.2);
         #include <lights_fragment_begin>
         material.roughness = polish;`,
-      )
-      .replace(
-        '#include <lights_fragment_maps>',
-        /* glsl */ `#include <lights_fragment_maps>
+        )
+        .replace(
+          '#include <lights_fragment_maps>',
+          /* glsl */ `#include <lights_fragment_maps>
         vec3 nW = inverseTransformDirection(geometryNormal, viewMatrix);
         vec3 vW = inverseTransformDirection(geometryViewDir, viewMatrix);
         // Near its foot the ball sees its own shadow on the cloth instead of the lit bed.
@@ -396,17 +412,17 @@ function makeBallMaterial(color: number, map: THREE.Texture, tier: MaterialTier)
         radiance *= mix(0.25, 1.0, smoothstep(-0.95, -0.3, rW.y));
         vec4 mirrored = traceBalls(vWp, rW);
         radiance = mix(radiance, mirrored.rgb, mirrored.a);`,
-      )
-      .replace(
-        '#include <lights_fragment_end>',
-        /* glsl */ `#include <lights_fragment_end>
+        )
+        .replace(
+          '#include <lights_fragment_end>',
+          /* glsl */ `#include <lights_fragment_end>
         float ballOpen = ballOcclusion(vWp, nW);
         reflectedLight.indirectDiffuse *= ballOpen * mix(0.2, 1.0, foot) * uAmbient;
         reflectedLight.directDiffuse *= mix(1.0, ballOpen, 0.45);`,
-      )
-      .replace('#include <opaque_fragment>', limitRadiance(10));
-  };
-  m.customProgramCacheKey = () => 'ball';
+        )
+        .replace('#include <opaque_fragment>', limitRadiance(10));
+    },
+  });
   return m;
 }
 
@@ -457,21 +473,23 @@ function lit<T extends THREE.MeshStandardMaterial>(m: T, dampDown = false): T {
         #ifdef USE_CLEARCOAT
           clearcoatRadiance = mix(vec3(0.012, 0.010, 0.008), clearcoatRadiance, upMask);
         #endif` : '';
-  m.onBeforeCompile = (shader) => {
-    shader.uniforms.uAmbient = shared.uAmbient;
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uAmbient;')
-      .replace(
-        '#include <lights_fragment_maps>',
-        /* glsl */ `#include <lights_fragment_maps>
+  return composeMaterialShader(m, {
+    patchId: 'lit-ibl',
+    glslKey: { kind: 'lit', dampDown },
+    apply: (shader) => {
+      shader.uniforms.uAmbient = shared.uAmbient;
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform float uAmbient;')
+        .replace(
+          '#include <lights_fragment_maps>',
+          /* glsl */ `#include <lights_fragment_maps>
         #ifdef USE_ENVMAP
           iblIrradiance *= uAmbient;${downClamp}
         #endif`,
-      )
-      .replace('#include <opaque_fragment>', limitRadiance(12));
-  };
-  m.customProgramCacheKey = () => (dampDown ? 'litClamp' : 'lit');
-  return m;
+        )
+        .replace('#include <opaque_fragment>', limitRadiance(12));
+    },
+  });
 }
 
 export interface CueShaderOptions {
@@ -489,51 +507,54 @@ export function applyCueShaderPatch<T extends THREE.MeshStandardMaterial>(
   const hasFiber = fiberSheen > 0;
   const fiberColor = hasFiber ? new THREE.Color(opts.fiberSheenColor ?? 0xffffff) : null;
 
-  m.onBeforeCompile = (shader) => {
-    if (attenuate) {
-      shader.uniforms.uAmbient = shared.uAmbient;
-    }
-    if (hasFiber && fiberColor) {
-      shader.uniforms.uFiberSheen = { value: fiberSheen };
-      shader.uniforms.uFiberSheenColor = { value: fiberColor };
-      shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nvarying vec3 vCueAxisV;')
-        .replace(
-          '#include <project_vertex>',
-          '#include <project_vertex>\nvCueAxisV = normalize((modelViewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);',
+  return composeMaterialShader(m, {
+    patchId: 'cue-surface',
+    glslKey: { kind: 'cue', attenuateIbl: attenuate, fiberSheen: hasFiber },
+    apply: (shader) => {
+      if (attenuate) {
+        shader.uniforms.uAmbient = shared.uAmbient;
+      }
+      if (hasFiber && fiberColor) {
+        shader.uniforms.uFiberSheen = { value: fiberSheen };
+        shader.uniforms.uFiberSheenColor = { value: fiberColor };
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', '#include <common>\nvarying vec3 vCueAxisV;')
+          .replace(
+            '#include <project_vertex>',
+            '#include <project_vertex>\nvCueAxisV = normalize((modelViewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);',
+          );
+      }
+
+      const fragPars: string[] = [];
+      if (attenuate) fragPars.push('uniform float uAmbient;');
+      if (hasFiber) {
+        fragPars.push(
+          'uniform float uFiberSheen;',
+          'uniform vec3 uFiberSheenColor;',
+          'varying vec3 vCueAxisV;',
         );
-    }
+      }
+      if (fragPars.length > 0) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <common>',
+          `#include <common>\n${fragPars.join('\n')}`,
+        );
+      }
 
-    const fragPars: string[] = [];
-    if (attenuate) fragPars.push('uniform float uAmbient;');
-    if (hasFiber) {
-      fragPars.push(
-        'uniform float uFiberSheen;',
-        'uniform vec3 uFiberSheenColor;',
-        'varying vec3 vCueAxisV;',
-      );
-    }
-    if (fragPars.length > 0) {
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <common>',
-        `#include <common>\n${fragPars.join('\n')}`,
-      );
-    }
-
-    if (attenuate) {
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <lights_fragment_maps>',
-        /* glsl */ `#include <lights_fragment_maps>
+      if (attenuate) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <lights_fragment_maps>',
+          /* glsl */ `#include <lights_fragment_maps>
         #ifdef USE_ENVMAP
           iblIrradiance *= uAmbient;
         #endif`,
-      );
-    }
+        );
+      }
 
-    if (hasFiber) {
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <lights_fragment_end>',
-        /* glsl */ `#include <lights_fragment_end>
+      if (hasFiber) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <lights_fragment_end>',
+          /* glsl */ `#include <lights_fragment_end>
         {
           vec3 axisV = normalize(vCueAxisV);
           float tDotV = dot(axisV, geometryViewDir);
@@ -543,18 +564,17 @@ export function applyCueShaderPatch<T extends THREE.MeshStandardMaterial>(
           vec3 litEnergy = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
           reflectedLight.directSpecular += litEnergy * uFiberSheenColor * (uFiberSheen * fiberBand * fresnelPen * grazingLift * 0.55);
         }`,
-      );
-    }
+        );
+      }
 
-    if (attenuate) {
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <opaque_fragment>',
-        limitRadiance(12),
-      );
-    }
-  };
-  m.customProgramCacheKey = () => `cue_${attenuate ? 1 : 0}_${hasFiber ? 1 : 0}`;
-  return m;
+      if (attenuate) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <opaque_fragment>',
+          limitRadiance(12),
+        );
+      }
+    },
+  });
 }
 
 /**
@@ -563,13 +583,16 @@ export function applyCueShaderPatch<T extends THREE.MeshStandardMaterial>(
  */
 function wallSconceLambert(m: THREE.MeshLambertMaterial): THREE.MeshLambertMaterial {
   const zNear = (ROOM_HZ - 0.22).toFixed(4);
-  m.onBeforeCompile = (shader) => {
-    patchVertex(shader);
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vWp;')
-      .replace(
-        '#include <lights_fragment_end>',
-        /* glsl */ `#include <lights_fragment_end>
+  return composeMaterialShader(m, {
+    patchId: 'wall-sconce-lambert',
+    glslKey: { kind: 'wallSconceLambert' },
+    apply: (shader) => {
+      patchVertex(shader);
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vWp;')
+        .replace(
+          '#include <lights_fragment_end>',
+          /* glsl */ `#include <lights_fragment_end>
         {
           vec3 nW = inverseTransformDirection(normal, viewMatrix);
           vec3 l0 = vec3(-1.35, 1.02, -${zNear}) - vWp;
@@ -591,10 +614,9 @@ function wallSconceLambert(m: THREE.MeshLambertMaterial): THREE.MeshLambertMater
           s += max(dot(nW, l3), 0.0) * max(1.0 - d3 * 0.0111, 0.0) * (inv3 * inv3 * inv3);
           reflectedLight.directDiffuse += diffuseColor.rgb * (vec3(1.0, 0.51, 0.22) * (0.987 * s));
         }`,
-      );
-  };
-  m.customProgramCacheKey = () => 'wallSconceLambert';
-  return m;
+        );
+    },
+  });
 }
 
 export function createMaterials(
