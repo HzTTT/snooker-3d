@@ -15,8 +15,21 @@ import { CHALLENGE_MODE_TAGS, MODE_CAPABILITIES, isChallengeModeTag } from '../s
 import type { GameMode } from '../src/game/types.ts';
 
 const APP_TS_PATH = path.resolve(import.meta.dirname, '../src/game/app.ts');
+const APP_SUBDIR_PATH = path.resolve(import.meta.dirname, '../src/game/app');
 const KEYBOARD_CODE_RE =
   /^(?:Key[A-Z]|Digit[0-9]|Arrow(?:Up|Down|Left|Right)|Shift(?:Left|Right)|Alt(?:Left|Right)|Control(?:Left|Right)|Meta(?:Left|Right)|Bracket(?:Left|Right)|Tab|Space|Enter|Escape|Backspace|Delete|Minus|Equal|Period|Comma|Slash|Backquote|Backslash|Semicolon|Quote|F[1-9][0-2]?)$/;
+
+function readAppSources(): string {
+  const parts = [fs.readFileSync(APP_TS_PATH, 'utf8')];
+  if (fs.existsSync(APP_SUBDIR_PATH)) {
+    for (const entry of fs.readdirSync(APP_SUBDIR_PATH).sort()) {
+      if (entry.endsWith('.ts')) {
+        parts.push(fs.readFileSync(path.join(APP_SUBDIR_PATH, entry), 'utf8'));
+      }
+    }
+  }
+  return parts.join('\n');
+}
 
 test('KEYBINDINGS has unique ids and zero duplicate (context, code) collisions', () => {
   const ids = new Set<string>();
@@ -74,16 +87,16 @@ test('findKeybindingCollisions catches historical KeyJ/KeyK/Digit9 hotkey collis
   );
 });
 
-test('every active KeyboardEvent.code handled in src/game/app.ts is registered in KEYBINDINGS', () => {
-  const appSrc = fs.readFileSync(APP_TS_PATH, 'utf8');
+test('every active KeyboardEvent.code handled in src/game/app(.ts|/*.ts) is registered in KEYBINDINGS', () => {
+  const appSrc = readAppSources();
   const appCodes = new Set<string>();
-  for (const match of appSrc.matchAll(/(?:code\s*===\s*|this\.keys\.has\(\s*)['"]([A-Za-z0-9]+)['"]/g)) {
+  for (const match of appSrc.matchAll(/(?:code\s*===\s*|\bkeys\.has\(\s*)['"]([A-Za-z0-9]+)['"]/g)) {
     const code = match[1];
     if (KEYBOARD_CODE_RE.test(code)) {
       appCodes.add(code);
     }
   }
-  assert.ok(appCodes.size >= 25, `expected >= 25 active key codes in app.ts, found ${appCodes.size}`);
+  assert.ok(appCodes.size >= 25, `expected >= 25 active key codes in app sources, found ${appCodes.size}`);
 
   const registeredCodes = new Set<string>();
   for (const entry of KEYBINDINGS) {
@@ -94,7 +107,7 @@ test('every active KeyboardEvent.code handled in src/game/app.ts is registered i
   assert.deepEqual(
     undocumented,
     [],
-    `Active key codes in src/game/app.ts missing from KEYBINDINGS: ${undocumented.join(', ')}`,
+    `Active key codes in src/game/app(.ts|/*.ts) missing from KEYBINDINGS: ${undocumented.join(', ')}`,
   );
 
   for (const required of ['KeyV', 'KeyH', 'KeyB', 'BracketLeft', 'BracketRight', 'Digit1', 'Digit2', 'Digit5', 'Digit9']) {

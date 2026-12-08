@@ -227,17 +227,23 @@ export function findUnescapedRoomCodeInterpolations(
 }
 
 function loadUiSources(): { cssFiles: SourceFile[]; tsFiles: SourceFile[] } {
-  const entries = fs.readdirSync(UI_DIR).sort();
   const cssFiles: SourceFile[] = [];
   const tsFiles: SourceFile[] = [];
-  for (const entry of entries) {
-    const full = path.join(UI_DIR, entry);
-    if (entry.endsWith('.css')) {
-      cssFiles.push({ file: `src/ui/${entry}`, content: fs.readFileSync(full, 'utf8') });
-    } else if (entry.endsWith('.ts')) {
-      tsFiles.push({ file: `src/ui/${entry}`, content: fs.readFileSync(full, 'utf8') });
+  const walk = (dir: string, relPrefix: string): void => {
+    const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      const rel = `${relPrefix}/${entry.name}`;
+      if (entry.isDirectory()) {
+        walk(full, rel);
+      } else if (entry.name.endsWith('.css')) {
+        cssFiles.push({ file: rel, content: fs.readFileSync(full, 'utf8') });
+      } else if (entry.name.endsWith('.ts')) {
+        tsFiles.push({ file: rel, content: fs.readFileSync(full, 'utf8') });
+      }
     }
-  }
+  };
+  walk(UI_DIR, 'src/ui');
   return { cssFiles, tsFiles };
 }
 
@@ -277,9 +283,9 @@ test('no unused :root custom properties remain in src/ui/*.css', () => {
   );
 });
 
-test('src/ui/hud.ts escapes all roomCode and savedRoomCode HTML interpolations', () => {
-  const hudSource = fs.readFileSync(path.join(UI_DIR, 'hud.ts'), 'utf8');
-  const unescaped = findUnescapedRoomCodeInterpolations(hudSource, 'src/ui/hud.ts');
+test('src/ui/**/*.ts escapes all roomCode and savedRoomCode HTML interpolations', () => {
+  const { tsFiles } = loadUiSources();
+  const unescaped = tsFiles.flatMap(({ file, content }) => findUnescapedRoomCodeInterpolations(content, file));
   assert.equal(
     unescaped.length,
     0,
