@@ -23,8 +23,23 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version-file: .node-version
           cache: npm
+
+      - name: Simulation isolation guard
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          CHANGED="$(git diff --name-only "$BASE_SHA" HEAD -- shared/physics.ts shared/rules.ts)"
+          if [ -n "$CHANGED" ]; then
+            for f in $CHANGED; do
+              echo "::notice file=${f}::Core deterministic simulation module ${f} was modified in this PR. Verify simulation isolation (AGENTS.md) and bit-exact replay determinism."
+            done
+          else
+            echo "Simulation isolation guard: shared/physics.ts and shared/rules.ts unchanged."
+          fi
 
       - name: Install dependencies
         run: npm ci
@@ -43,3 +58,72 @@ jobs:
 
       - name: Production build
         run: npm run build
+
+  e2e-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Production build
+        run: npm run build
+
+      - name: Run headless E2E smoke suite
+        run: |
+          set -euo pipefail
+          CHROME_PATH="$(command -v google-chrome || command -v chromium-browser || command -v chromium || true)"
+          if [ -z "$CHROME_PATH" ]; then
+            echo "Chrome/Chromium binary not found on runner" >&2
+            exit 1
+          fi
+          mkdir -p /tmp/snooker-verify /tmp/snooker-e2e-data
+          PORT=8787 HOST=127.0.0.1 DATA_DIR=/tmp/snooker-e2e-data node server/index.ts > /tmp/snooker-verify/server.log 2>&1 &
+          SERVER_PID=$!
+          cleanup() {
+            kill "$SERVER_PID" 2>/dev/null || true
+            wait "$SERVER_PID" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          READY=0
+          for _ in $(seq 1 20); do
+            if curl -fsS --max-time 2 http://127.0.0.1:8787/healthz >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$READY" -ne 1 ]; then
+            echo "Server failed to become ready" >&2
+            cat /tmp/snooker-verify/server.log >&2 || true
+            exit 1
+          fi
+
+          VERIFY_ONLY=spectator \
+          VERIFY_URL=http://127.0.0.1:8787 \
+          OUT_DIR=/tmp/snooker-verify \
+          CHROME_PATH="$CHROME_PATH" \
+            node tools/verify.ts
+
+          HEALTH_JSON="$(curl -fsS --max-time 5 'http://127.0.0.1:8787/healthz?format=json')"
+          printf 'HEALTHZ_JSON=%s\n' "$HEALTH_JSON"
+          METRICS_PROM="$(curl -fsS --max-time 5 'http://127.0.0.1:8787/metrics?format=prometheus')"
+          printf '%s\n' "$METRICS_PROM" | grep -Fq 'snooker_rooms_created_total '
+          printf '%s\n' "$METRICS_PROM" | grep -Fq 'snooker_shots_processed_total '
+
+      - name: Upload E2E failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-smoke-diagnostics
+          path: /tmp/snooker-verify
+          if-no-files-found: ignore
+          retention-days: 7

@@ -25,7 +25,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version-file: .node-version
           cache: npm
 
       - name: Install dependencies
@@ -127,6 +127,7 @@ jobs:
             await import('${STAGE_DIR}/shared/shotClock.ts');
             await import('${STAGE_DIR}/shared/avatar.ts');
             await import('${STAGE_DIR}/server/rateLimiter.ts');
+            await import('${STAGE_DIR}/server/observability.ts');
             await import('${STAGE_DIR}/server/store.ts');
             await import('${STAGE_DIR}/server/lobby.ts');
             await import('${STAGE_DIR}/server/index.ts');
@@ -153,7 +154,10 @@ jobs:
 
           READY=0
           for _ in 1 2 3 4 5 6 7 8 9 10; do
-            if curl -fsS --max-time 3 http://127.0.0.1:8787/api/leaderboard >/dev/null 2>&1; then
+            if curl -fsS --max-time 3 http://127.0.0.1:8787/healthz >/dev/null 2>&1 \
+              && curl -fsS --max-time 3 'http://127.0.0.1:8787/healthz?format=json' >/dev/null 2>&1 \
+              && curl -fsS --max-time 3 http://127.0.0.1:8787/metrics >/dev/null 2>&1 \
+              && curl -fsS --max-time 3 http://127.0.0.1:8787/api/leaderboard >/dev/null 2>&1; then
               READY=1
               break
             fi

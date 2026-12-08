@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { networkInterfaces } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
@@ -21,6 +22,15 @@ import {
 import { WS_CLOSE_REPLACED } from '../shared/protocol.ts';
 import { Lobby } from './lobby.ts';
 import type { Conn, LobbyHooks } from './lobby.ts';
+import {
+  DesyncDiagnosticsStore,
+  ServerMetrics,
+  createLogger,
+  createNoopLogger,
+  parseDesyncReportPayload,
+  serializeError,
+} from './observability.ts';
+import type { StructuredLogger } from './observability.ts';
 import { SweepRegistry, SweepableRateLimiter } from './rateLimiter.ts';
 import { ProfileStore } from './store.ts';
 
@@ -82,6 +92,9 @@ export interface AppServerOptions {
   now?: () => number;
   apiRateLimit?: ApiRateLimitConfig;
   bodyReadTimeoutMs?: number;
+  logger?: StructuredLogger;
+  metrics?: ServerMetrics;
+  desyncStore?: DesyncDiagnosticsStore;
 }
 
 export interface AppServer {
@@ -89,10 +102,19 @@ export interface AppServer {
   wss: WebSocketServer;
   lobby: Lobby;
   store: ProfileStore;
+  logger: StructuredLogger;
+  metrics: ServerMetrics;
+  desyncStore: DesyncDiagnosticsStore;
   close(): Promise<void>;
 }
 
-function sendJson(res: ServerResponse, status: number, payload: unknown, closeConnection = false): void {
+function sendJson(
+  res: ServerResponse,
+  status: number,
+  payload: unknown,
+  closeConnection = false,
+  headOnly = false,
+): void {
   const body = Buffer.from(JSON.stringify(payload), 'utf8');
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
@@ -100,7 +122,30 @@ function sendJson(res: ServerResponse, status: number, payload: unknown, closeCo
     'cache-control': 'no-store',
     ...(closeConnection ? { connection: 'close' } : {}),
   });
-  res.end(body);
+  res.end(headOnly ? undefined : body);
+}
+
+function sendText(
+  res: ServerResponse,
+  status: number,
+  text: string,
+  contentType = 'text/plain; charset=utf-8',
+  headOnly = false,
+): void {
+  const body = Buffer.from(text, 'utf8');
+  res.writeHead(status, {
+    'content-type': contentType,
+    'content-length': body.length,
+    'cache-control': 'no-store',
+  });
+  res.end(headOnly ? undefined : body);
+}
+
+function safeRequestPath(rawUrl: string | undefined): string {
+  if (!rawUrl) return '/';
+  const qIdx = rawUrl.indexOf('?');
+  const pathOnly = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl;
+  return pathOnly.slice(0, 128);
 }
 
 function decodeSegment(raw: string): string | null {
@@ -185,8 +230,24 @@ export function readJsonBody(
   });
 }
 
-function createProgressionHooks(store: ProfileStore): LobbyHooks {
+function createProgressionHooks(store: ProfileStore, metrics: ServerMetrics): LobbyHooks {
   return {
+    onMetricEvent(kind) {
+      switch (kind) {
+        case 'room_created':
+          metrics.recordRoomCreated();
+          break;
+        case 'room_swept':
+          metrics.recordRoomSwept();
+          break;
+        case 'shot_ok':
+          metrics.recordShotProcessed();
+          break;
+        case 'shot_reject':
+          metrics.recordShotRejected();
+          break;
+      }
+    },
     resolvePlayerRating(name, variant) {
       return store.getVariantOnlineRating(name, variant);
     },
@@ -344,6 +405,9 @@ async function serveApi(
   httpEtiquetteLimiter: Map<string, HttpEtiquetteWindow>,
   apiMutationLimiter: SweepableRateLimiter,
   bodyReadTimeoutMs: number,
+  desyncStore: DesyncDiagnosticsStore,
+  metrics: ServerMetrics,
+  logger: StructuredLogger,
 ): Promise<void> {
   const parts = url.pathname.slice(1).split('/');
   const method = req.method ?? '';
@@ -555,6 +619,40 @@ async function serveApi(
     return;
   }
 
+  if (parts.length === 3 && parts[1] === 'diagnostics' && parts[2] === 'desync') {
+    if (method !== 'POST') {
+      sendJson(res, 405, { error: 'method_not_allowed' });
+      return;
+    }
+    if (!enforceMutationRateLimit()) return;
+    const body = await readJsonBody(req, bodyReadTimeoutMs);
+    if (!body.ok) {
+      sendJson(res, body.status, { error: body.error }, body.closeConnection);
+      return;
+    }
+    const parsed = parseDesyncReportPayload(body.value);
+    if (!parsed) {
+      sendJson(res, 400, { error: 'invalid_desync_report' });
+      return;
+    }
+    const stored = desyncStore.add(parsed, now());
+    metrics.recordDesyncReport();
+    logger.warn('client_hash_mismatch', {
+      id: stored.id,
+      variant: parsed.variant,
+      mode: parsed.mode,
+      roomCode: parsed.roomCode,
+      seat: parsed.seat,
+      shotNo: parsed.shotNo,
+      expectedHash: parsed.expectedHash,
+      actualHash: parsed.actualHash,
+      seed: parsed.seed,
+      preStateSummary: parsed.preStateSummary,
+    });
+    sendJson(res, 202, { ok: true, id: stored.id });
+    return;
+  }
+
   sendJson(res, 404, { error: 'not_found' });
 }
 
@@ -562,8 +660,16 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   const distDir = options.distDir ?? DEFAULT_DIST;
   const now = options.now ?? Date.now;
   const bodyReadTimeoutMs = options.bodyReadTimeoutMs ?? DEFAULT_BODY_READ_TIMEOUT_MS;
-  const store = new ProfileStore(options.dataDir ?? DEFAULT_DATA_DIR, now);
-  const lobby = new Lobby(now, createProgressionHooks(store));
+  const logger = options.logger ?? createNoopLogger();
+  const metrics = options.metrics ?? new ServerMetrics({ now });
+  const desyncStore = options.desyncStore ?? new DesyncDiagnosticsStore();
+  const store = new ProfileStore(options.dataDir ?? DEFAULT_DATA_DIR, now, {
+    onCorruptFile(file, reason) {
+      metrics.recordCorruptProfileSkipped();
+      logger.warn('profile_corrupt_skipped', { file, reason });
+    },
+  });
+  const lobby = new Lobby(now, createProgressionHooks(store, metrics));
   const sweepRegistry = new SweepRegistry();
   const httpEtiquetteLimiter = new Map<string, HttpEtiquetteWindow>();
   sweepRegistry.register({
@@ -619,6 +725,9 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         httpEtiquetteLimiter,
         apiMutationLimiter,
         bodyReadTimeoutMs,
+        desyncStore,
+        metrics,
+        logger,
       );
       return;
     }
@@ -627,6 +736,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       plain(405, 'method not allowed');
       return;
     }
+    const headOnly = req.method === 'HEAD';
 
     let pathname: string;
     try {
@@ -637,7 +747,53 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     }
 
     if (pathname === '/healthz') {
-      plain(200, `ok ${lobby.roomCount}`);
+      const format = url.searchParams.get('format');
+      const accept = String(req.headers.accept ?? '');
+      const wantsJson = format === 'json' || (format === null && /\bapplication\/json\b/i.test(accept));
+      if (wantsJson) {
+        sendJson(
+          res,
+          200,
+          {
+            status: 'ok',
+            rooms: lobby.roomCount,
+            wsConnections: wss.clients.size,
+            uptimeSec: metrics.getUptimeSec(now()),
+            desyncReports: desyncStore.total,
+            corruptProfiles: store.corruptFileCount,
+          },
+          false,
+          headOnly,
+        );
+        return;
+      }
+      sendText(res, 200, `ok ${lobby.roomCount}`, 'text/plain; charset=utf-8', headOnly);
+      return;
+    }
+
+    if (pathname === '/metrics') {
+      const format = url.searchParams.get('format');
+      const accept = String(req.headers.accept ?? '');
+      const wantsPrometheus =
+        format === 'prometheus' ||
+        (format === null && /\btext\/plain\b/i.test(accept) && !/\bapplication\/json\b/i.test(accept));
+      const extra = {
+        activeRooms: lobby.roomCount,
+        activeWsConnections: wss.clients.size,
+        desyncStored: desyncStore.size,
+        nowMs: now(),
+      };
+      if (wantsPrometheus) {
+        sendText(
+          res,
+          200,
+          metrics.toPrometheusText(extra),
+          'text/plain; version=0.0.4; charset=utf-8',
+          headOnly,
+        );
+        return;
+      }
+      sendJson(res, 200, metrics.snapshot(extra), false, headOnly);
       return;
     }
 
@@ -675,16 +831,38 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   }
 
   const server = createServer((req, res) => {
+    const startedAt = performance.now();
+    let errorLogged = false;
+    res.once('finish', () => {
+      const durationMs = Math.max(0, performance.now() - startedAt);
+      metrics.recordHttpRequest(res.statusCode, durationMs);
+      if (res.statusCode >= 500 && !errorLogged) {
+        logger.error('http_5xx', {
+          method: req.method ?? '',
+          path: safeRequestPath(req.url),
+          status: res.statusCode,
+          durationMs: Math.round(durationMs * 1000) / 1000,
+        });
+      }
+    });
+
     serve(req, res).catch((err: unknown) => {
-      console.error('http', err);
-      if (!res.headersSent) res.writeHead(500);
-      res.end();
+      errorLogged = true;
+      logger.error('http_error', {
+        method: req.method ?? '',
+        path: safeRequestPath(req.url),
+        error: serializeError(err),
+      });
+      if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('internal server error');
     });
   });
 
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: MAX_MESSAGE_BYTES });
 
   wss.on('connection', (ws: WebSocket) => {
+    metrics.recordWsConnect();
+    let closed = false;
     let alive = true;
     let budget = BURST;
     let last = now();
@@ -713,22 +891,36 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       budget = Math.min(BURST, budget + ((current - last) * RATE) / 1000);
       last = current;
       if (isBinary || budget < 1) {
+        metrics.recordWsPolicyClose();
+        logger.warn('ws_policy_close', {
+          reason: isBinary ? 'binary_frame' : 'rate_limit',
+          code: 1008,
+        });
         ws.close(1008, 'policy');
         return;
       }
       budget -= 1;
+      metrics.recordWsMessage();
       try {
         lobby.handle(conn, String(data));
       } catch (err) {
-        console.error('ws', err);
+        metrics.recordWsHandlerError();
+        logger.error('ws_handler_error', { error: serializeError(err) });
         ws.close(1011, 'error');
       }
     });
     ws.on('close', () => {
+      if (!closed) {
+        closed = true;
+        metrics.recordWsDisconnect();
+      }
       clearInterval(beat);
       lobby.drop(conn);
     });
-    ws.on('error', () => ws.terminate());
+    ws.on('error', (err) => {
+      logger.warn('ws_socket_error', { error: serializeError(err) });
+      ws.terminate();
+    });
   });
 
   const sweepTimer = setInterval(() => {
@@ -752,7 +944,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     });
   }
 
-  return { server, wss, lobby, store, close };
+  return { server, wss, lobby, store, logger, metrics, desyncStore, close };
 }
 
 function isMainEntry(): boolean {
@@ -769,19 +961,30 @@ function isMainEntry(): boolean {
 }
 
 if (isMainEntry()) {
-  const app = createAppServer();
+  const logger = createLogger();
+  const app = createAppServer({ logger });
   app.server.listen(PORT, HOST, () => {
-    console.log(`snooker server listening on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
-    if (HOST !== '0.0.0.0') return;
-    for (const list of Object.values(networkInterfaces())) {
-      for (const net of list ?? []) {
-        if (net.family === 'IPv4' && !net.internal) console.log(`  on your network: http://${net.address}:${PORT}`);
+    const networkUrls: string[] = [];
+    if (HOST === '0.0.0.0') {
+      for (const list of Object.values(networkInterfaces())) {
+        for (const net of list ?? []) {
+          if (net.family === 'IPv4' && !net.internal) {
+            networkUrls.push(`http://${net.address}:${PORT}`);
+          }
+        }
       }
     }
+    logger.info('server_listening', {
+      host: HOST,
+      port: PORT,
+      url: `http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`,
+      ...(networkUrls.length > 0 ? { networkUrls } : {}),
+    });
   });
 
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.on(signal, () => {
+      logger.info('server_shutdown', { signal });
       app.close().finally(() => process.exit(0));
       setTimeout(() => process.exit(0), 1000).unref();
     });

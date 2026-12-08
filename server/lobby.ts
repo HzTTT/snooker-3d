@@ -147,11 +147,14 @@ export interface OnlineEtiquetteEvent {
   readonly reason: FlukeReason;
 }
 
+export type LobbyMetricEventKind = 'room_created' | 'room_swept' | 'shot_ok' | 'shot_reject';
+
 export interface LobbyHooks {
   resolvePlayerRating?(name: string, variant: GameVariant): number;
   resolveAuthorizedSeatLoadout?(name: string, requested: SeatLoadoutRequest): AuthorizedSeatLoadout;
   resolvePlayerMaintenance?(name: string): CueMaintenanceState;
   createMatch?(bestOf: number, seed: number, options: MatchOptions): Match;
+  onMetricEvent?(kind: LobbyMetricEventKind): void;
   onOnlineShot?(event: OnlineShotEvent): void;
   onOnlineFrame?(event: OnlineFrameEvent): void;
   onOnlineMatch?(event: OnlineMatchEvent): void;
@@ -395,6 +398,7 @@ export class Lobby {
         return;
       }
       if (SPECTATOR_SILENT_MSGS.has(msgType)) return;
+      if (msgType === 'shoot') this.hooks.onMetricEvent?.('shot_reject');
       this.sendReject(conn, at.room);
       return;
     }
@@ -506,6 +510,7 @@ export class Lobby {
     }
     const match = room.match;
     if (!match) {
+      if (msg.t === 'shoot') this.hooks.onMetricEvent?.('shot_reject');
       this.sendReject(conn, room);
       return;
     }
@@ -526,9 +531,11 @@ export class Lobby {
 
         const result = valid && now >= room.busyUntil ? match.shoot(seat, cmd) : null;
         if (!result || !valid) {
+          this.hooks.onMetricEvent?.('shot_reject');
           this.sendReject(conn, room, now);
           return;
         }
+        this.hooks.onMetricEvent?.('shot_ok');
         room.busyUntil = now + result.duration * 1000 * WATCH_FRACTION;
         const nextClockStart = now + Math.round(result.duration * 1000) + SHOT_CLOCK_POST_SHOT_GRACE_MS;
         this.startTurnClock(room, nextClockStart);
@@ -953,6 +960,7 @@ export class Lobby {
         this.forceSnubPendingFluke(room, now);
         this.flushPendingMatchResult(room);
         this.rooms.delete(code);
+        this.hooks.onMetricEvent?.('room_swept');
         for (const sp of room.spectators.values()) {
           this.where.delete(sp.conn);
           this.fail(sp.conn, 'noRoom');
@@ -1468,6 +1476,7 @@ export class Lobby {
       shotClock: null,
     };
     this.rooms.set(code, room);
+    this.hooks.onMetricEvent?.('room_created');
     this.seatConn(conn, room, 0);
     this.sendRoom(room, 0);
   }
