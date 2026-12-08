@@ -315,6 +315,7 @@ export class SnookerApp {
   private lastShiftHudCancel = false;
   private lastShiftHudCharged = false;
   private readonly gestures = new CanvasGestureController();
+  private touchWalkInput: { readonly forward: number; readonly right: number } = { forward: 0, right: 0 };
   private viewport: ViewportProfile = readViewportProfile();
   private fineAim = false;
   private lastPlaceShadowKey = '';
@@ -461,7 +462,11 @@ export class SnookerApp {
           this.triggerEmote(emote);
         },
         onTriggerSmoke: () => this.triggerDisruption('smoke'),
+        onCancelSmokeAim: () => this.cancelSmokeAim(false),
         onTriggerChalkDust: () => this.triggerDisruption('chalk_dust'),
+        onWalkMove: (forward, right) => {
+          this.touchWalkInput = { forward, right };
+        },
         onAutoPlace: () => this.confirmAutoPlace(),
         onConfirmPlace: () => this.confirmCurrentPlacement(),
         onNominate: (ball) => this.setNominated(ball),
@@ -1189,6 +1194,11 @@ export class SnookerApp {
     this.lastLocalWalkX = Number.NaN;
     this.lastLocalWalkZ = Number.NaN;
     this.walkMoveHoldUntil = 0;
+    this.clearTouchWalkInput();
+  }
+
+  private clearTouchWalkInput(): void {
+    this.touchWalkInput = { forward: 0, right: 0 };
   }
 
   private clearAllStrokeOverrides(): void {
@@ -1536,6 +1546,7 @@ export class SnookerApp {
     if (this.mode === 'online' && this.role === 'player') clearSavedOnlineSeat();
     this.clearModeStates();
     this.keys.clear();
+    this.clearTouchWalkInput();
     this.disposeSession();
     this.activePracticeDrill = 'standard';
     this.resetTransientState();
@@ -1752,6 +1763,9 @@ export class SnookerApp {
 
   private setStance(stance: TableStance): void {
     transitionTableStance(this.transitionHost, stance);
+    if (this.cameraRig.mode !== 'walk') {
+      this.clearTouchWalkInput();
+    }
   }
 
   private triggerFeather(): void {
@@ -2240,7 +2254,7 @@ export class SnookerApp {
   private pointerContext(): PointerContext {
     if (this.phase.kind === 'place') return { phase: 'place' };
     if (this.phase.kind === 'aim') {
-      return { phase: 'aim', stance: this.phase.stance, drawing: this.phase.drawing };
+      return { phase: 'aim', stance: this.phase.stance, drawing: this.phase.drawing, fineAim: this.fineAim };
     }
     return { phase: 'other' };
   }
@@ -2334,8 +2348,11 @@ export class SnookerApp {
   };
 
   private setPausedState(nextPaused: boolean): void {
-    if (nextPaused && (this.shiftPull.active || this.spaceCharging)) {
-      this.cancelStroke();
+    if (nextPaused) {
+      this.clearTouchWalkInput();
+      if (this.shiftPull.active || this.spaceCharging) {
+        this.cancelStroke();
+      }
     }
     this.paused = nextPaused;
     this.localClockPausedAt = nextPaused && this.mode !== 'online' ? Date.now() : null;
@@ -2859,6 +2876,8 @@ export class SnookerApp {
         this.lastShiftHudCancel = cancel;
         this.lastShiftHudCharged = charged;
       },
+      getTouchWalkInput: () => this.touchWalkInput,
+      clearTouchWalkInput: () => this.clearTouchWalkInput(),
       applyViewportProfile: (sync) => this.applyViewportProfile(sync),
       pointerContext: () => this.pointerContext(),
       currentInputContext: () => this.currentInputContext(),

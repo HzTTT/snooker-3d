@@ -34,6 +34,7 @@ import type { GameVariant } from '../../shared/variants.ts';
 import type { QualityName } from '../../shared/renderTypes.ts';
 import type { UnlockNotice } from '../game/account.ts';
 import type { FlukePromptView } from '../game/flukeApology.ts';
+import { VirtualJoystickController, computePowerPullState } from '../game/touchInput.ts';
 import { isAiDisruptionLevel } from '../game/types.ts';
 import type { AiDifficulty, Callout, PracticeDrill, Settings, TableStance } from '../game/types.ts';
 import { mountFlukeBanner } from './flukeBanner.ts';
@@ -139,10 +140,14 @@ export class Hud {
   private spinDragging = false;
   private spinPointerId: number | null = null;
   private spinExpanded = false;
+  private readonly walkStick = new VirtualJoystickController();
+  private walkStickRadius = 44;
   private powerDragging = false;
   private powerPointerId: number | null = null;
+  private powerStartX = 0;
   private powerStartY = 0;
   private powerFrac = 0;
+  private powerCancelZone = false;
   private holdDelayTimer: ReturnType<typeof setTimeout> | null = null;
   private holdRepeatTimer: ReturnType<typeof setInterval> | null = null;
   private holdPointerId: number | null = null;
@@ -183,6 +188,7 @@ export class Hud {
 
     this.bindSpinPad();
     this.bindPowerBar();
+    this.bindWalkPad();
     this.bindGlobalClicks();
     this.flukeBanner = mountFlukeBanner(this.root, () => this.actions.onTriggerEmote('apologize'));
   }
@@ -481,6 +487,7 @@ export class Hud {
 
     if (st.authState.status !== 'authenticated') {
       this.spinExpanded = false;
+      this.resetWalkStick();
       this.stopHoldRepeat();
       this.closeHub();
       this.menuEl.classList.add('hidden');
@@ -520,11 +527,26 @@ export class Hud {
     if (st.screen !== 'table' || st.paused) {
       this.closeHelp();
     }
+    const touchUi = st.viewport.touchCapable || st.viewport.compactHud;
     const powerActive =
       st.screen === 'table' &&
       !st.paused &&
       st.phase.kind === 'aim' &&
       (st.phase.stance === 'down' || st.phase.stance === 'overhead');
+    const walkPadActive =
+      st.screen === 'table' &&
+      !st.paused &&
+      touchUi &&
+      !powerActive &&
+      st.cameraMode === 'walk' &&
+      !st.drawing &&
+      !st.sightFocus &&
+      st.phase.kind !== 'frameOver' &&
+      st.phase.kind !== 'decide' &&
+      st.phase.kind !== 'place';
+    if (!walkPadActive) {
+      this.resetWalkStick();
+    }
     if (st.screen !== 'table' || st.paused || st.phase.kind !== 'aim') {
       this.stopHoldRepeat();
     }
@@ -533,6 +555,7 @@ export class Hud {
       this.powerDragging = false;
       this.powerPointerId = null;
       this.powerFrac = 0;
+      this.powerCancelZone = false;
       if (activeId !== null && this.nodes.power.hasPointerCapture(activeId)) {
         try {
           this.nodes.power.releasePointerCapture(activeId);
@@ -768,6 +791,7 @@ export class Hud {
       spinExpanded: this.spinExpanded,
       powerDragging: this.powerDragging,
       powerFrac: this.powerFrac,
+      powerCancelZone: this.powerCancelZone,
       stanceMidMode: this.stanceMidMode,
       setStanceMidMode: (mode) => {
         this.stanceMidMode = mode;
@@ -1049,16 +1073,80 @@ export class Hud {
     });
   }
 
+  private updateWalkStickVisual(normX: number, normY: number, active: boolean): void {
+    const maxOffset = Math.max(18, this.walkStickRadius * 0.76);
+    const tx = (normX * maxOffset).toFixed(1);
+    const ty = (normY * maxOffset).toFixed(1);
+    this.nodes.walkPad.classList.toggle('is-active', active);
+    this.nodes.walkPadKnob.style.transform = `translate(calc(-50% + ${tx}px), calc(-50% + ${ty}px))`;
+  }
+
+  private resetWalkStick(): void {
+    if (!this.walkStick.snapshot.active) return;
+    this.walkStick.reset();
+    this.updateWalkStickVisual(0, 0, false);
+    this.actions.onWalkMove(0, 0);
+  }
+
+  private bindWalkPad(): void {
+    const pad = this.nodes.walkPad;
+    const ring = this.nodes.walkPadRing;
+
+    const endStick = (ev: PointerEvent): void => {
+      const snap = this.walkStick.onEnd(ev.pointerId);
+      if (!snap) return;
+      if (pad.hasPointerCapture(ev.pointerId)) {
+        try {
+          pad.releasePointerCapture(ev.pointerId);
+        } catch {}
+      }
+      this.updateWalkStickVisual(0, 0, false);
+      this.actions.onWalkMove(0, 0);
+    };
+
+    pad.addEventListener('pointerdown', (ev) => {
+      if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+      if (this.walkStick.snapshot.active) return;
+      ev.stopPropagation();
+      const rect = ring.getBoundingClientRect();
+      const centerX = rect.left + rect.width * 0.5;
+      const centerY = rect.top + rect.height * 0.5;
+      const radius = Math.max(16, rect.width * 0.42);
+      this.walkStickRadius = radius;
+      try {
+        pad.setPointerCapture(ev.pointerId);
+      } catch {}
+      const snap = this.walkStick.onDown(ev.pointerId, ev.clientX, ev.clientY, centerX, centerY, radius);
+      this.updateWalkStickVisual(snap.normX, snap.normY, snap.active);
+      this.actions.onWalkMove(snap.forward, snap.right);
+    });
+
+    pad.addEventListener('pointermove', (ev) => {
+      const snap = this.walkStick.onMove(ev.pointerId, ev.clientX, ev.clientY);
+      if (!snap) return;
+      ev.stopPropagation();
+      this.updateWalkStickVisual(snap.normX, snap.normY, snap.active);
+      this.actions.onWalkMove(snap.forward, snap.right);
+    });
+
+    pad.addEventListener('pointerup', endStick);
+    pad.addEventListener('pointercancel', endStick);
+    pad.addEventListener('lostpointercapture', endStick);
+  }
+
   private bindPowerBar(): void {
     const bar = this.nodes.power;
     const track = this.nodes.powerTrack;
-    const calcFrac = (clientY: number): number => {
+    const evalPull = (clientX: number, clientY: number) => {
       const rect = track.getBoundingClientRect();
-      const travel = Math.max(
-        84,
-        Math.min(rect.height * 0.85, Math.max(84, window.innerHeight - this.powerStartY - 18)),
-      );
-      return Math.min(1, Math.max(0, (clientY - this.powerStartY) / travel));
+      return computePowerPullState({
+        startX: this.powerStartX,
+        startY: this.powerStartY,
+        clientX,
+        clientY,
+        trackHeight: rect.height,
+        viewportHeight: window.visualViewport?.height ?? window.innerHeight,
+      });
     };
 
     const cancelActivePower = (pointerId?: number): void => {
@@ -1068,6 +1156,7 @@ export class Hud {
       this.powerDragging = false;
       this.powerPointerId = null;
       this.powerFrac = 0;
+      this.powerCancelZone = false;
       if (activeId !== null && bar.hasPointerCapture(activeId)) {
         try {
           bar.releasePointerCapture(activeId);
@@ -1090,8 +1179,10 @@ export class Hud {
       ev.stopPropagation();
       this.powerDragging = true;
       this.powerPointerId = ev.pointerId;
+      this.powerStartX = ev.clientX;
       this.powerStartY = ev.clientY;
       this.powerFrac = 0;
+      this.powerCancelZone = true;
       try {
         bar.setPointerCapture(ev.pointerId);
       } catch {}
@@ -1101,7 +1192,9 @@ export class Hud {
     bar.addEventListener('pointermove', (ev) => {
       if (!this.powerDragging || this.powerPointerId !== ev.pointerId) return;
       ev.stopPropagation();
-      this.powerFrac = calcFrac(ev.clientY);
+      const pull = evalPull(ev.clientX, ev.clientY);
+      this.powerFrac = pull.frac;
+      this.powerCancelZone = pull.inCancelZone;
       this.actions.onPowerPull(this.powerFrac);
     });
 
@@ -1109,15 +1202,17 @@ export class Hud {
       if (!this.powerDragging || this.powerPointerId !== ev.pointerId) return;
       ev.stopPropagation();
       const finalFrac = this.powerFrac;
+      const shouldCancel = this.powerCancelZone || finalFrac <= 0.06;
       this.powerDragging = false;
       this.powerPointerId = null;
       this.powerFrac = 0;
+      this.powerCancelZone = false;
       if (bar.hasPointerCapture(ev.pointerId)) {
         try {
           bar.releasePointerCapture(ev.pointerId);
         } catch {}
       }
-      if (finalFrac > 0.06) this.actions.onPowerRelease(finalFrac);
+      if (!shouldCancel) this.actions.onPowerRelease(finalFrac);
       else this.actions.onPowerCancel();
     });
 
@@ -1234,7 +1329,16 @@ export class Hud {
 
     window.addEventListener('pointerup', (ev) => this.stopHoldRepeat(ev.pointerId));
     window.addEventListener('pointercancel', (ev) => this.stopHoldRepeat(ev.pointerId));
-    window.addEventListener('blur', () => this.stopHoldRepeat());
+    window.addEventListener('blur', () => {
+      this.stopHoldRepeat();
+      this.resetWalkStick();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        this.stopHoldRepeat();
+        this.resetWalkStick();
+      }
+    });
     this.root.addEventListener('lostpointercapture', (ev) => this.stopHoldRepeat(ev.pointerId));
 
     this.hubEl.addEventListener('click', (ev) => {
@@ -1791,6 +1895,9 @@ export class Hud {
           break;
         case 'cancel-stroke':
           this.actions.onPowerCancel();
+          break;
+        case 'cancel-smoke-aim':
+          this.actions.onCancelSmokeAim();
           break;
         case 'reset-spin':
           this.actions.onResetSpin();

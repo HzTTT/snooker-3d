@@ -20,6 +20,7 @@ import { canEnterAimDown } from '../inputContexts.ts';
 import type { InputContextKind } from '../inputContexts.ts';
 import type { RefereeController } from '../refereeController.ts';
 import type { FeatherMotion, ShiftPullStroke } from '../stroke.ts';
+import { computeTouchAimDelta } from '../touchInput.ts';
 import type { CanvasGestureController, GestureAction, PointerContext } from '../touchInput.ts';
 import type { AimState, PlayPhase, ScreenState, Settings, TableStance } from '../types.ts';
 import { toPointerSample } from './settings.ts';
@@ -196,6 +197,8 @@ export interface InputAimHost {
   setLastPointerY(y: number | null): void;
   getLastShiftHudState(): { frac: number; cancel: boolean; charged: boolean };
   setLastShiftHudState(frac: number, cancel: boolean, charged: boolean): void;
+  getTouchWalkInput(): { readonly forward: number; readonly right: number };
+  clearTouchWalkInput(): void;
 
   applyViewportProfile(sync: boolean): void;
   pointerContext(): PointerContext;
@@ -294,14 +297,19 @@ export function applyGestureActions(host: InputAimHost, actions: readonly Gestur
         const phase = host.getPhase();
         if (host.referee.isBusy() && phase.kind === 'aim') host.cancelRefereePresentation();
         if (isTouchEvent) host.setHoveredBall(-1);
-        if (phase.kind === 'aim' && phase.stance === 'down') {
-          const isFine = action.fine || host.isFineAim();
-          const mult = isFine ? 0.14 : 1;
-          const fovScale =
-            Math.tan(THREE.MathUtils.degToRad(host.cameraRig.getFov() * 0.5)) / Math.tan(THREE.MathUtils.degToRad(21));
-          host.aim.yaw += action.dx * 0.0018 * host.getSettings().sensitivity * mult * fovScale;
-          if (!isFine) {
-            host.cameraRig.adjustDownLift(-action.dy * 0.0014);
+        const isFine = action.fine || host.isFineAim();
+        if (phase.kind === 'aim' && (phase.stance === 'down' || (phase.stance === 'overhead' && isFine))) {
+          const delta = computeTouchAimDelta({
+            dx: action.dx,
+            dy: action.dy,
+            sensitivity: host.getSettings().sensitivity,
+            fovDeg: host.cameraRig.getFov(),
+            fine: isFine,
+            isTouch: isTouchEvent,
+          });
+          host.aim.yaw += delta.yawDelta;
+          if (phase.stance === 'down' && delta.liftDelta !== 0) {
+            host.cameraRig.adjustDownLift(delta.liftDelta);
           }
           host.recomputeMinElevation();
         }
@@ -397,6 +405,7 @@ export function bindAppInputs(host: InputAimHost): void {
     host.sound.setSuspended(document.hidden);
     if (document.hidden) {
       host.keys.clear();
+      host.clearTouchWalkInput();
       if (host.shiftPull.active || host.isSpaceCharging()) {
         host.cancelStroke();
       } else {
@@ -407,6 +416,7 @@ export function bindAppInputs(host: InputAimHost): void {
 
   window.addEventListener('blur', () => {
     host.keys.clear();
+    host.clearTouchWalkInput();
     if (host.shiftPull.active || host.isSpaceCharging()) {
       host.cancelStroke();
     } else {
@@ -752,9 +762,13 @@ export function bindAppInputs(host: InputAimHost): void {
 export function stepAimControls(host: InputAimHost, dt: number): void {
   if (!host.account.isLoggedIn() || host.getScreen() !== 'table' || host.isPaused() || host.hud.isHubOpen()) return;
 
+  const touchWalk = host.getTouchWalkInput();
+  const hasTouchWalk = Math.hypot(touchWalk.forward, touchWalk.right) > 0.01;
+
   if (
     host.chalkMotion.cancelable &&
-    (host.keys.has('KeyW') ||
+    (hasTouchWalk ||
+      host.keys.has('KeyW') ||
       host.keys.has('KeyA') ||
       host.keys.has('KeyS') ||
       host.keys.has('KeyD') ||
@@ -770,14 +784,18 @@ export function stepAimControls(host: InputAimHost, dt: number): void {
   const ctx = host.currentInputContext();
 
   if (ctx === 'walk') {
-    const fwd =
+    const keyFwd =
       (host.keys.has('KeyW') || host.keys.has('ArrowUp') ? 1 : 0) -
       (host.keys.has('KeyS') || host.keys.has('ArrowDown') ? 1 : 0);
-    const side =
+    const keySide =
       (host.keys.has('KeyD') || host.keys.has('ArrowRight') ? 1 : 0) -
       (host.keys.has('KeyA') || host.keys.has('ArrowLeft') ? 1 : 0);
-    host.cameraRig.moveWalk(fwd, side, dt);
+    host.cameraRig.moveWalk(keyFwd + touchWalk.forward, keySide + touchWalk.right, dt);
     return;
+  }
+
+  if (hasTouchWalk) {
+    host.clearTouchWalkInput();
   }
 
   let phase = host.getPhase();

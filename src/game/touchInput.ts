@@ -9,7 +9,7 @@ export interface PointerSample {
 
 export type PointerContext =
   | { phase: 'place' }
-  | { phase: 'aim'; stance: 'walk' | 'down' | 'overhead'; drawing?: boolean }
+  | { phase: 'aim'; stance: 'walk' | 'down' | 'overhead'; drawing?: boolean; fineAim?: boolean }
   | { phase: 'other' };
 
 export type GestureAction =
@@ -28,6 +28,223 @@ export type GestureAction =
   | { kind: 'cancel-stroke' };
 
 export type CanvasGestureMode = 'idle' | 'place' | 'aim' | 'peek' | 'overheadAim' | 'walk' | 'pinch' | 'pinchCooldown';
+
+export interface WalkStickSnapshot {
+  readonly active: boolean;
+  readonly forward: number;
+  readonly right: number;
+  readonly normX: number;
+  readonly normY: number;
+}
+
+export const JOYSTICK_DEADZONE = 0.14;
+
+type WalkStickState =
+  | { readonly kind: 'idle' }
+  | {
+      readonly kind: 'active';
+      readonly pointerId: number;
+      readonly centerX: number;
+      readonly centerY: number;
+      readonly radius: number;
+      readonly normX: number;
+      readonly normY: number;
+    };
+
+const IDLE_STICK_SNAPSHOT: WalkStickSnapshot = {
+  active: false,
+  forward: 0,
+  right: 0,
+  normX: 0,
+  normY: 0,
+};
+
+function computeStickSnapshot(normX: number, normY: number): WalkStickSnapshot {
+  const safeX = Number.isFinite(normX) ? normX : 0;
+  const safeY = Number.isFinite(normY) ? normY : 0;
+  const mag = Math.hypot(safeX, safeY);
+  if (mag <= JOYSTICK_DEADZONE) {
+    return {
+      active: true,
+      forward: 0,
+      right: 0,
+      normX: safeX || 0,
+      normY: safeY || 0,
+    };
+  }
+  const clampedMag = Math.min(1, mag);
+  const scaled = (clampedMag - JOYSTICK_DEADZONE) / (1 - JOYSTICK_DEADZONE);
+  const gain = scaled * (0.45 + 0.55 * scaled);
+  const forward = (-safeY / mag) * gain;
+  const right = (safeX / mag) * gain;
+  return {
+    active: true,
+    forward: forward || 0,
+    right: right || 0,
+    normX: safeX || 0,
+    normY: safeY || 0,
+  };
+}
+
+export class VirtualJoystickController {
+  private state: WalkStickState = { kind: 'idle' };
+
+  get snapshot(): WalkStickSnapshot {
+    if (this.state.kind === 'idle') return IDLE_STICK_SNAPSHOT;
+    return computeStickSnapshot(this.state.normX, this.state.normY);
+  }
+
+  onDown(
+    pointerId: number,
+    clientX: number,
+    clientY: number,
+    centerX: number,
+    centerY: number,
+    radius: number,
+  ): WalkStickSnapshot {
+    if (this.state.kind === 'active' && this.state.pointerId !== pointerId) {
+      return this.snapshot;
+    }
+    const safeRadius = Number.isFinite(radius) ? Math.max(16, radius) : 16;
+    const { normX, normY } = this.projectToUnitCircle(clientX, clientY, centerX, centerY, safeRadius);
+    this.state = {
+      kind: 'active',
+      pointerId,
+      centerX,
+      centerY,
+      radius: safeRadius,
+      normX,
+      normY,
+    };
+    return computeStickSnapshot(normX, normY);
+  }
+
+  onMove(pointerId: number, clientX: number, clientY: number): WalkStickSnapshot | null {
+    if (this.state.kind !== 'active' || this.state.pointerId !== pointerId) {
+      return null;
+    }
+    const { normX, normY } = this.projectToUnitCircle(
+      clientX,
+      clientY,
+      this.state.centerX,
+      this.state.centerY,
+      this.state.radius,
+    );
+    this.state = {
+      ...this.state,
+      normX,
+      normY,
+    };
+    return computeStickSnapshot(normX, normY);
+  }
+
+  onEnd(pointerId: number): WalkStickSnapshot | null {
+    if (this.state.kind !== 'active' || this.state.pointerId !== pointerId) {
+      return null;
+    }
+    this.state = { kind: 'idle' };
+    return IDLE_STICK_SNAPSHOT;
+  }
+
+  reset(): WalkStickSnapshot {
+    this.state = { kind: 'idle' };
+    return IDLE_STICK_SNAPSHOT;
+  }
+
+  private projectToUnitCircle(
+    clientX: number,
+    clientY: number,
+    centerX: number,
+    centerY: number,
+    safeRadius: number,
+  ): { normX: number; normY: number } {
+    const rawX = Number.isFinite(clientX) && Number.isFinite(centerX) ? (clientX - centerX) / safeRadius : 0;
+    const rawY = Number.isFinite(clientY) && Number.isFinite(centerY) ? (clientY - centerY) / safeRadius : 0;
+    const rawMag = Math.hypot(rawX, rawY);
+    if (rawMag > 1) {
+      return { normX: rawX / rawMag, normY: rawY / rawMag };
+    }
+    return { normX: rawX || 0, normY: rawY || 0 };
+  }
+}
+
+export interface PowerPullInput {
+  readonly startX: number;
+  readonly startY: number;
+  readonly clientX: number;
+  readonly clientY: number;
+  readonly trackHeight: number;
+  readonly viewportHeight: number;
+  readonly bottomMargin?: number;
+  readonly cancelFrac?: number;
+  readonly cancelSwipeX?: number;
+}
+
+export interface PowerPullState {
+  readonly frac: number;
+  readonly inCancelZone: boolean;
+  readonly pulledAway: boolean;
+}
+
+export function computePowerPullState(input: PowerPullInput): PowerPullState {
+  const bottomMargin = input.bottomMargin ?? 18;
+  const cancelFrac = input.cancelFrac ?? 0.06;
+  const cancelSwipeX = input.cancelSwipeX ?? 88;
+  const availableDown = Math.max(56, input.viewportHeight - input.startY - bottomMargin);
+  const preferredTravel = Math.max(72, input.trackHeight * 0.86);
+  const travel = Math.max(56, Math.min(preferredTravel, availableDown));
+  const rawFrac = Math.min(1, Math.max(0, (input.clientY - input.startY) / travel));
+  const pulledAway = Math.abs(input.clientX - input.startX) >= cancelSwipeX;
+  const inCancelZone = pulledAway || rawFrac <= cancelFrac;
+  return {
+    frac: pulledAway ? 0 : rawFrac,
+    inCancelZone,
+    pulledAway,
+  };
+}
+
+export interface AimDragInput {
+  readonly dx: number;
+  readonly dy: number;
+  readonly sensitivity: number;
+  readonly fovDeg: number;
+  readonly fine: boolean;
+  readonly isTouch: boolean;
+}
+
+export interface AimDragOutput {
+  readonly yawDelta: number;
+  readonly liftDelta: number;
+}
+
+const BASE_DOWN_HALF_FOV_TAN = Math.tan((21 * Math.PI) / 180);
+
+export function computeTouchAimDelta(input: AimDragInput): AimDragOutput {
+  const { dx, dy, sensitivity, fovDeg, fine, isTouch } = input;
+  const rawFovScale = Math.tan((fovDeg * 0.5 * Math.PI) / 180) / BASE_DOWN_HALF_FOV_TAN;
+
+  if (!isTouch) {
+    const mult = fine ? 0.14 : 1;
+    const yawDelta = dx * 0.0018 * sensitivity * mult * rawFovScale;
+    const liftDelta = fine ? 0 : -dy * 0.0014;
+    return {
+      yawDelta: yawDelta || 0,
+      liftDelta: liftDelta || 0,
+    };
+  }
+
+  const fovScale = Math.min(1.12, Math.max(0.75, rawFovScale));
+  const mult = fine ? 0.12 : 1;
+  const speedFactor = fine ? 1 : Math.min(1.28, 0.42 + Math.min(Math.abs(dx), 28) * 0.031);
+  const yawDelta = dx * 0.0018 * sensitivity * mult * speedFactor * fovScale;
+  const absDx = Math.abs(dx);
+  const absDy = Math.abs(dy);
+  const liftDelta = !fine && absDy >= 2.5 && absDy > absDx * 1.45 ? -dy * 0.0011 : 0;
+  return {
+    yawDelta: yawDelta || 0,
+    liftDelta: liftDelta || 0,
+  };
+}
 
 interface ActivePointer {
   pointerId: number;
@@ -51,6 +268,9 @@ type CanvasGesture =
       kind: 'pinch';
       p1: number;
       p2: number;
+      startDist: number;
+      startMidX: number;
+      startMidY: number;
       lastDist: number;
       lastMidX: number;
       lastMidY: number;
@@ -130,6 +350,9 @@ export class CanvasGestureController {
         kind: 'pinch',
         p1: first.pointerId,
         p2: second.pointerId,
+        startDist: lastDist,
+        startMidX: lastMidX,
+        startMidY: lastMidY,
         lastDist,
         lastMidX,
         lastMidY,
@@ -148,6 +371,10 @@ export class CanvasGestureController {
     }
 
     if (ctx.phase === 'aim' && ctx.stance === 'overhead') {
+      if (ctx.fineAim) {
+        this.gesture = { kind: 'aim', pointerId: ev.pointerId, isTouch };
+        return [];
+      }
       this.gesture = { kind: 'overheadAim', pointerId: ev.pointerId, isTouch };
       return [{ kind: 'overhead-aim', x: ev.clientX, y: ev.clientY }];
     }
@@ -208,7 +435,12 @@ export class CanvasGestureController {
         if (zoomDelta !== 0) {
           actions.push({ kind: 'down-zoom', delta: zoomDelta });
         }
-        if (midDx !== 0 || midDy !== 0) {
+        const midMove = Math.hypot(midDx, midDy);
+        const cumMidMove = Math.hypot(midX - this.gesture.startMidX, midY - this.gesture.startMidY);
+        const cumDistDelta = Math.abs(dist - this.gesture.startDist);
+        // Cumulative displacement separates axial 2-finger pan from pure radial pinch,
+        // since single-pointer events always satisfy midMove >= 0.5 * distDelta.
+        if (midMove > 0 && (this.gesture.wasPeeking || (cumMidMove >= 1.5 && cumMidMove > cumDistDelta * 0.51))) {
           this.gesture.wasPeeking = true;
           actions.push({ kind: 'peek-drag', dx: midDx, dy: midDy });
         }
@@ -245,7 +477,7 @@ export class CanvasGestureController {
         }
         return [{ kind: 'place-preview', x: ev.clientX, y: ev.clientY, fromTouch: this.gesture.isTouch }];
       case 'aim':
-        return [{ kind: 'aim-drag', dx, dy, fine: ev.altKey }];
+        return [{ kind: 'aim-drag', dx, dy, fine: ev.altKey || (ctx.phase === 'aim' && Boolean(ctx.fineAim)) }];
       case 'peek':
         return [{ kind: 'peek-drag', dx, dy }];
       case 'overheadAim':

@@ -103,8 +103,10 @@ export interface HudActions {
   onRejoinOnline(): void;
   onLeaveToMenu(): void;
   onSetStance(stance: TableStance): void;
+  onWalkMove(forward: number, right: number): void;
   onTriggerEmote(emote: EmoteId): void;
   onTriggerSmoke(): void;
+  onCancelSmokeAim(): void;
   onTriggerChalkDust(): void;
   onAutoPlace(): void;
   onConfirmPlace(): void;

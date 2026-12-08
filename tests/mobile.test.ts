@@ -1,10 +1,25 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as THREE from 'three';
 
 import { TABLE_SPECS } from '../shared/variants.ts';
-import { computeCameraFraming } from '../src/game/camera.ts';
-import { CanvasGestureController } from '../src/game/touchInput.ts';
-import type { PointerContext, PointerSample } from '../src/game/touchInput.ts';
+import { CameraRig, computeCameraFraming } from '../src/game/camera.ts';
+import {
+  CanvasGestureController,
+  JOYSTICK_DEADZONE,
+  VirtualJoystickController,
+  computePowerPullState,
+  computeTouchAimDelta,
+} from '../src/game/touchInput.ts';
+import type {
+  AimDragInput,
+  AimDragOutput,
+  PointerContext,
+  PointerSample,
+  PowerPullInput,
+  PowerPullState,
+  WalkStickSnapshot,
+} from '../src/game/touchInput.ts';
 import { computeViewportProfile } from '../src/ui/viewport.ts';
 
 function sample(
@@ -271,5 +286,255 @@ test('computeCameraFraming preserves exact landscape framing and compensates por
   assert.ok(
     visibleHalfWidth >= outerHalfWidth * 1.33,
     `portrait overhead horizontal half-span ${visibleHalfWidth} must cover outer half-width ${outerHalfWidth} with margin`,
+  );
+});
+
+test('VirtualJoystickController maps directions, enforces deadzone, clamps rim, and isolates pointers', () => {
+  const stick = new VirtualJoystickController();
+  const initial: WalkStickSnapshot = stick.snapshot;
+  assert.deepEqual(initial, { active: false, forward: 0, right: 0, normX: 0, normY: 0 });
+
+  const deadzoneDisp = 50 * JOYSTICK_DEADZONE * 0.5;
+  const insideDeadzone = stick.onDown(1, 100 + deadzoneDisp, 200, 100, 200, 50);
+  assert.equal(insideDeadzone.active, true);
+  assert.equal(insideDeadzone.forward, 0);
+  assert.equal(insideDeadzone.right, 0);
+  assert.ok(insideDeadzone.normX > 0 && insideDeadzone.normX < JOYSTICK_DEADZONE);
+
+  const upFull = stick.onMove(1, 100, 150)!;
+  assert.equal(upFull.active, true);
+  assert.ok(Math.abs(upFull.forward - 1) < 1e-9, `up must map to +1 forward, got ${upFull.forward}`);
+  assert.equal(upFull.right, 0);
+  assert.equal(upFull.normY, -1);
+
+  const upHalf = stick.onMove(1, 100, 175)!;
+  assert.ok(
+    upHalf.forward > 0 && upHalf.forward < 0.45,
+    `half displacement should apply precision curve (< 0.45), got ${upHalf.forward}`,
+  );
+
+  const downFull = stick.onMove(1, 100, 250)!;
+  assert.ok(Math.abs(downFull.forward + 1) < 1e-9);
+  assert.equal(downFull.right, 0);
+
+  const rightFull = stick.onMove(1, 150, 200)!;
+  assert.equal(rightFull.forward, 0);
+  assert.ok(Math.abs(rightFull.right - 1) < 1e-9);
+
+  const leftOutside = stick.onMove(1, -40, 200)!;
+  assert.equal(leftOutside.normX, -1);
+  assert.equal(leftOutside.normY, 0);
+  assert.ok(Math.abs(leftOutside.right + 1) < 1e-9);
+
+  const diagOutside = stick.onMove(1, 300, 0)!;
+  assert.ok(Math.abs(Math.hypot(diagOutside.normX, diagOutside.normY) - 1) < 1e-9);
+  assert.ok(Math.abs(Math.hypot(diagOutside.forward, diagOutside.right) - 1) < 1e-9);
+  assert.ok(diagOutside.forward > 0 && diagOutside.right > 0);
+
+  const strayDown = stick.onDown(2, 100, 200, 100, 200, 50);
+  assert.deepEqual(strayDown, diagOutside);
+  assert.equal(stick.onMove(2, 100, 260), null);
+  assert.equal(stick.onEnd(2), null);
+  assert.equal(stick.snapshot.active, true);
+
+  const ended = stick.onEnd(1);
+  assert.deepEqual(ended, { active: false, forward: 0, right: 0, normX: 0, normY: 0 });
+  assert.deepEqual(stick.snapshot, { active: false, forward: 0, right: 0, normX: 0, normY: 0 });
+
+  stick.onDown(3, 100, 150, 100, 200, 50);
+  assert.equal(stick.snapshot.active, true);
+  assert.deepEqual(stick.reset(), { active: false, forward: 0, right: 0, normX: 0, normY: 0 });
+});
+
+test('computePowerPullState adapts to short landscape edges and supports top + horizontal swipe cancel', () => {
+  const base: PowerPullInput = {
+    startX: 30,
+    startY: 120,
+    clientX: 30,
+    clientY: 120,
+    trackHeight: 200,
+    viewportHeight: 844,
+  };
+  const atTop: PowerPullState = computePowerPullState(base);
+  assert.equal(atTop.frac, 0);
+  assert.equal(atTop.inCancelZone, true);
+  assert.equal(atTop.pulledAway, false);
+
+  const midPull = computePowerPullState({ ...base, clientY: 120 + 86 });
+  assert.ok(Math.abs(midPull.frac - 0.5) < 1e-9, `expected 0.5 frac, got ${midPull.frac}`);
+  assert.equal(midPull.inCancelZone, false);
+  assert.equal(midPull.pulledAway, false);
+
+  const landscapeBottom = computePowerPullState({
+    startX: 30,
+    startY: 300,
+    clientX: 30,
+    clientY: 372,
+    trackHeight: 140,
+    viewportHeight: 390,
+  });
+  assert.equal(landscapeBottom.frac, 1);
+  assert.equal(landscapeBottom.inCancelZone, false);
+  assert.equal(landscapeBottom.pulledAway, false);
+
+  const swipedAway = computePowerPullState({
+    ...base,
+    clientX: 30 + 92,
+    clientY: 260,
+  });
+  assert.equal(swipedAway.pulledAway, true);
+  assert.equal(swipedAway.inCancelZone, true);
+  assert.equal(swipedAway.frac, 0);
+});
+
+test('computeTouchAimDelta keeps desktop parity, caps portrait FOV jitter, curves touch speed, and axis-locks lift', () => {
+  const desktopInput: AimDragInput = {
+    dx: 10,
+    dy: -8,
+    sensitivity: 1.2,
+    fovDeg: 42,
+    fine: false,
+    isTouch: false,
+  };
+  const desktopOut: AimDragOutput = computeTouchAimDelta(desktopInput);
+  assert.ok(Math.abs(desktopOut.yawDelta - 10 * 0.0018 * 1.2) < 1e-12);
+  assert.ok(Math.abs(desktopOut.liftDelta - 8 * 0.0014) < 1e-12);
+
+  const desktopFine = computeTouchAimDelta({ ...desktopInput, fine: true });
+  assert.ok(Math.abs(desktopFine.yawDelta - 10 * 0.0018 * 1.2 * 0.14) < 1e-12);
+  assert.equal(desktopFine.liftDelta, 0);
+
+  const touchPortrait = computeTouchAimDelta({
+    dx: 4,
+    dy: 0,
+    sensitivity: 1,
+    fovDeg: 60,
+    fine: false,
+    isTouch: true,
+  });
+  const desktopPortrait = computeTouchAimDelta({
+    dx: 4,
+    dy: 0,
+    sensitivity: 1,
+    fovDeg: 60,
+    fine: false,
+    isTouch: false,
+  });
+  assert.ok(
+    touchPortrait.yawDelta < desktopPortrait.yawDelta * 0.5,
+    `portrait small touch nudge (${touchPortrait.yawDelta}) must be strongly damped vs desktop (${desktopPortrait.yawDelta})`,
+  );
+
+  const slowTouch = computeTouchAimDelta({ dx: 2, dy: 0, sensitivity: 1, fovDeg: 42, fine: false, isTouch: true });
+  const fastTouch = computeTouchAimDelta({ dx: 30, dy: 0, sensitivity: 1, fovDeg: 42, fine: false, isTouch: true });
+  assert.ok(fastTouch.yawDelta / 30 > (slowTouch.yawDelta / 2) * 2.2);
+
+  const horizontalSweep = computeTouchAimDelta({
+    dx: 14,
+    dy: 7,
+    sensitivity: 1,
+    fovDeg: 58,
+    fine: false,
+    isTouch: true,
+  });
+  assert.equal(horizontalSweep.liftDelta, 0);
+
+  const verticalLift = computeTouchAimDelta({
+    dx: 1,
+    dy: -10,
+    sensitivity: 1,
+    fovDeg: 58,
+    fine: false,
+    isTouch: true,
+  });
+  assert.ok(Math.abs(verticalLift.liftDelta - 10 * 0.0011) < 1e-12);
+
+  const touchFineSmall = computeTouchAimDelta({
+    dx: 2,
+    dy: -20,
+    sensitivity: 1,
+    fovDeg: 58,
+    fine: true,
+    isTouch: true,
+  });
+  const touchFineLarge = computeTouchAimDelta({
+    dx: 20,
+    dy: -20,
+    sensitivity: 1,
+    fovDeg: 58,
+    fine: true,
+    isTouch: true,
+  });
+  assert.equal(touchFineSmall.liftDelta, 0);
+  assert.equal(touchFineLarge.liftDelta, 0);
+  assert.ok(Math.abs(touchFineLarge.yawDelta - touchFineSmall.yawDelta * 10) < 1e-12);
+});
+
+test('CanvasGestureController supports overhead fineAim drag + tap and keeps pure down pinch steady', () => {
+  const ctrl = new CanvasGestureController();
+  const overFineCtx: PointerContext = { phase: 'aim', stance: 'overhead', fineAim: true };
+
+  assert.deepEqual(ctrl.onDown(sample(1, 200, 300), overFineCtx), []);
+  assert.equal(ctrl.activeMode, 'aim');
+  assert.deepEqual(ctrl.onMove(sample(1, 224, 305), overFineCtx), [{ kind: 'aim-drag', dx: 24, dy: 5, fine: true }]);
+  assert.deepEqual(ctrl.onUp(sample(1, 224, 305), overFineCtx), []);
+  assert.equal(ctrl.activeMode, 'idle');
+
+  assert.deepEqual(ctrl.onDown(sample(2, 200, 300), overFineCtx), []);
+  assert.deepEqual(ctrl.onUp(sample(2, 204, 302), overFineCtx), [{ kind: 'tap', x: 204, y: 302, isTouch: true }]);
+
+  const overNormalCtx: PointerContext = { phase: 'aim', stance: 'overhead', fineAim: false };
+  assert.deepEqual(ctrl.onDown(sample(3, 180, 260), overNormalCtx), [{ kind: 'overhead-aim', x: 180, y: 260 }]);
+  assert.equal(ctrl.activeMode, 'overheadAim');
+  ctrl.onUp(sample(3, 180, 260), overNormalCtx);
+
+  const downCtx: PointerContext = { phase: 'aim', stance: 'down' };
+  ctrl.onDown(sample(10, 100, 200), downCtx);
+  ctrl.onDown(sample(11, 200, 200), downCtx);
+  const pinchStep1 = ctrl.onMove(sample(10, 80, 200), downCtx);
+  const pinchStep2 = ctrl.onMove(sample(11, 220, 200), downCtx);
+  assert.equal(
+    pinchStep1.some((a) => a.kind === 'peek-drag'),
+    false,
+    'pure radial pinch step 1 must not trigger peek-drag',
+  );
+  assert.equal(
+    pinchStep2.some((a) => a.kind === 'peek-drag'),
+    false,
+    'pure radial pinch step 2 must not trigger peek-drag',
+  );
+  assert.ok(pinchStep1.some((a) => a.kind === 'down-zoom'));
+  assert.ok(pinchStep2.some((a) => a.kind === 'down-zoom'));
+  ctrl.onUp(sample(11, 220, 200), downCtx);
+  ctrl.onUp(sample(10, 80, 200), downCtx);
+});
+
+test('CameraRig.moveWalk scales smoothly for analog stick input while keeping keyboard diagonal normalized', () => {
+  const makeRig = (): CameraRig => {
+    const camera = new THREE.PerspectiveCamera(52, 16 / 9, 0.05, 50);
+    const rig = new CameraRig({ camera, setCanopyVisible: () => {} });
+    rig.mode = 'walk';
+    rig.walkPos.set(-2.8, 0.84, 1.8);
+    rig.walkYaw = 0;
+    return rig;
+  };
+
+  const fullRig = makeRig();
+  fullRig.moveWalk(1, 0, 0.1);
+  const fullDist = Math.hypot(fullRig.walkPos.x - -2.8, fullRig.walkPos.z - 1.8);
+
+  const halfRig = makeRig();
+  halfRig.moveWalk(0.5, 0, 0.1);
+  const halfDist = Math.hypot(halfRig.walkPos.x - -2.8, halfRig.walkPos.z - 1.8);
+
+  const diagRig = makeRig();
+  diagRig.moveWalk(1, 1, 0.1);
+  const diagDist = Math.hypot(diagRig.walkPos.x - -2.8, diagRig.walkPos.z - 1.8);
+
+  assert.ok(Math.abs(halfDist - fullDist * 0.5) < 1e-6, `expected half analog step (${halfDist} vs ${fullDist * 0.5})`);
+  assert.ok(Math.abs(halfRig.getWalkSway().walkSpeed - fullRig.getWalkSway().walkSpeed * 0.5) < 1e-6);
+  assert.ok(
+    Math.abs(diagDist - fullDist) < 1e-6,
+    `expected diagonal keyboard speed normalized (${diagDist} vs ${fullDist})`,
   );
 });

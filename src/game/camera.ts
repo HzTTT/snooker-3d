@@ -636,18 +636,19 @@ export class CameraRig {
   }
 
   moveWalk(forward: number, right: number, dt: number): void {
-    if (forward === 0 && right === 0) return;
+    const len = Math.hypot(forward, right);
+    if (!Number.isFinite(len) || len < 1e-6) return;
     const fx = Math.cos(this.walkYaw);
     const fz = Math.sin(this.walkYaw);
     const rx = -fz;
     const rz = fx;
-    const len = Math.hypot(forward, right) || 1;
-    const step = WALK_SPEED * dt;
+    const speedScale = Math.min(1, len);
+    const step = WALK_SPEED * speedScale * dt;
     this.walkPos.x += ((fx * forward + rx * right) / len) * step;
     this.walkPos.z += ((fz * forward + rz * right) / len) * step;
     this.clampWalkPosition();
     this.walkMoved = true;
-    this.walkSpeed = WALK_SPEED;
+    this.walkSpeed = WALK_SPEED * speedScale;
     this.walkPhase += Math.max(0, step) * 2.4;
   }
 

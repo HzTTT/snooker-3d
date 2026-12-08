@@ -261,7 +261,7 @@ async function run(): Promise<void> {
       JSON.stringify({ initialName, chosenName, postLogoutName }),
     );
 
-    if (VERIFY_ONLY !== 'spectator') {
+    if (VERIFY_ONLY !== 'spectator' && VERIFY_ONLY !== 'mobile') {
       const dMenu = await getDiag(p1);
       assert.equal(dMenu.screen, 'menu', 'boots into menu screen');
       assert.equal(dMenu.variant, 'snooker', 'default variant is snooker');
@@ -887,208 +887,215 @@ async function run(): Promise<void> {
       await p3c.close();
     }
 
-    await leaveToMenu(p1);
-    await p1.click('button[data-preset="snooker"]');
-    await p1.click('button[data-tab="online"]');
-    await p1.click('button[data-act="create-online"]');
-    await p1.waitForFunction(() => window.__snooker?.diag().screen === 'lobby', { timeout: 10000 });
-    const roomCodeSpec = (await getDiag(p1)).roomCode;
-    assert.equal(roomCodeSpec.length, 5, '5-char spectator room code generated');
+    if (VERIFY_ONLY !== 'mobile') {
+      await leaveToMenu(p1);
+      await p1.click('button[data-preset="snooker"]');
+      await p1.click('button[data-tab="online"]');
+      await p1.click('button[data-act="create-online"]');
+      await p1.waitForFunction(() => window.__snooker?.diag().screen === 'lobby', { timeout: 10000 });
+      const roomCodeSpec = (await getDiag(p1)).roomCode;
+      assert.equal(roomCodeSpec.length, 5, '5-char spectator room code generated');
 
-    const spec = await openClient(mainCtx, `${BASE_URL}/?q=low&watch=${roomCodeSpec}`, errors);
-    const watchPrimary = await spec.$eval('button[data-act="spectate-online"]', (el) =>
-      el.classList.contains('ui-btn--primary'),
-    );
-    assert.equal(watchPrimary, true, '?watch= link highlights spectate button as primary');
-    await spec.click('button[data-act="spectate-online"]');
-    await spec.waitForFunction(() => window.__snooker?.diag().screen === 'lobby', { polling: 100, timeout: 10000 });
-    const dSpecLobby = await getDiag(spec);
-    assert.equal(dSpecLobby.role, 'spectator');
-    assert.equal(dSpecLobby.seat, null);
-    assert.equal(dSpecLobby.spectatorCount, 1);
-    await p1.waitForFunction(() => window.__snooker?.diag().spectatorCount === 1, { polling: 100, timeout: 10000 });
-    assert.ok(await spec.$('.spectator-strip'), 'spectator lobby shows spectator strip');
-    assert.equal(await spec.$('button[data-act="copy-invite"]'), null, 'spectator lobby hides player invite button');
-    assert.ok(await spec.$('button[data-act="copy-watch"]'), 'spectator lobby shows copy-watch button');
-    await spec.screenshot({ path: join(OUT_DIR, 'verify-spectator-lobby.png') });
-
-    const freshCtx = await browser.createBrowserContext();
-    try {
-      const invitePage = await freshCtx.newPage();
-      await invitePage.setViewport({ width: 1280, height: 720, deviceScaleFactor: 1 });
-      invitePage.on('console', (m) => {
-        if (m.type() === 'error') errors.push(`console.error(freshCtx): ${m.text()}`);
-      });
-      invitePage.on('pageerror', (e) =>
-        errors.push(`pageerror(freshCtx): ${e instanceof Error ? e.message : String(e)}`),
-      );
-      await invitePage.goto(`${BASE_URL}/?q=low&room=${roomCodeSpec}`, { waitUntil: 'networkidle0', timeout: 60000 });
-      await invitePage.waitForFunction(() => Boolean(window.__snooker && window.__snooker.frames() >= 4), {
-        timeout: 60000,
-      });
-      const dInviteGate = await getDiag(invitePage);
-      assert.equal(dInviteGate.authStatus, 'unauthenticated', 'unauthenticated invite link hits mandatory login gate');
-      assert.equal(dInviteGate.user, null);
-      const invitePillText = await invitePage.$eval('.auth-invite-pill', (el) => el.textContent?.trim() ?? '');
-      assert.ok(
-        invitePillText.includes(roomCodeSpec),
-        `auth invite pill must mention room code ${roomCodeSpec}, got: ${invitePillText}`,
-      );
-      const invitePrefill = await invitePage.$eval(
-        'input[data-input="login-username"]',
-        (el) => (el as HTMLInputElement).value,
-      );
-      assert.ok(MEME_NAME_SET.has(invitePrefill), `invite auth gate prefills random username, got: ${invitePrefill}`);
-      await invitePage.click('button[data-act="login"]');
-      await invitePage.waitForFunction(() => window.__snooker?.diag().authStatus === 'authenticated', {
-        timeout: 15000,
-      });
-      assert.equal((await getDiag(invitePage)).user, invitePrefill);
-      const inviteJoinPrimary = await invitePage.$eval('button[data-act="join-online"]', (el) =>
+      const spec = await openClient(mainCtx, `${BASE_URL}/?q=low&watch=${roomCodeSpec}`, errors);
+      const watchPrimary = await spec.$eval('button[data-act="spectate-online"]', (el) =>
         el.classList.contains('ui-btn--primary'),
       );
-      assert.equal(inviteJoinPrimary, true, 'after invite login, join-online button is highlighted as primary');
-    } finally {
-      await freshCtx.close();
-    }
+      assert.equal(watchPrimary, true, '?watch= link highlights spectate button as primary');
+      await spec.click('button[data-act="spectate-online"]');
+      await spec.waitForFunction(() => window.__snooker?.diag().screen === 'lobby', { polling: 100, timeout: 10000 });
+      const dSpecLobby = await getDiag(spec);
+      assert.equal(dSpecLobby.role, 'spectator');
+      assert.equal(dSpecLobby.seat, null);
+      assert.equal(dSpecLobby.spectatorCount, 1);
+      await p1.waitForFunction(() => window.__snooker?.diag().spectatorCount === 1, { polling: 100, timeout: 10000 });
+      assert.ok(await spec.$('.spectator-strip'), 'spectator lobby shows spectator strip');
+      assert.equal(await spec.$('button[data-act="copy-invite"]'), null, 'spectator lobby hides player invite button');
+      assert.ok(await spec.$('button[data-act="copy-watch"]'), 'spectator lobby shows copy-watch button');
+      await spec.screenshot({ path: join(OUT_DIR, 'verify-spectator-lobby.png') });
 
-    const guest = await openClient(mainCtx, `${BASE_URL}/?q=low&room=${roomCodeSpec}`, errors);
-    const joinPrimary = await guest.$eval('button[data-act="join-online"]', (el) =>
-      el.classList.contains('ui-btn--primary'),
-    );
-    assert.equal(joinPrimary, true, '?room= link highlights join button as primary');
-    await guest.click('button[data-act="join-online"]');
-    await Promise.all([
-      p1.waitForFunction(() => window.__snooker?.diag().screen === 'table', { polling: 100, timeout: 20000 }),
-      guest.waitForFunction(() => window.__snooker?.diag().screen === 'table', { polling: 100, timeout: 20000 }),
-      spec.waitForFunction(() => window.__snooker?.diag().screen === 'table', { polling: 100, timeout: 20000 }),
-    ]);
+      const freshCtx = await browser.createBrowserContext();
+      try {
+        const invitePage = await freshCtx.newPage();
+        await invitePage.setViewport({ width: 1280, height: 720, deviceScaleFactor: 1 });
+        invitePage.on('console', (m) => {
+          if (m.type() === 'error') errors.push(`console.error(freshCtx): ${m.text()}`);
+        });
+        invitePage.on('pageerror', (e) =>
+          errors.push(`pageerror(freshCtx): ${e instanceof Error ? e.message : String(e)}`),
+        );
+        await invitePage.goto(`${BASE_URL}/?q=low&room=${roomCodeSpec}`, { waitUntil: 'networkidle0', timeout: 60000 });
+        await invitePage.waitForFunction(() => Boolean(window.__snooker && window.__snooker.frames() >= 4), {
+          timeout: 60000,
+        });
+        const dInviteGate = await getDiag(invitePage);
+        assert.equal(
+          dInviteGate.authStatus,
+          'unauthenticated',
+          'unauthenticated invite link hits mandatory login gate',
+        );
+        assert.equal(dInviteGate.user, null);
+        const invitePillText = await invitePage.$eval('.auth-invite-pill', (el) => el.textContent?.trim() ?? '');
+        assert.ok(
+          invitePillText.includes(roomCodeSpec),
+          `auth invite pill must mention room code ${roomCodeSpec}, got: ${invitePillText}`,
+        );
+        const invitePrefill = await invitePage.$eval(
+          'input[data-input="login-username"]',
+          (el) => (el as HTMLInputElement).value,
+        );
+        assert.ok(MEME_NAME_SET.has(invitePrefill), `invite auth gate prefills random username, got: ${invitePrefill}`);
+        await invitePage.click('button[data-act="login"]');
+        await invitePage.waitForFunction(() => window.__snooker?.diag().authStatus === 'authenticated', {
+          timeout: 15000,
+        });
+        assert.equal((await getDiag(invitePage)).user, invitePrefill);
+        const inviteJoinPrimary = await invitePage.$eval('button[data-act="join-online"]', (el) =>
+          el.classList.contains('ui-btn--primary'),
+        );
+        assert.equal(inviteJoinPrimary, true, 'after invite login, join-online button is highlighted as primary');
+      } finally {
+        await freshCtx.close();
+      }
 
-    await spec.bringToFront();
-    await waitFrames(spec, 6);
-    const dSpecTable = await getDiag(spec);
-    assert.equal(dSpecTable.role, 'spectator');
-    assert.equal(dSpecTable.seat, null);
-    assert.equal(dSpecTable.phase, 'spectate');
-    assert.equal(dSpecTable.cameraMode, 'broadcast');
-    assert.equal(dSpecTable.spectatorCount, 1);
-
-    const specHudCheck = await spec.evaluate(() => {
-      const specPill = document.querySelector<HTMLElement>('[data-role="sb-duel-spec"]');
-      const specCount = document.querySelector<HTMLElement>('[data-role="sb-duel-spec-count"]');
-      const stanceLabel = document.querySelector<HTMLElement>('[data-role="stance-mid"]');
-      const dockStatus = document.querySelector<HTMLElement>('[data-role="dock-status"]');
-      const power = document.querySelector<HTMLElement>('[data-role="power"]');
-      const spin = document.querySelector<HTMLElement>('[data-role="spin"]');
-      const chalk = document.querySelector<HTMLElement>('button[data-act="chalk"]');
-      return {
-        pillVisible: Boolean(specPill && !specPill.classList.contains('hidden')),
-        pillActive: Boolean(specPill?.classList.contains('is-spectating')),
-        pillCount: specCount?.textContent?.trim() ?? '',
-        stanceLabel: stanceLabel?.textContent?.trim() ?? '',
-        dockText: dockStatus?.textContent?.trim() ?? '',
-        powerHidden: Boolean(power?.classList.contains('hidden')),
-        spinHidden: Boolean(spin?.classList.contains('hidden')),
-        chalkHidden: !chalk || chalk.classList.contains('hidden'),
-      };
-    });
-    assert.equal(specHudCheck.pillVisible, true, 'spectator scorebug pill is visible');
-    assert.equal(specHudCheck.pillActive, true, 'spectator scorebug pill has is-spectating accent');
-    assert.equal(specHudCheck.pillCount, '1');
-    assert.equal(specHudCheck.stanceLabel, '导播');
-    assert.ok(specHudCheck.dockText.startsWith('观战中'), `unexpected dockStatus: ${specHudCheck.dockText}`);
-    assert.equal(specHudCheck.powerHidden, true);
-    assert.equal(specHudCheck.spinHidden, true);
-    assert.equal(specHudCheck.chalkHidden, true);
-
-    await spec.click('button[data-stance="walk"]');
-    await spec.waitForFunction(() => window.__snooker?.diag().cameraMode === 'walk', { timeout: 5000 });
-    await spec.click('button[data-stance="overhead"]');
-    await spec.waitForFunction(() => window.__snooker?.diag().cameraMode === 'overhead', { timeout: 5000 });
-    await spec.click('button[data-stance="broadcast"]');
-    await spec.waitForFunction(() => window.__snooker?.diag().cameraMode === 'broadcast', { timeout: 5000 });
-    await waitFrames(spec, 6);
-    await spec.screenshot({ path: join(OUT_DIR, 'verify-spectator-table.png') });
-
-    const [dHostStart] = await Promise.all([getDiag(p1), getDiag(guest)]);
-    const activePlayer = dHostStart.turn === dHostStart.seat ? p1 : guest;
-    await activePlayer.bringToFront();
-    await activePlayer.waitForFunction(() => window.__snooker?.diag().phase === 'place', {
-      polling: 100,
-      timeout: 10000,
-    });
-    await activePlayer.click('button[data-act="auto-place"]');
-    await activePlayer.waitForFunction(() => window.__snooker?.diag().phase === 'aim', {
-      polling: 100,
-      timeout: 10000,
-    });
-    await activePlayer.evaluate(() => window.__snooker?.fire(2.4));
-
-    for (const c of [activePlayer, spec]) {
-      await c.bringToFront();
-      await c.waitForFunction(
-        () => {
-          const d = window.__snooker?.diag();
-          return d && d.shotNo === 1 && d.phase !== 'stroke';
-        },
-        { polling: 100, timeout: 50000 },
+      const guest = await openClient(mainCtx, `${BASE_URL}/?q=low&room=${roomCodeSpec}`, errors);
+      const joinPrimary = await guest.$eval('button[data-act="join-online"]', (el) =>
+        el.classList.contains('ui-btn--primary'),
       );
-      await waitFrames(c, 4);
+      assert.equal(joinPrimary, true, '?room= link highlights join button as primary');
+      await guest.click('button[data-act="join-online"]');
+      await Promise.all([
+        p1.waitForFunction(() => window.__snooker?.diag().screen === 'table', { polling: 100, timeout: 20000 }),
+        guest.waitForFunction(() => window.__snooker?.diag().screen === 'table', { polling: 100, timeout: 20000 }),
+        spec.waitForFunction(() => window.__snooker?.diag().screen === 'table', { polling: 100, timeout: 20000 }),
+      ]);
+
+      await spec.bringToFront();
+      await waitFrames(spec, 6);
+      const dSpecTable = await getDiag(spec);
+      assert.equal(dSpecTable.role, 'spectator');
+      assert.equal(dSpecTable.seat, null);
+      assert.equal(dSpecTable.phase, 'spectate');
+      assert.equal(dSpecTable.cameraMode, 'broadcast');
+      assert.equal(dSpecTable.spectatorCount, 1);
+
+      const specHudCheck = await spec.evaluate(() => {
+        const specPill = document.querySelector<HTMLElement>('[data-role="sb-duel-spec"]');
+        const specCount = document.querySelector<HTMLElement>('[data-role="sb-duel-spec-count"]');
+        const stanceLabel = document.querySelector<HTMLElement>('[data-role="stance-mid"]');
+        const dockStatus = document.querySelector<HTMLElement>('[data-role="dock-status"]');
+        const power = document.querySelector<HTMLElement>('[data-role="power"]');
+        const spin = document.querySelector<HTMLElement>('[data-role="spin"]');
+        const chalk = document.querySelector<HTMLElement>('button[data-act="chalk"]');
+        return {
+          pillVisible: Boolean(specPill && !specPill.classList.contains('hidden')),
+          pillActive: Boolean(specPill?.classList.contains('is-spectating')),
+          pillCount: specCount?.textContent?.trim() ?? '',
+          stanceLabel: stanceLabel?.textContent?.trim() ?? '',
+          dockText: dockStatus?.textContent?.trim() ?? '',
+          powerHidden: Boolean(power?.classList.contains('hidden')),
+          spinHidden: Boolean(spin?.classList.contains('hidden')),
+          chalkHidden: !chalk || chalk.classList.contains('hidden'),
+        };
+      });
+      assert.equal(specHudCheck.pillVisible, true, 'spectator scorebug pill is visible');
+      assert.equal(specHudCheck.pillActive, true, 'spectator scorebug pill has is-spectating accent');
+      assert.equal(specHudCheck.pillCount, '1');
+      assert.equal(specHudCheck.stanceLabel, '导播');
+      assert.ok(specHudCheck.dockText.startsWith('观战中'), `unexpected dockStatus: ${specHudCheck.dockText}`);
+      assert.equal(specHudCheck.powerHidden, true);
+      assert.equal(specHudCheck.spinHidden, true);
+      assert.equal(specHudCheck.chalkHidden, true);
+
+      await spec.click('button[data-stance="walk"]');
+      await spec.waitForFunction(() => window.__snooker?.diag().cameraMode === 'walk', { timeout: 5000 });
+      await spec.click('button[data-stance="overhead"]');
+      await spec.waitForFunction(() => window.__snooker?.diag().cameraMode === 'overhead', { timeout: 5000 });
+      await spec.click('button[data-stance="broadcast"]');
+      await spec.waitForFunction(() => window.__snooker?.diag().cameraMode === 'broadcast', { timeout: 5000 });
+      await waitFrames(spec, 6);
+      await spec.screenshot({ path: join(OUT_DIR, 'verify-spectator-table.png') });
+
+      const [dHostStart] = await Promise.all([getDiag(p1), getDiag(guest)]);
+      const activePlayer = dHostStart.turn === dHostStart.seat ? p1 : guest;
+      await activePlayer.bringToFront();
+      await activePlayer.waitForFunction(() => window.__snooker?.diag().phase === 'place', {
+        polling: 100,
+        timeout: 10000,
+      });
+      await activePlayer.click('button[data-act="auto-place"]');
+      await activePlayer.waitForFunction(() => window.__snooker?.diag().phase === 'aim', {
+        polling: 100,
+        timeout: 10000,
+      });
+      await activePlayer.evaluate(() => window.__snooker?.fire(2.4));
+
+      for (const c of [activePlayer, spec]) {
+        await c.bringToFront();
+        await c.waitForFunction(
+          () => {
+            const d = window.__snooker?.diag();
+            return d && d.shotNo === 1 && d.phase !== 'stroke';
+          },
+          { polling: 100, timeout: 50000 },
+        );
+        await waitFrames(c, 4);
+      }
+
+      const [dPlayerShot, dSpecShot] = await Promise.all([getDiag(activePlayer), getDiag(spec)]);
+      assert.equal(dSpecShot.worldHash, dPlayerShot.worldHash, 'spectator converges to identical world hash');
+      assert.equal(dSpecShot.hashMismatches, 0);
+      const replayVisible = await spec.$eval('button[data-act="replay"]', (el) => !el.classList.contains('hidden'));
+      assert.equal(replayVisible, true, 'spectator can replay last shot');
+
+      await spec.click('button[data-act="pause"]');
+      await spec.waitForSelector('.pause-room-strip', { visible: true, timeout: 5000 });
+      const pauseAudit = await spec.evaluate(() => ({
+        stripText: document.querySelector('.pause-room-strip')?.textContent ?? '',
+        hasCopyWatch: Boolean(document.querySelector('[data-role="pause"] button[data-act="copy-watch"]')),
+        hasConcede: Boolean(document.querySelector('[data-role="pause"] button[data-act="concede"]')),
+        resumeText: document.querySelector('[data-role="pause"] button[data-act="pause"]')?.textContent?.trim() ?? '',
+        leaveText:
+          document.querySelector('[data-role="pause"] button[data-act="leave-menu"]')?.textContent?.trim() ?? '',
+      }));
+      assert.ok(pauseAudit.stripText.includes(roomCodeSpec), 'pause modal displays room code');
+      assert.equal(pauseAudit.hasCopyWatch, true);
+      assert.equal(pauseAudit.hasConcede, false, 'spectator pause modal hides concede button');
+      assert.equal(pauseAudit.resumeText, '继续观战');
+      assert.equal(pauseAudit.leaveText, '退出观战');
+      await spec.screenshot({ path: join(OUT_DIR, 'verify-spectator-pause.png') });
+
+      await spec.click('[data-role="pause"] button[data-act="leave-menu"]');
+      await spec.waitForFunction(() => window.__snooker?.diag().screen === 'menu', { timeout: 10000 });
+      await p1.waitForFunction(() => window.__snooker?.diag().spectatorCount === 0, { polling: 100, timeout: 10000 });
+      const hostSpecPillHidden = await p1.$eval('[data-role="sb-duel-spec"]', (el) => el.classList.contains('hidden'));
+      assert.equal(hostSpecPillHidden, true, 'host hides spectator pill when spectators reach 0');
+
+      await spec.click('button[data-tab="online"]');
+      await spec.$eval(
+        'input[data-input="code"]',
+        (el, code) => {
+          const input = el as HTMLInputElement;
+          input.value = code;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        },
+        roomCodeSpec,
+      );
+      await spec.click('button[data-act="join-online"]');
+      await spec.waitForFunction(
+        () => {
+          const toast = document.querySelector<HTMLElement>('[data-role="toast"]');
+          return Boolean(toast?.classList.contains('show') && toast.textContent?.includes('观战'));
+        },
+        { polling: 100, timeout: 10000 },
+      );
+      assert.equal((await getDiag(spec)).screen, 'menu');
+      console.log(
+        '10. online room spectator flow verified:',
+        JSON.stringify({ roomCode: roomCodeSpec, hash: dSpecShot.worldHash }),
+      );
+      await spec.close();
+      await guest.close();
     }
-
-    const [dPlayerShot, dSpecShot] = await Promise.all([getDiag(activePlayer), getDiag(spec)]);
-    assert.equal(dSpecShot.worldHash, dPlayerShot.worldHash, 'spectator converges to identical world hash');
-    assert.equal(dSpecShot.hashMismatches, 0);
-    const replayVisible = await spec.$eval('button[data-act="replay"]', (el) => !el.classList.contains('hidden'));
-    assert.equal(replayVisible, true, 'spectator can replay last shot');
-
-    await spec.click('button[data-act="pause"]');
-    await spec.waitForSelector('.pause-room-strip', { visible: true, timeout: 5000 });
-    const pauseAudit = await spec.evaluate(() => ({
-      stripText: document.querySelector('.pause-room-strip')?.textContent ?? '',
-      hasCopyWatch: Boolean(document.querySelector('[data-role="pause"] button[data-act="copy-watch"]')),
-      hasConcede: Boolean(document.querySelector('[data-role="pause"] button[data-act="concede"]')),
-      resumeText: document.querySelector('[data-role="pause"] button[data-act="pause"]')?.textContent?.trim() ?? '',
-      leaveText: document.querySelector('[data-role="pause"] button[data-act="leave-menu"]')?.textContent?.trim() ?? '',
-    }));
-    assert.ok(pauseAudit.stripText.includes(roomCodeSpec), 'pause modal displays room code');
-    assert.equal(pauseAudit.hasCopyWatch, true);
-    assert.equal(pauseAudit.hasConcede, false, 'spectator pause modal hides concede button');
-    assert.equal(pauseAudit.resumeText, '继续观战');
-    assert.equal(pauseAudit.leaveText, '退出观战');
-    await spec.screenshot({ path: join(OUT_DIR, 'verify-spectator-pause.png') });
-
-    await spec.click('[data-role="pause"] button[data-act="leave-menu"]');
-    await spec.waitForFunction(() => window.__snooker?.diag().screen === 'menu', { timeout: 10000 });
-    await p1.waitForFunction(() => window.__snooker?.diag().spectatorCount === 0, { polling: 100, timeout: 10000 });
-    const hostSpecPillHidden = await p1.$eval('[data-role="sb-duel-spec"]', (el) => el.classList.contains('hidden'));
-    assert.equal(hostSpecPillHidden, true, 'host hides spectator pill when spectators reach 0');
-
-    await spec.click('button[data-tab="online"]');
-    await spec.$eval(
-      'input[data-input="code"]',
-      (el, code) => {
-        const input = el as HTMLInputElement;
-        input.value = code;
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-      },
-      roomCodeSpec,
-    );
-    await spec.click('button[data-act="join-online"]');
-    await spec.waitForFunction(
-      () => {
-        const toast = document.querySelector<HTMLElement>('[data-role="toast"]');
-        return Boolean(toast?.classList.contains('show') && toast.textContent?.includes('观战'));
-      },
-      { polling: 100, timeout: 10000 },
-    );
-    assert.equal((await getDiag(spec)).screen, 'menu');
-    console.log(
-      '10. online room spectator flow verified:',
-      JSON.stringify({ roomCode: roomCodeSpec, hash: dSpecShot.worldHash }),
-    );
-    await spec.close();
-    await guest.close();
 
     const mobile = await openClient(mainCtx, `${BASE_URL}/?q=low`, errors, {
       width: 390,
@@ -1131,7 +1138,91 @@ async function run(): Promise<void> {
     await mobile.click('button[data-act="auto-place"]');
     await mobile.waitForFunction(() => window.__snooker?.diag().phase === 'aim', { timeout: 10000 });
     await waitFrames(mobile, 8);
-    assert.equal((await getDiag(mobile)).cameraMode, 'walk', 'mobile aim starts in standing walk');
+    const dMobileWalkInit = await getDiag(mobile);
+    assert.equal(dMobileWalkInit.cameraMode, 'walk', 'mobile aim starts in standing walk');
+
+    const walkModeAudit = await mobile.evaluate(() => {
+      const walkPad = document.querySelector<HTMLElement>('[data-role="walk-pad"]');
+      const power = document.querySelector<HTMLElement>('[data-role="power"]');
+      const ring = document.querySelector<HTMLElement>('[data-role="walk-pad-ring"]');
+      if (!walkPad || !power || !ring) throw new Error('Missing walk-pad or power element');
+      const selectors: readonly (readonly [string, string])[] = [
+        ['scorebug', '[data-role="scorebug"]'],
+        ['topright', '[data-role="topright"]'],
+        ['walk-pad', '[data-role="walk-pad"]'],
+        ['disrupt-bar', '[data-role="disrupt-bar"]'],
+        ['action-dock', '[data-role="action-dock"]'],
+        ['toolbar', '[data-role="toolbar"]'],
+      ];
+      const rects: Rect[] = [];
+      for (const [name, sel] of selectors) {
+        const el = document.querySelector<HTMLElement>(sel);
+        if (!el || el.classList.contains('hidden')) {
+          if (name === 'disrupt-bar') continue;
+          throw new Error(`Missing visible mobile walk HUD element: ${sel}`);
+        }
+        const r = el.getBoundingClientRect();
+        rects.push({
+          name,
+          left: r.left,
+          top: r.top,
+          right: r.right,
+          bottom: r.bottom,
+          width: r.width,
+          height: r.height,
+        });
+      }
+      const ringRect = ring.getBoundingClientRect();
+      return {
+        walkPadHidden: walkPad.classList.contains('hidden'),
+        powerHidden: power.classList.contains('hidden'),
+        walkPadBlur: getComputedStyle(walkPad).backdropFilter,
+        rects,
+        ringCenter: { x: ringRect.left + ringRect.width * 0.5, y: ringRect.top + ringRect.height * 0.5 },
+      };
+    });
+    assert.equal(walkModeAudit.walkPadHidden, false, 'walk-pad must be visible in mobile walk mode');
+    assert.equal(walkModeAudit.powerHidden, true, 'power-rail must stay hidden in mobile walk mode');
+    assert.ok(
+      !walkModeAudit.walkPadBlur || walkModeAudit.walkPadBlur === 'none',
+      `walk-pad must have zero backdrop-filter, got ${walkModeAudit.walkPadBlur}`,
+    );
+    for (const r of walkModeAudit.rects) {
+      assert.ok(r.width > 0 && r.height > 0, `mobile walk ${r.name} must have non-zero size`);
+      assert.ok(
+        r.left >= -0.5 && r.top >= -0.5 && r.right <= 390.5 && r.bottom <= 844.5,
+        `mobile walk ${r.name} out of 390x844 bounds: ${JSON.stringify(r)}`,
+      );
+    }
+    for (let i = 0; i < walkModeAudit.rects.length; i++) {
+      for (let j = i + 1; j < walkModeAudit.rects.length; j++) {
+        const a = walkModeAudit.rects[i];
+        const b = walkModeAudit.rects[j];
+        assert.equal(
+          rectsOverlap(a, b),
+          false,
+          `mobile walk HUD overlap between ${a.name} (${JSON.stringify(a)}) and ${b.name} (${JSON.stringify(b)})`,
+        );
+      }
+    }
+
+    const mobileWalkBefore = dMobileWalkInit.walkPos ?? [0, 0, 0];
+    await mobile.touchscreen.touchStart(walkModeAudit.ringCenter.x, walkModeAudit.ringCenter.y);
+    await mobile.touchscreen.touchMove(walkModeAudit.ringCenter.x, walkModeAudit.ringCenter.y - 42);
+    await waitFrames(mobile, 10);
+    await mobile.touchscreen.touchEnd();
+    await waitFrames(mobile, 4);
+    const mobileWalkAfter = (await getDiag(mobile)).walkPos ?? [0, 0, 0];
+    const mobileWalkDist = Math.hypot(
+      mobileWalkAfter[0] - mobileWalkBefore[0],
+      mobileWalkAfter[2] - mobileWalkBefore[2],
+    );
+    assert.ok(
+      mobileWalkDist > 0.05,
+      `dragging mobile walk-pad must move 3D walkPos > 0.05m, got ${mobileWalkDist.toFixed(3)}m`,
+    );
+    await mobile.screenshot({ path: join(OUT_DIR, 'verify-mobile-walk.png') });
+
     const enterAimSize = await mobile.$eval('button[data-role="enter-aim"]', (el) => {
       const r = el.getBoundingClientRect();
       return { width: r.width, height: r.height };
@@ -1149,6 +1240,16 @@ async function run(): Promise<void> {
       { timeout: 25000 },
     );
     await waitFrames(mobile, 4);
+    assert.equal(
+      await mobile.$eval('[data-role="walk-pad"]', (el) => el.classList.contains('hidden')),
+      true,
+      'walk-pad must hide upon entering aim-down',
+    );
+    assert.equal(
+      await mobile.$eval('[data-role="power"]', (el) => el.classList.contains('hidden')),
+      false,
+      'power-rail must appear upon entering aim-down',
+    );
     await mobile.screenshot({ path: join(OUT_DIR, 'verify-mobile.png') });
 
     const mobileAudit = await mobile.evaluate(() => {
@@ -1208,7 +1309,12 @@ async function run(): Promise<void> {
       );
     }
     const toolbarRect = mobileAudit.rects.find((r) => r.name === 'toolbar')!;
+    const dockRect = mobileAudit.rects.find((r) => r.name === 'action-dock')!;
     assert.ok(toolbarRect.top > 500, `mobile toolbar must sit in bottom thumb zone, got top=${toolbarRect.top}`);
+    assert.ok(
+      dockRect.height <= 64,
+      `mobile portrait action-dock must stay single-row (<=64px), got ${dockRect.height}`,
+    );
     for (let i = 0; i < mobileAudit.rects.length; i++) {
       for (let j = i + 1; j < mobileAudit.rects.length; j++) {
         const a = mobileAudit.rects[i];
@@ -1281,6 +1387,139 @@ async function run(): Promise<void> {
       }
     }
     console.log('12. mobile portrait (390x844) VS AI emote-bar non-overlap verified');
+
+    await mobile.setViewport({
+      width: 844,
+      height: 390,
+      deviceScaleFactor: 2,
+      isMobile: true,
+      hasTouch: true,
+    });
+    await mobile.waitForFunction(() => window.__snooker?.diag().viewport === 'phone-landscape', { timeout: 10000 });
+    await waitFrames(mobile, 6);
+
+    const landscapeDownAudit = await mobile.evaluate(() => {
+      const ui = document.getElementById('ui');
+      const selectors: readonly (readonly [string, string])[] = [
+        ['scorebug', '[data-role="scorebug"]'],
+        ['topright', '[data-role="topright"]'],
+        ['disrupt-bar', '[data-role="disrupt-bar"]'],
+        ['power', '[data-role="power"]'],
+        ['emote-bar', '[data-role="emote-bar"]'],
+        ['action-dock', '[data-role="action-dock"]'],
+        ['toolbar', '[data-role="toolbar"]'],
+        ['spin', '[data-role="spin"]'],
+      ];
+      const rects: Rect[] = [];
+      for (const [name, sel] of selectors) {
+        const el = document.querySelector<HTMLElement>(sel);
+        if (!el || el.classList.contains('hidden')) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) continue;
+        rects.push({
+          name,
+          left: r.left,
+          top: r.top,
+          right: r.right,
+          bottom: r.bottom,
+          width: r.width,
+          height: r.height,
+        });
+      }
+      const walkPadHidden = document.querySelector('[data-role="walk-pad"]')?.classList.contains('hidden') ?? false;
+      const smallThumbButtons: string[] = [];
+      document
+        .querySelectorAll<HTMLButtonElement>('[data-role="toolbar"] button, [data-role="action-dock"] button')
+        .forEach((btn) => {
+          if (btn.classList.contains('hidden') || btn.offsetParent === null) return;
+          const r = btn.getBoundingClientRect();
+          if (r.height < 43.5 || r.width < 43.5) {
+            smallThumbButtons.push(
+              `${btn.dataset.act ?? btn.dataset.stance}:${r.width.toFixed(1)}x${r.height.toFixed(1)}`,
+            );
+          }
+        });
+      return { layout: ui?.dataset.layout ?? '', rects, walkPadHidden, smallThumbButtons };
+    });
+    assert.equal(landscapeDownAudit.layout, 'phone-landscape');
+    assert.equal(landscapeDownAudit.walkPadHidden, true, 'walk-pad must stay hidden in landscape aim-down');
+    assert.deepEqual(landscapeDownAudit.smallThumbButtons, [], 'landscape thumb buttons must be >= 44px');
+    for (const r of landscapeDownAudit.rects) {
+      assert.ok(
+        r.left >= -0.5 && r.top >= -0.5 && r.right <= 844.5 && r.bottom <= 390.5,
+        `mobile landscape aim-down ${r.name} out of 844x390 bounds: ${JSON.stringify(r)}`,
+      );
+    }
+    for (let i = 0; i < landscapeDownAudit.rects.length; i++) {
+      for (let j = i + 1; j < landscapeDownAudit.rects.length; j++) {
+        const a = landscapeDownAudit.rects[i];
+        const b = landscapeDownAudit.rects[j];
+        assert.equal(
+          rectsOverlap(a, b),
+          false,
+          `mobile landscape aim-down overlap between ${a.name} (${JSON.stringify(a)}) and ${b.name} (${JSON.stringify(b)})`,
+        );
+      }
+    }
+
+    await mobile.screenshot({ path: join(OUT_DIR, 'verify-mobile-landscape-down.png') });
+    await mobile.click('button[data-stance="walk"]');
+    await mobile.waitForFunction(() => window.__snooker?.diag().cameraMode === 'walk', { timeout: 10000 });
+    await waitFrames(mobile, 6);
+    await mobile.screenshot({ path: join(OUT_DIR, 'verify-mobile-landscape.png') });
+
+    const landscapeWalkAudit = await mobile.evaluate(() => {
+      const selectors: readonly (readonly [string, string])[] = [
+        ['scorebug', '[data-role="scorebug"]'],
+        ['topright', '[data-role="topright"]'],
+        ['disrupt-bar', '[data-role="disrupt-bar"]'],
+        ['walk-pad', '[data-role="walk-pad"]'],
+        ['emote-bar', '[data-role="emote-bar"]'],
+        ['action-dock', '[data-role="action-dock"]'],
+        ['toolbar', '[data-role="toolbar"]'],
+      ];
+      const rects: Rect[] = [];
+      for (const [name, sel] of selectors) {
+        const el = document.querySelector<HTMLElement>(sel);
+        if (!el || el.classList.contains('hidden')) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) continue;
+        rects.push({
+          name,
+          left: r.left,
+          top: r.top,
+          right: r.right,
+          bottom: r.bottom,
+          width: r.width,
+          height: r.height,
+        });
+      }
+      return {
+        walkPadVisible: !(document.querySelector('[data-role="walk-pad"]')?.classList.contains('hidden') ?? true),
+        powerHidden: document.querySelector('[data-role="power"]')?.classList.contains('hidden') ?? false,
+        rects,
+      };
+    });
+    assert.equal(landscapeWalkAudit.walkPadVisible, true, 'walk-pad must be visible in landscape walk mode');
+    assert.equal(landscapeWalkAudit.powerHidden, true, 'power-rail must be hidden in landscape walk mode');
+    for (const r of landscapeWalkAudit.rects) {
+      assert.ok(
+        r.left >= -0.5 && r.top >= -0.5 && r.right <= 844.5 && r.bottom <= 390.5,
+        `mobile landscape walk ${r.name} out of 844x390 bounds: ${JSON.stringify(r)}`,
+      );
+    }
+    for (let i = 0; i < landscapeWalkAudit.rects.length; i++) {
+      for (let j = i + 1; j < landscapeWalkAudit.rects.length; j++) {
+        const a = landscapeWalkAudit.rects[i];
+        const b = landscapeWalkAudit.rects[j];
+        assert.equal(
+          rectsOverlap(a, b),
+          false,
+          `mobile landscape walk overlap between ${a.name} (${JSON.stringify(a)}) and ${b.name} (${JSON.stringify(b)})`,
+        );
+      }
+    }
+    console.log('13. mobile landscape (844x390) walk-pad, power-rail, emote-bar, and disrupt-bar non-overlap verified');
     await mobile.close();
 
     assert.equal(errors.length, 0, `unexpected browser errors: ${errors.join('; ')}`);

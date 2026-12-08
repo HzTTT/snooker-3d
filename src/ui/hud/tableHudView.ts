@@ -104,6 +104,9 @@ export interface HudNodes {
   readonly powerFill: HTMLElement;
   readonly powerKnob: HTMLElement;
   readonly powerVal: HTMLElement;
+  readonly walkPad: HTMLElement;
+  readonly walkPadRing: HTMLElement;
+  readonly walkPadKnob: HTMLElement;
   readonly spin: HTMLElement;
   readonly spinPad: HTMLElement;
   readonly spinDot: HTMLElement;
@@ -118,6 +121,7 @@ export interface HudNodes {
   readonly btnAutoPlace: HTMLButtonElement;
   readonly autoPlaceLabel: HTMLElement;
   readonly btnCancelStroke: HTMLButtonElement;
+  readonly btnCancelSmokeAim: HTMLButtonElement;
   readonly btnNudgeLeft: HTMLButtonElement;
   readonly btnFineAim: HTMLButtonElement;
   readonly btnSightFocus: HTMLButtonElement;
@@ -301,6 +305,9 @@ export function queryHudNodes(root: HTMLElement): HudNodes {
     powerFill: q('[data-role="power-fill"]'),
     powerKnob: q('[data-role="power-knob"]'),
     powerVal: q('[data-role="power-val"]'),
+    walkPad: q('[data-role="walk-pad"]'),
+    walkPadRing: q('[data-role="walk-pad-ring"]'),
+    walkPadKnob: q('[data-role="walk-pad-knob"]'),
     spin: q('[data-role="spin"]'),
     spinPad: q('[data-role="spin-pad"]'),
     spinDot: q('[data-role="spin-dot"]'),
@@ -315,6 +322,7 @@ export function queryHudNodes(root: HTMLElement): HudNodes {
     btnAutoPlace: qb('[data-role="action-dock"] button[data-act="auto-place"]'),
     autoPlaceLabel: q('[data-role="auto-place-label"]'),
     btnCancelStroke: qb('[data-role="action-dock"] button[data-act="cancel-stroke"]'),
+    btnCancelSmokeAim: qb('[data-role="action-dock"] button[data-act="cancel-smoke-aim"]'),
     btnNudgeLeft: qb('[data-role="action-dock"] button[data-act="nudge-left"]'),
     btnFineAim: qb('[data-role="action-dock"] button[data-act="fine-aim"]'),
     btnSightFocus: qb('[data-role="action-dock"] button[data-act="sight-focus"]'),
@@ -335,6 +343,7 @@ export interface TableHudSyncContext {
   readonly spinExpanded: boolean;
   readonly powerDragging: boolean;
   readonly powerFrac: number;
+  readonly powerCancelZone: boolean;
   readonly stanceMidMode: 'down' | 'broadcast';
   readonly setStanceMidMode: (mode: 'down' | 'broadcast') => void;
   readonly isHubOpen: () => boolean;
@@ -758,7 +767,11 @@ export function renderTableHudNodes(st: HudState, ctx: TableHudSyncContext): voi
       : d.stubbedOut
         ? `${d.brandShortLabel}·已掐灭`
         : d.brandShortLabel;
-    n.smokeCount.textContent = d.smokeAiming ? 'Esc取消' : `${d.puffsRemaining}/${d.puffsTotal}`;
+    n.smokeCount.textContent = d.smokeAiming
+      ? touchUi
+        ? '点台面吐烟'
+        : 'Esc取消'
+      : `${d.puffsRemaining}/${d.puffsTotal}`;
 
     const stockPct = Math.round(d.chalkStock * 100);
     n.btnChalkDust.disabled = !d.canDustChalk;
@@ -787,10 +800,20 @@ export function renderTableHudNodes(st: HudState, ctx: TableHudSyncContext): voi
 
   const showPower = showAimControls;
   n.power.classList.toggle('hidden', !showPower);
+  const showWalkPad =
+    touchUi &&
+    !showPower &&
+    st.cameraMode === 'walk' &&
+    !st.drawing &&
+    !st.sightFocus &&
+    st.phase.kind !== 'frameOver' &&
+    st.phase.kind !== 'decide' &&
+    st.phase.kind !== 'place';
+  n.walkPad.classList.toggle('hidden', !showWalkPad);
   n.power.classList.toggle('is-active', st.drawing);
   const maxCueSpeed = st.maxCueSpeed || spec.table.maxCueSpeed;
   const pct = st.drawing ? Math.min(100, Math.max(0, (st.power / maxCueSpeed) * 100)) : 0;
-  const railCancelZone = st.drawing && ctx.powerDragging && ctx.powerFrac <= 0.06;
+  const railCancelZone = st.drawing && ctx.powerDragging && (ctx.powerCancelZone || ctx.powerFrac <= 0.06);
   const shiftCancelZone = st.drawing && st.shiftPullActive && st.shiftPullCancelZone && st.shiftPullCharged;
   const shiftArming = st.drawing && st.shiftPullActive && !st.shiftPullCharged && st.shiftPullCancelZone;
   const cancelZone = railCancelZone || shiftCancelZone;
@@ -846,7 +869,9 @@ export function renderTableHudNodes(st: HudState, ctx: TableHudSyncContext): voi
   }
   n.btnAutoPlace.classList.toggle('hidden', !isPlace);
 
+  const isSmokeAiming = Boolean(d.smokeAiming);
   n.btnCancelStroke.classList.toggle('hidden', !isAimDrawing);
+  n.btnCancelSmokeAim.classList.toggle('hidden', !isSmokeAiming);
   n.btnNudgeLeft.classList.toggle('hidden', !(isAimDown || isAimOver));
   n.btnFineAim.classList.toggle('hidden', !(isAimDown || isAimOver));
   n.btnFineAim.classList.toggle('is-active', st.fineAim);
@@ -873,6 +898,6 @@ export function renderTableHudNodes(st: HudState, ctx: TableHudSyncContext): voi
   n.dockStatus.classList.toggle('hidden', statusText.length === 0);
   if (statusText) n.dockStatus.textContent = statusText;
 
-  const dockVisible = isPlace || isAim || statusText.length > 0;
+  const dockVisible = isPlace || isAim || isSmokeAiming || statusText.length > 0;
   n.actionDock.classList.toggle('hidden', !dockVisible);
 }

@@ -172,6 +172,17 @@ export function buildHudRootShellHtml(): string {
         <div class="power-val" data-role="power-val">0.0</div>
       </div>
 
+      <div class="walk-pad interactive hidden" data-role="walk-pad" aria-label="移动摇杆">
+        <div class="walk-pad-ring" data-role="walk-pad-ring">
+          <span class="walk-pad-arrow is-up" aria-hidden="true"></span>
+          <span class="walk-pad-arrow is-down" aria-hidden="true"></span>
+          <span class="walk-pad-arrow is-left" aria-hidden="true"></span>
+          <span class="walk-pad-arrow is-right" aria-hidden="true"></span>
+          <div class="walk-pad-knob" data-role="walk-pad-knob"></div>
+        </div>
+        <div class="walk-pad-label">走位</div>
+      </div>
+
       <div class="disrupt-bar interactive hidden" data-role="disrupt-bar">
         <button class="ui-seg disrupt-smoke-btn" data-act="trigger-smoke" data-tip="${escapeAttr(getKeybindingTooltip('disruptSmoke'))}" data-tip-pos="top">
           <span class="cig-stick" aria-hidden="true">
@@ -212,6 +223,7 @@ export function buildHudRootShellHtml(): string {
           <button class="ui-btn ui-btn--primary ui-btn--sm hidden" data-act="confirm-place">${ICONS.check}<span>确认摆球</span></button>
           <button class="ui-ghost hidden" data-act="auto-place" data-tip="${escapeAttr(getKeybindingTooltip('autoPlace'))}" data-tip-pos="top">${ICONS.spark}<span data-role="auto-place-label">标准开球位</span></button>
           <button class="ui-ghost ui-ghost--danger hidden" data-act="cancel-stroke" data-tip="取消出杆 (Esc / 右键)" data-tip-pos="top">${ICONS.close}<span>取消出杆</span></button>
+          <button class="ui-ghost ui-ghost--danger hidden" data-act="cancel-smoke-aim" data-tip="取消吐烟 (Esc / 右键)" data-tip-pos="top">${ICONS.close}<span>取消吐烟</span></button>
           <button class="ui-icon-btn hidden" data-act="nudge-left" aria-label="向左微调" data-tip="向左微调" data-tip-pos="top">${ICONS.chevLeft}</button>
           <button class="ui-ghost hidden" data-act="fine-aim" data-tip="${escapeAttr(getKeybindingTooltip('fineAim'))}" data-tip-pos="top">${ICONS.fine}<span>精调</span></button>
           <button class="ui-ghost hidden" data-act="sight-focus" data-tip="${escapeAttr(getKeybindingTooltip('sightFocus'))}" data-tip-pos="top">${ICONS.focus}<span>聚焦</span></button>
@@ -328,21 +340,22 @@ export function renderHelpPopoverHtml(st: HudState, touchUi: boolean): string {
       ? touchUi
         ? `
           <span class="kbd">顶部视角</span><span>切换环视 / 导播视角 / 俯视全局</span>
+          <span class="kbd">左侧摇杆</span><span>环视模式下推摇杆自由走动，右手同时拖拽转视角</span>
           <span class="kbd">单指拖拽</span><span>环视模式下自由转动观赛视角</span>
-          <span class="kbd">双指捏合</span><span>环视模式下在球厅内走动缩放</span>
+          <span class="kbd">双指捏合</span><span>环视模式下快速平移缩放</span>
           <span class="kbd">回放按钮</span><span>重看上一杆精彩击球过程</span>
         `
         : renderKeyboardRows('spectator')
       : touchUi
         ? `
-          <span class="kbd">环视走位</span><span>默认站立持杆自由漫游，直接观察皮头磨损与巧粉覆盖</span>
+          <span class="kbd">左侧摇杆</span><span>环视模式下推摇杆自由走位，右手拖拽可同时转动视角</span>
           <span class="kbd">伏身瞄准</span><span>点击伏身瞄准或轻点母球，从当前视线平滑伏身入位</span>
-          <span class="kbd">单指拖拽</span><span>环视转动视角；伏身调线；俯视点击或拖动球台瞄准</span>
-          <span class="kbd">双指捏合</span><span>缩放镜头与侧看袋口；环视模式双指走动</span>
-          <span class="kbd">左侧拉杆</span><span>下拉蓄力松开出杆，推回顶部或点取消</span>
+          <span class="kbd">单指拖拽</span><span>环视转动视角；伏身精细调线；俯视点选或精调微转</span>
+          <span class="kbd">双指捏合</span><span>伏身缩放镜头与侧看袋口；环视模式双指平移</span>
+          <span class="kbd">左侧拉杆</span><span>下拉蓄力松开出杆，推回顶部或横向划离拉杆即可取消</span>
           <span class="kbd">右下白球</span><span>展开调整击球点加塞与球杆仰角</span>
-          <span class="kbd">精调 / 聚焦</span><span>慢速微调瞄准或贴杆收窄视野</span>
-          <span class="kbd">吐烟 / 抖蓝粉</span><span>回合外轻遮目标球或袋口（抖粉共擦粉余量）</span>
+          <span class="kbd">精调 / 聚焦</span><span>伏身与俯视均支持精调慢速微转，聚焦贴杆收窄视野</span>
+          <span class="kbd">吐烟 / 抖蓝粉</span><span>回合外轻遮目标球或袋口，点台面吐烟或点「取消吐烟」退出</span>
           <span class="kbd">拖动摆球</span><span>自由球时拖动预览，点确认落位</span>
         `
         : renderKeyboardRows('player');
