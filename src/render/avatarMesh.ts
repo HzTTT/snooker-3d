@@ -8,15 +8,15 @@ import type { SeatDisruptionState } from '../../shared/disruption.ts';
 import type { CueStyleId } from '../../shared/progression.ts';
 import type { PlayerInfo } from '../../shared/protocol.ts';
 import { MAX_PLAYERS } from '../../shared/variants.ts';
-import { isPointInSightlineCone } from '../game/smartZones.ts';
-import type { SightlineQuery } from '../game/smartZones.ts';
+import { isPointInSightlineCone } from '../../shared/smartZones.ts';
+import type { SightlineQuery } from '../../shared/smartZones.ts';
 import {
   AVATAR_DIMENSIONS,
-  HUMANOID_BONES,
-  HUMANOID_PARENTS,
   REST_SHAFT_LEN,
 } from './avatarKinematics.ts';
-import type { HumanoidBoneName, SolvedAvatarPose } from './avatarKinematics.ts';
+import type { SolvedAvatarPose } from './avatarKinematics.ts';
+import { HUMANOID_BONES, HUMANOID_PARENTS } from './humanoidSkeleton.ts';
+import type { HumanoidBoneName } from './humanoidSkeleton.ts';
 import { CueView } from './cueMesh.ts';
 import {
   applyCigaretteBrand,

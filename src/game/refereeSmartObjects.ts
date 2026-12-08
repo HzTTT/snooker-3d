@@ -12,8 +12,8 @@ import {
   clampOutsideTable,
   isPointInSightlineCone,
   sightlineClearance,
-} from './smartZones.ts';
-import type { SightlineQuery } from './smartZones.ts';
+} from '../../shared/smartZones.ts';
+import type { SightlineQuery } from '../../shared/smartZones.ts';
 
 export type RefereeSmartObjectKind = 'pocket' | 'spot' | 'rackZone' | 'standby';
 export type TableSide = 'north' | 'south' | 'baulk' | 'top';

@@ -24,15 +24,17 @@ import type {
   TableTierId,
 } from './equipment.ts';
 import { World } from './physics.ts';
-import type { Shot } from './physics.ts';
 import {
   applyShot, applyShotClockTimeout, awardFrame, makeRng, newFrame, pointsRemaining, putBack, replaceBalls, validCuePlacement,
 } from './rules.ts';
 import type { Call, GameState } from './rules.ts';
+import type { ShotCmd } from './shotTypes.ts';
 import { classifyShotTelemetry, observeShot } from './telemetry.ts';
 import type { ShotTelemetry } from './telemetry.ts';
 import { getVariant } from './variants.ts';
 import type { GameVariant, VariantSpec } from './variants.ts';
+
+export type { ShotCmd };
 
 export const MAX_SHOT_SECONDS = 45;
 export const MAX_SHOT_STEPS = Math.ceil(MAX_SHOT_SECONDS / PHYS.dt);
@@ -52,12 +54,6 @@ export interface MatchOptions {
   startingScores?: readonly number[];
   raceTargets?: readonly number[];
   infiniteChalkStock?: boolean;
-}
-
-export interface ShotCmd {
-  shot: Shot;
-  nominated: number;
-  cue: [number, number] | null;
 }
 
 export interface ShotResult {

@@ -8,6 +8,10 @@ import { FullScreenQuad, Pass } from 'three/addons/postprocessing/Pass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 
+import type { MaterialTier, QualityName } from '../../shared/renderTypes.ts';
+
+export type { MaterialTier, QualityName };
+
 export const VIEWMODEL_LAYER = 1;
 const VIEWMODEL_FOV = 46;
 
@@ -241,9 +245,6 @@ export class ViewmodelPass extends Pass {
     this.fsQuad.dispose();
   }
 }
-
-export type QualityName = 'low' | 'medium' | 'high' | 'ultra';
-export type MaterialTier = 'fast' | 'standard' | 'physical';
 
 export interface Quality {
   /** Resolution scale (when < 1) or upper limit for devicePixelRatio (when >= 1). */

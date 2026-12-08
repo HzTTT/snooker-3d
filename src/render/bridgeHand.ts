@@ -5,8 +5,8 @@ import type { RestStyleId } from '../../shared/equipment.ts';
 import type { HandGestureId } from '../../shared/progression.ts';
 import { TABLE_SPECS } from '../../shared/variants.ts';
 import type { TableSpec } from '../../shared/variants.ts';
-import { createBridgeLocalSurfaceFn } from '../game/bridge.ts';
-import type { BridgeAccessoryId, BridgePlacement, BridgePosture } from '../game/bridge.ts';
+import { createBridgeLocalSurfaceFn } from '../../shared/bridge.ts';
+import type { BridgeAccessoryId, BridgePlacement, BridgePosture } from '../../shared/bridge.ts';
 import {
   CHALK_CUBE_SIZE,
   solveChalkPinchSkeleton,

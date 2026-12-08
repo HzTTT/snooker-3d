@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 import type { TableSpec } from '../../shared/variants.ts';
-import { clampOutsideTable } from '../game/smartZones.ts';
+import { clampOutsideTable } from '../../shared/smartZones.ts';
 import {
   createEmptySampledClipPose,
   getActiveHumanoidClipLibrary,

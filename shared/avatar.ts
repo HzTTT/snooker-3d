@@ -2,9 +2,16 @@ import { isCigaretteBrandId } from './cigarettes.ts';
 import type { CigaretteBrandId } from './cigarettes.ts';
 import { ROOM_HX, ROOM_HZ } from './constants.ts';
 import type { DisruptionEvent, DisruptionKind } from './disruption.ts';
-import { isHandGestureId } from './progression.ts';
-import type { HandGestureId } from './progression.ts';
-import type { Pose } from './protocol.ts';
+import { isHandGestureId } from './progression/ids.ts';
+import type { HandGestureId } from './progression/ids.ts';
+
+export interface Pose {
+  m: number;
+  ex: number; ey: number; ez: number;
+  cx: number; cz: number;
+  dx: number; dz: number; el: number; oa: number; ob: number; pull: number;
+  ch?: number;
+}
 
 export type EmoteId = 'hurry' | 'taunt' | 'applaud' | 'shrug' | 'apologize';
 

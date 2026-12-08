@@ -1,31 +1,24 @@
-import type { AvatarActivity, EmoteEvent, EmoteId, SeatActiveAction, SeatPresence } from './avatar.ts';
+import type { AvatarActivity, EmoteEvent, EmoteId, Pose, SeatActiveAction, SeatPresence } from './avatar.ts';
 import type { CigaretteBrandId } from './cigarettes.ts';
+import { NAME_MAX } from './constants.ts';
 import type { DisruptionEvent, DisruptionKind, SeatDisruptionState, SmokeAimTarget } from './disruption.ts';
 import type { CueBagSpec, CueMaintenanceState, SetupMode, TableTierId } from './equipment.ts';
 import type { EtiquetteResolutionEvent, PendingFlukeAck } from './etiquette.ts';
 import type { ShotCmd, ShotResult } from './match.ts';
-import type { CueStyleId, HandicapPlan } from './progression.ts';
+import type { CueStyleId, HandicapPlan } from './progression/ids.ts';
 import type { Call, GameState } from './rules.ts';
 import type { ShotClockSec, ShotClockState } from './shotClock.ts';
 import type { GameVariant } from './variants.ts';
 
-export type { AvatarActivity, EmoteEvent, EmoteId, EtiquetteResolutionEvent, PendingFlukeAck, SeatActiveAction, SeatPresence, ShotClockSec, ShotClockState, SmokeAimTarget };
+export { NAME_MAX };
+export type { AvatarActivity, EmoteEvent, EmoteId, EtiquetteResolutionEvent, PendingFlukeAck, Pose, SeatActiveAction, SeatPresence, ShotClockSec, ShotClockState, SmokeAimTarget };
 
 export const PROTOCOL = 1;
 export const BEST_OF = [1, 3, 5, 7, 9] as const;
-export const NAME_MAX = 16;
 export const MAX_SPECTATORS = 16;
 export const WS_CLOSE_REPLACED = 4000;
 
 export type RoomRole = 'player' | 'spectator';
-
-export interface Pose {
-  m: number;
-  ex: number; ey: number; ez: number;
-  cx: number; cz: number;
-  dx: number; dz: number; el: number; oa: number; ob: number; pull: number;
-  ch?: number;
-}
 
 export interface PlayerInfo {
   name: string;

@@ -5,9 +5,9 @@ import { CUE_LENGTH } from '../../shared/cue.ts';
 import { evaluateSmokePhase } from '../../shared/disruption.ts';
 import type { TableSpec } from '../../shared/variants.ts';
 import type { ResolvedSeatMotion } from '../game/avatarMotion.ts';
-import { computeBridgePlacement } from '../game/bridge.ts';
-import type { BridgePlacement } from '../game/bridge.ts';
-import { ARMCHAIR_SEAT_H, clampOutsideTable } from '../game/smartZones.ts';
+import { computeBridgePlacement } from '../../shared/bridge.ts';
+import type { BridgePlacement } from '../../shared/bridge.ts';
+import { ARMCHAIR_SEAT_H, clampOutsideTable } from '../../shared/smartZones.ts';
 import {
   createEmptySampledClipPose,
   getActiveHumanoidClipLibrary,
@@ -15,63 +15,18 @@ import {
 import type { SampledClipPose } from './animationRetarget.ts';
 import { evaluateStanceMotionWarp } from './humanoidAnimator.ts';
 import type { FootLockLocomotionSolver } from './humanoidAnimator.ts';
+import { HUMANOID_BONES, HUMANOID_PARENTS } from './humanoidSkeleton.ts';
+import type { HumanoidBoneName } from './humanoidSkeleton.ts';
 import { clamp } from './kinematicsMath.ts';
+
+export { HUMANOID_BONES, HUMANOID_PARENTS };
+export type { HumanoidBoneName };
 
 let _vrmaSampleBuf: SampledClipPose | null = null;
 const _vrmaEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 function getVrmaSampleBuf(): SampledClipPose {
   return (_vrmaSampleBuf ??= createEmptySampledClipPose());
 }
-
-export const HUMANOID_BONES = [
-  'hips',
-  'spine',
-  'chest',
-  'neck',
-  'head',
-  'leftEye',
-  'rightEye',
-  'leftShoulder',
-  'leftUpperArm',
-  'leftLowerArm',
-  'leftHand',
-  'rightShoulder',
-  'rightUpperArm',
-  'rightLowerArm',
-  'rightHand',
-  'leftUpperLeg',
-  'leftLowerLeg',
-  'leftFoot',
-  'rightUpperLeg',
-  'rightLowerLeg',
-  'rightFoot',
-] as const;
-
-export type HumanoidBoneName = (typeof HUMANOID_BONES)[number];
-
-export const HUMANOID_PARENTS: Readonly<Record<HumanoidBoneName, HumanoidBoneName | null>> = {
-  hips: null,
-  spine: 'hips',
-  chest: 'spine',
-  neck: 'chest',
-  head: 'neck',
-  leftEye: 'head',
-  rightEye: 'head',
-  leftShoulder: 'chest',
-  leftUpperArm: 'leftShoulder',
-  leftLowerArm: 'leftUpperArm',
-  leftHand: 'leftLowerArm',
-  rightShoulder: 'chest',
-  rightUpperArm: 'rightShoulder',
-  rightLowerArm: 'rightUpperArm',
-  rightHand: 'rightLowerArm',
-  leftUpperLeg: 'hips',
-  leftLowerLeg: 'leftUpperLeg',
-  leftFoot: 'leftLowerLeg',
-  rightUpperLeg: 'hips',
-  rightLowerLeg: 'rightUpperLeg',
-  rightFoot: 'rightLowerLeg',
-};
 
 export const UPPER_BODY_MASK: ReadonlySet<HumanoidBoneName> = new Set<HumanoidBoneName>([
   'spine',

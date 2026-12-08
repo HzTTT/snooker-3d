@@ -1,6 +1,6 @@
 import { CHALK_INITIAL, chalkToMuTip } from './chalk.ts';
 import { PHYS } from './constants.ts';
-import type { CueStyleId } from './progression.ts';
+import type { CueStyleId } from './progression/ids.ts';
 import { VARIANTS } from './variants.ts';
 import type { ClothTheme, GameVariant, TableSpec } from './variants.ts';
 

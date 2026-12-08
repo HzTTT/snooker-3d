@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-import type { HumanoidBoneName } from './avatarKinematics.ts';
+import type { HumanoidBoneName } from './humanoidSkeleton.ts';
 import { clamp01 } from './kinematicsMath.ts';
 import { composeMaterialShader } from './shaderComposer.ts';
 

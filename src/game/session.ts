@@ -67,7 +67,7 @@ import type { ShotClockSec, ShotClockState } from '../../shared/shotClock.ts';
 import { getVariant } from '../../shared/variants.ts';
 import type { GameVariant } from '../../shared/variants.ts';
 import { applyDisruptionJitter, chooseAiDecision, chooseAiShot, createDrillState } from './ai.ts';
-import { computeBridgePlacement } from './bridge.ts';
+import { computeBridgePlacement } from '../../shared/bridge.ts';
 import { MODE_CAPABILITIES } from './types.ts';
 import type { AiDifficulty, ChallengeModeTag, GameMode, PracticeDrill } from './types.ts';
 

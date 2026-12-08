@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 import type { HandGestureId } from '../../shared/progression.ts';
-import type { BridgeAccessoryId, BridgePosture } from '../game/bridge.ts';
+import type { BridgeAccessoryId, BridgePosture } from '../../shared/bridge.ts';
 import { clamp, clamp01, decaySpringVec3 } from './kinematicsMath.ts';
 
 export const MIN_ARCH_HEIGHT = 0.015;

@@ -10,8 +10,8 @@ import {
   SmartZoneAllocator,
   clampOutsideTable,
   isPointInSightlineCone,
-} from './smartZones.ts';
-import type { SightlineQuery, SmartSlotKind } from './smartZones.ts';
+} from '../../shared/smartZones.ts';
+import type { SightlineQuery, SmartSlotKind } from '../../shared/smartZones.ts';
 
 export const INTERP_DELAY_SEC = 0.10;
 

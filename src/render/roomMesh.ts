@@ -17,7 +17,7 @@ import {
   TROPHY_TABLE_R,
   TROPHY_TABLE_X,
   TROPHY_TABLE_Z,
-} from '../game/smartZones.ts';
+} from '../../shared/smartZones.ts';
 import { acquireCueSurfaceMaps } from './cueMaps.ts';
 import { box, worldUV } from './geo.ts';
 import type { Materials } from './materials.ts';

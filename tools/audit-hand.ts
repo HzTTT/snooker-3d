@@ -2,7 +2,7 @@ import { performance } from 'node:perf_hooks';
 import * as THREE from 'three';
 
 import type { HandGestureId } from '../shared/progression.ts';
-import type { BridgePosture } from '../src/game/bridge.ts';
+import type { BridgePosture } from '../shared/bridge.ts';
 import {
   DEFAULT_LEFT_HAND_REST_RIG,
   EMPTY_FINGER_TAP_SAMPLE,

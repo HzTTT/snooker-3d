@@ -5,8 +5,8 @@ import * as THREE from 'three';
 import type { EmoteId } from '../shared/avatar.ts';
 import { TABLE_SPECS } from '../shared/variants.ts';
 import type { ResolvedSeatMotion } from '../src/game/avatarMotion.ts';
-import { computeBridgePlacement } from '../src/game/bridge.ts';
-import { ARMCHAIR_SEAT_H, buildRoomSmartSlots } from '../src/game/smartZones.ts';
+import { computeBridgePlacement } from '../shared/bridge.ts';
+import { ARMCHAIR_SEAT_H, buildRoomSmartSlots } from '../shared/smartZones.ts';
 import {
   AVATAR_DIMENSIONS,
   DEFAULT_HALF_LIFE,

@@ -74,6 +74,8 @@ export const BLUE = 19;
 export const PINK = 20;
 export const BLACK = 21;
 export const NUM_BALLS = 22;
+/** Maximum display-name length in Unicode code points shared across protocol and progression. */
+export const NAME_MAX = 16;
 
 export const BALL_VALUE: readonly number[] = [
   0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5, 6, 7,

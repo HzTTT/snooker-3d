@@ -2,8 +2,8 @@ import * as THREE from 'three';
 
 import { BED_HEIGHT } from '../../shared/constants.ts';
 import type { TriangleStyle } from '../game/refereeQueue.ts';
-import { HUMANOID_BONES, HUMANOID_PARENTS } from './avatarKinematics.ts';
-import type { HumanoidBoneName } from './avatarKinematics.ts';
+import { HUMANOID_BONES, HUMANOID_PARENTS } from './humanoidSkeleton.ts';
+import type { HumanoidBoneName } from './humanoidSkeleton.ts';
 import {
   applyBayerDitherShader,
   shouldAvatarCastShadow,

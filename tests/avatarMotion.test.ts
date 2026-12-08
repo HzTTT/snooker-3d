@@ -20,7 +20,7 @@ import {
   buildRoomSmartSlots,
   clampOutsideTable,
   isPointInSightlineCone,
-} from '../src/game/smartZones.ts';
+} from '../shared/smartZones.ts';
 
 function makePresence(overrides: Partial<SeatPresence> = {}): SeatPresence {
   return {

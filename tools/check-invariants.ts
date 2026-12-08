@@ -454,15 +454,15 @@ const CANONICAL_CONSTANTS: Readonly<Record<string, ConstantOwnerSpec>> = {
     canonicalSymbol: 'CHALK_CUBE_SIZE',
   },
   ARMCHAIR_Z: {
-    canonicalFile: 'src/game/smartZones.ts',
+    canonicalFile: 'shared/smartZones.ts',
     canonicalSymbol: 'ARMCHAIR_Z',
   },
   SIDE_TABLE_XS: {
-    canonicalFile: 'src/game/smartZones.ts',
+    canonicalFile: 'shared/smartZones.ts',
     canonicalSymbol: 'SIDE_TABLE_XS',
   },
   SIDE_TABLE_Z: {
-    canonicalFile: 'src/game/smartZones.ts',
+    canonicalFile: 'shared/smartZones.ts',
     canonicalSymbol: 'SIDE_TABLE_Z',
   },
 };

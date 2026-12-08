@@ -21,8 +21,8 @@ import type {
 import type { CueStyleId, HandGestureId, NewlyUnlocked } from '../../shared/progression.ts';
 import type { GameState } from '../../shared/rules.ts';
 import type { ShotTag } from '../../shared/telemetry.ts';
-import type { QualityName } from '../render/engine.ts';
-import type { BridgeAccessoryId } from './bridge.ts';
+import type { QualityName } from '../../shared/renderTypes.ts';
+import type { BridgeAccessoryId } from '../../shared/bridge.ts';
 
 export type GameMode = 'practice' | 'ai' | 'online' | 'exam' | 'ghost' | 'daily' | 'tour';
 export const CHALLENGE_MODE_TAGS = ['exam', 'ghost', 'daily'] as const;

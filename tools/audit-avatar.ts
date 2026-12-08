@@ -3,13 +3,13 @@ import * as THREE from 'three';
 import { TABLE_SPECS } from '../shared/variants.ts';
 import type { TableSpec } from '../shared/variants.ts';
 import type { ResolvedSeatMotion } from '../src/game/avatarMotion.ts';
-import { computeBridgePlacement } from '../src/game/bridge.ts';
+import { computeBridgePlacement } from '../shared/bridge.ts';
 import {
   ARMCHAIR_SEAT_H,
   SmartZoneAllocator,
   buildRoomSmartSlots,
   isPointInSightlineCone,
-} from '../src/game/smartZones.ts';
+} from '../shared/smartZones.ts';
 import {
   AVATAR_DIMENSIONS,
   HUMANOID_BONES,

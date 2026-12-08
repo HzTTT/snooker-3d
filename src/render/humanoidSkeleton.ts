@@ -1,0 +1,52 @@
+// Canonical 21-bone humanoid skeleton topology shared across avatar/referee kinematics,
+// animation retargeting, VRM/GLB asset binding, skinning shaders, and mesh renderers.
+
+export const HUMANOID_BONES = [
+  'hips',
+  'spine',
+  'chest',
+  'neck',
+  'head',
+  'leftEye',
+  'rightEye',
+  'leftShoulder',
+  'leftUpperArm',
+  'leftLowerArm',
+  'leftHand',
+  'rightShoulder',
+  'rightUpperArm',
+  'rightLowerArm',
+  'rightHand',
+  'leftUpperLeg',
+  'leftLowerLeg',
+  'leftFoot',
+  'rightUpperLeg',
+  'rightLowerLeg',
+  'rightFoot',
+] as const;
+
+export type HumanoidBoneName = (typeof HUMANOID_BONES)[number];
+
+export const HUMANOID_PARENTS: Readonly<Record<HumanoidBoneName, HumanoidBoneName | null>> = {
+  hips: null,
+  spine: 'hips',
+  chest: 'spine',
+  neck: 'chest',
+  head: 'neck',
+  leftEye: 'head',
+  rightEye: 'head',
+  leftShoulder: 'chest',
+  leftUpperArm: 'leftShoulder',
+  leftLowerArm: 'leftUpperArm',
+  leftHand: 'leftLowerArm',
+  rightShoulder: 'chest',
+  rightUpperArm: 'rightShoulder',
+  rightLowerArm: 'rightUpperArm',
+  rightHand: 'rightLowerArm',
+  leftUpperLeg: 'hips',
+  leftLowerLeg: 'leftUpperLeg',
+  leftFoot: 'leftLowerLeg',
+  rightUpperLeg: 'hips',
+  rightLowerLeg: 'rightUpperLeg',
+  rightFoot: 'rightLowerLeg',
+};

@@ -14,7 +14,7 @@ import { computeCueTipContact } from '../shared/cue.ts';
 import { EV_POCKET, EV_POT } from '../shared/physics.ts';
 import { TABLE_SPECS, VARIANTS } from '../shared/variants.ts';
 import { SoundEngine } from '../src/audio/sound.ts';
-import { ARMCHAIR_Z, SIDE_TABLE_XS } from '../src/game/smartZones.ts';
+import { ARMCHAIR_Z, SIDE_TABLE_XS } from '../shared/smartZones.ts';
 import { disposeCueSurfaceMapCache } from '../src/render/cueMaps.ts';
 import { CueView } from '../src/render/cueMesh.ts';
 import { DisruptionEffects, MAX_STUBBED_BUTTS } from '../src/render/disruptionEffects.ts';

@@ -11,7 +11,7 @@ import {
   TROPHY_TABLE_X,
   TROPHY_TABLE_Z,
   buildRoomSmartSlots,
-} from '../src/game/smartZones.ts';
+} from '../shared/smartZones.ts';
 import { BallsView } from '../src/render/ballsMesh.ts';
 import { disposeCueSurfaceMapCache } from '../src/render/cueMaps.ts';
 import { CueView } from '../src/render/cueMesh.ts';

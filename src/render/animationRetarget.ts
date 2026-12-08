@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 
-import { HUMANOID_BONES, HUMANOID_PARENTS } from './avatarKinematics.ts';
-import type { HumanoidBoneName } from './avatarKinematics.ts';
+import { HUMANOID_BONES, HUMANOID_PARENTS } from './humanoidSkeleton.ts';
+import type { HumanoidBoneName } from './humanoidSkeleton.ts';
 import { createNodeSafeGltfLoader } from './vrmHumanoidAsset.ts';
 
 export const HUMANOID_CLIPS_URL = '/models/animations/humanoid-clips.vrma';

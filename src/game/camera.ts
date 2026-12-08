@@ -9,7 +9,7 @@ export interface CameraStagePort {
   readonly camera: THREE.PerspectiveCamera;
   setCanopyVisible(visible: boolean): void;
 }
-import { TROPHY_TABLE_R, TROPHY_TABLE_X, TROPHY_TABLE_Z } from './smartZones.ts';
+import { TROPHY_TABLE_R, TROPHY_TABLE_X, TROPHY_TABLE_Z } from '../../shared/smartZones.ts';
 import type { AimState, TableStance, WaitStance } from './types.ts';
 
 const ROOM_MARGIN = 0.42;

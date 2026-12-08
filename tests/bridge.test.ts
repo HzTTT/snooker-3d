@@ -18,8 +18,8 @@ import {
   parseBridgeAccessory,
   smoothTableSurfaceY,
   tableSurfaceY,
-} from '../src/game/bridge.ts';
-import type { BridgeAccessoryId, BridgePosture } from '../src/game/bridge.ts';
+} from '../shared/bridge.ts';
+import type { BridgeAccessoryId, BridgePosture } from '../shared/bridge.ts';
 
 function makeEmptyLayout(): { xz: number[]; on: boolean[] } {
   return {

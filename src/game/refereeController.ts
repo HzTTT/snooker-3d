@@ -10,8 +10,8 @@ import {
   applyLocalAvoidance,
 } from './refereeSmartObjects.ts';
 import type { RefereeSmartObject } from './refereeSmartObjects.ts';
-import { clampOutsideTable, isPointInSightlineCone } from './smartZones.ts';
-import type { SightlineQuery } from './smartZones.ts';
+import { clampOutsideTable, isPointInSightlineCone } from '../../shared/smartZones.ts';
+import type { SightlineQuery } from '../../shared/smartZones.ts';
 
 export type RefereePhase =
   | 'standby'

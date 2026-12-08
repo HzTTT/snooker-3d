@@ -9,7 +9,7 @@ import type { CigaretteBrandId } from '../../shared/cigarettes.ts';
 import { FLOOR_Y } from '../../shared/constants.ts';
 import type { DisruptionEvent, SmokeAimTarget } from '../../shared/disruption.ts';
 import type { SetupMode } from '../../shared/equipment.ts';
-import { SIDE_TABLE_XS, SIDE_TABLE_Z } from '../game/smartZones.ts';
+import { SIDE_TABLE_XS, SIDE_TABLE_Z } from '../../shared/smartZones.ts';
 import type { MaterialTier } from './engine.ts';
 
 const MAX_SMOKE_PARTICLES = 320;

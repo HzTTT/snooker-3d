@@ -2,7 +2,7 @@ import { chalkWearForShot } from './chalk.ts';
 import { CUE, TOUCH_EPS, isColour } from './constants.ts';
 import { classifyFlukeShot } from './etiquette.ts';
 import type { FlukeAssessment } from './etiquette.ts';
-import type { ShotCmd } from './match.ts';
+import type { ShotCmd } from './shotTypes.ts';
 import {
   EV_BALL, EV_CUSHION, EV_JUMP, EV_MISCUE, EV_POCKET, EV_POT, ST_OFF, ST_REST,
 } from './physics.ts';

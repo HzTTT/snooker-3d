@@ -39,8 +39,8 @@ import {
   TROPHY_TABLE_X,
   TROPHY_TABLE_Z,
   isPointInSightlineCone,
-} from '../src/game/smartZones.ts';
-import type { SightlineQuery } from '../src/game/smartZones.ts';
+} from '../shared/smartZones.ts';
+import type { SightlineQuery } from '../shared/smartZones.ts';
 
 const NO_SIGHT: SightlineQuery = { cueX: 0, cueZ: 0, dirX: 1, dirZ: 0, active: false };
 

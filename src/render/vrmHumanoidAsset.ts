@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
-import { HUMANOID_BONES } from './avatarKinematics.ts';
-import type { HumanoidBoneName } from './avatarKinematics.ts';
+import { HUMANOID_BONES } from './humanoidSkeleton.ts';
+import type { HumanoidBoneName } from './humanoidSkeleton.ts';
 import { BODY_PSD_MORPH_NAMES } from './skinningShaders.ts';
 import type { BodyPsdMorphName } from './skinningShaders.ts';
 

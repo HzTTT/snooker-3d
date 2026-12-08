@@ -11,8 +11,8 @@ import { TABLE_SPECS } from '../shared/variants.ts';
 import type { ResolvedSeatMotion } from '../src/game/avatarMotion.ts';
 import { CameraRig, computeBroadcastCamera, computeCameraFraming } from '../src/game/camera.ts';
 import type { AimState } from '../src/game/types.ts';
-import { ARMCHAIR_SEAT_H, buildRoomSmartSlots } from '../src/game/smartZones.ts';
-import type { SightlineQuery } from '../src/game/smartZones.ts';
+import { ARMCHAIR_SEAT_H, buildRoomSmartSlots } from '../shared/smartZones.ts';
+import type { SightlineQuery } from '../shared/smartZones.ts';
 import { HUMANOID_BONES, solveAvatarKinematics } from '../src/render/avatarKinematics.ts';
 import {
   AvatarPool,
