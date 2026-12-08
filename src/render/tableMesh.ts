@@ -28,9 +28,11 @@ const POCKET_DEPTH = 0.15;
 type Profile = readonly (readonly [number, number])[];
 
 interface PathPoint {
-  x: number; z: number;
+  x: number;
+  z: number;
   /** Unit normal towards the balls. */
-  nx: number; nz: number;
+  nx: number;
+  nz: number;
 }
 
 function normalizeForMerge(g: THREE.BufferGeometry): THREE.BufferGeometry {
@@ -51,13 +53,13 @@ function mergeAndDispose(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
 function cushionProfile(spec: TableSpec): Profile {
   const h = spec.noseH;
   return [
-    [0.0200, 0.0000],
-    [0.0120, h * 0.354],
+    [0.02, 0.0],
+    [0.012, h * 0.354],
     [0.0045, h * 0.707],
     [0.0008, h * 0.912],
-    [0.0000, h],
+    [0.0, h],
     [0.0012, h + 0.0022],
-    [0.0060, h + 0.0034],
+    [0.006, h + 0.0034],
     [spec.cushionW + 0.004, spec.railTopH - 0.0006],
   ];
 }
@@ -93,18 +95,25 @@ function cushionStrip(
       pos.push(p.x - p.nx * back, y, p.z - p.nz * back);
     }
   }
-  const tx = path[1].x - path[0].x, tz = path[1].z - path[0].z;
+  const tx = path[1].x - path[0].x,
+    tz = path[1].z - path[0].z;
   const forward = -tz * path[0].nx + tx * path[0].nz > 0;
   for (let i = 0; i < path.length - 1; i++) {
     for (let j = 0; j < m - 1; j++) {
-      const a = i * m + j, b = (i + 1) * m + j, c = (i + 1) * m + j + 1, d = i * m + j + 1;
+      const a = i * m + j,
+        b = (i + 1) * m + j,
+        c = (i + 1) * m + j + 1,
+        d = i * m + j + 1;
       if (forward) idx.push(a, b, d, b, c, d);
       else idx.push(a, d, b, b, d, c);
     }
   }
   const outline = [...profile.map(([u, y]) => new THREE.Vector2(u, y)), new THREE.Vector2(profile[m - 1][0], 0)];
   const tris = THREE.ShapeUtils.triangulateShape(outline, []);
-  for (const [cap, at] of [[capStart, 0], [capEnd, path.length - 1]] as const) {
+  for (const [cap, at] of [
+    [capStart, 0],
+    [capEnd, path.length - 1],
+  ] as const) {
     if (!cap) continue;
     const p = path[at];
     const base = pos.length / 3;
@@ -128,7 +137,8 @@ function jawArc(e: JawEnd, fromLine: boolean, steps: number): PathPoint[] {
   for (let i = 0; i <= steps; i++) {
     const f = fromLine ? i / steps : 1 - i / steps;
     const a = a0 + (a1 - a0) * f;
-    const nx = Math.cos(a), nz = Math.sin(a);
+    const nx = Math.cos(a),
+      nz = Math.sin(a);
     out.push({ x: e.cx + e.r * nx, z: e.cz + e.r * nz, nx, nz });
   }
   return out;
@@ -144,8 +154,14 @@ function cushionGeometry(c: Cushion, profile: Profile): THREE.BufferGeometry {
     cushionStrip(wallOut(a).reverse(), profile, Infinity, true, false),
     cushionStrip(jawArc(a, false, 14), profile, a.r - 0.0008, false, false),
     cushionStrip(
-      [{ x: a.lx, z: a.lz, nx: c.nx, nz: c.nz }, { x: b.lx, z: b.lz, nx: c.nx, nz: c.nz }],
-      profile, Infinity, false, false,
+      [
+        { x: a.lx, z: a.lz, nx: c.nx, nz: c.nz },
+        { x: b.lx, z: b.lz, nx: c.nx, nz: c.nz },
+      ],
+      profile,
+      Infinity,
+      false,
+      false,
     ),
     cushionStrip(jawArc(b, true, 14), profile, b.r - 0.0008, false, false),
     cushionStrip(wallOut(b), profile, Infinity, false, true),
@@ -280,8 +296,13 @@ function railGeometry(spec: TableSpec, geo: TableGeo): THREE.BufferGeometry {
   const shape = roundedRectShape(ox, oz, 0.075);
   shape.holes.push(new THREE.Path(railInnerOutline(spec, geo).map((p) => new THREE.Vector2(p.x, -p.y))));
   const g = new THREE.ExtrudeGeometry(shape, {
-    depth: RAIL_DEPTH - 2 * BEVEL, bevelEnabled: true, bevelThickness: BEVEL, bevelSize: BEVEL, bevelOffset: -BEVEL,
-    bevelSegments: 2, curveSegments: 10,
+    depth: RAIL_DEPTH - 2 * BEVEL,
+    bevelEnabled: true,
+    bevelThickness: BEVEL,
+    bevelSize: BEVEL,
+    bevelOffset: -BEVEL,
+    bevelSegments: 2,
+    curveSegments: 10,
   });
   g.rotateX(-Math.PI / 2);
   g.translate(0, spec.railTopH - (RAIL_DEPTH - BEVEL), 0);
@@ -305,8 +326,13 @@ function friezeGeometry(
   const bevelT = 0.005;
   const bevelS = 0.004;
   const g = new THREE.ExtrudeGeometry(shape, {
-    depth: FRIEZE_H - 2 * bevelT, bevelEnabled: true, bevelThickness: bevelT, bevelSize: bevelS, bevelOffset: -bevelS,
-    bevelSegments: 2, curveSegments: 10,
+    depth: FRIEZE_H - 2 * bevelT,
+    bevelEnabled: true,
+    bevelThickness: bevelT,
+    bevelSize: bevelS,
+    bevelOffset: -bevelS,
+    bevelSegments: 2,
+    curveSegments: 10,
   });
   g.rotateX(-Math.PI / 2);
   g.translate(0, friezeTop - (FRIEZE_H - bevelT), 0);
@@ -323,11 +349,11 @@ function joyGoldLegGeometry(height: number): THREE.BufferGeometry {
   const span = height - footH;
   const profile: readonly (readonly [number, number])[] = [
     [0.0, -height + footH],
-    [0.070, -height + footH],
-    [0.080, -height + footH + 0.012],
+    [0.07, -height + footH],
+    [0.08, -height + footH + 0.012],
     [0.082, -height + footH + 0.026],
     [0.074, -height + footH + 0.042],
-    [0.080, -height + footH + span * 0.22],
+    [0.08, -height + footH + span * 0.22],
     [0.094, -height + footH + span * 0.44],
     [0.109, -height + footH + span * 0.65],
     [0.116, -height + footH + span * 0.74],
@@ -338,7 +364,10 @@ function joyGoldLegGeometry(height: number): THREE.BufferGeometry {
     [0.128, 0.008],
     [0.0, 0.008],
   ];
-  const indexed = new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)), 8);
+  const indexed = new THREE.LatheGeometry(
+    profile.map(([r, y]) => new THREE.Vector2(r, y)),
+    8,
+  );
   indexed.rotateY(Math.PI / 8);
   const g = indexed.toNonIndexed();
   indexed.dispose();
@@ -356,12 +385,15 @@ function joyLegAccentGeometry(height: number): THREE.BufferGeometry {
   // Horizontal matte-black recessed waist collar tucked in the upper groove of the gold leg
   const collarY0 = -height + footH + span * 0.793;
   const collarY1 = -height + footH + span * 0.832;
-  const collar = new THREE.LatheGeometry([
-    new THREE.Vector2(0.106, collarY0),
-    new THREE.Vector2(0.109, collarY0 + 0.004),
-    new THREE.Vector2(0.109, collarY1 - 0.004),
-    new THREE.Vector2(0.106, collarY1),
-  ], 8);
+  const collar = new THREE.LatheGeometry(
+    [
+      new THREE.Vector2(0.106, collarY0),
+      new THREE.Vector2(0.109, collarY0 + 0.004),
+      new THREE.Vector2(0.109, collarY1 - 0.004),
+      new THREE.Vector2(0.106, collarY1),
+    ],
+    8,
+  );
   collar.rotateY(Math.PI / 8);
   const collarFlat = collar.toNonIndexed();
   collar.dispose();
@@ -370,7 +402,7 @@ function joyLegAccentGeometry(height: number): THREE.BufferGeometry {
   parts.push(collarFlat);
 
   // 4 sleek flush vertical black racing accent inlays hugging the cardinal flat faces of the faceted leg
-  const yBot = -height + footH + span * 0.20;
+  const yBot = -height + footH + span * 0.2;
   const yTop = -height + footH + span * 0.66;
   const rBot = 0.081 * Math.cos(Math.PI / 8) + 0.0012;
   const rTop = 0.109 * Math.cos(Math.PI / 8) + 0.0012;
@@ -399,10 +431,13 @@ function joyLegFootDarkGeometry(height: number): THREE.BufferGeometry {
     [0.086, -height + 0.012],
     [0.082, -height + 0.022],
     [0.068, -height + 0.024],
-    [0.068, -height + 0.050],
-    [0.0, -height + 0.050],
+    [0.068, -height + 0.05],
+    [0.0, -height + 0.05],
   ];
-  const g = new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)), 24);
+  const g = new THREE.LatheGeometry(
+    profile.map(([r, y]) => new THREE.Vector2(r, y)),
+    24,
+  );
   worldUV(g);
   return g;
 }
@@ -410,13 +445,16 @@ function joyLegFootDarkGeometry(height: number): THREE.BufferGeometry {
 /** Machined champagne-gold precision leveling collar ring above the black foot plinth. */
 function joyLegLevelRingGeometry(height: number): THREE.BufferGeometry {
   const profile: readonly (readonly [number, number])[] = [
-    [0.070, -height + 0.023],
+    [0.07, -height + 0.023],
     [0.081, -height + 0.024],
     [0.082, -height + 0.032],
-    [0.080, -height + 0.038],
-    [0.070, -height + 0.039],
+    [0.08, -height + 0.038],
+    [0.07, -height + 0.039],
   ];
-  const g = new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)), 24);
+  const g = new THREE.LatheGeometry(
+    profile.map(([r, y]) => new THREE.Vector2(r, y)),
+    24,
+  );
   worldUV(g);
   return g;
 }
@@ -570,7 +608,10 @@ function railChalkCubeGeometry(): THREE.BufferGeometry {
 
   const segs = 14;
   const cupR2 = CHALK_CUP_RADIUS * CHALK_CUP_RADIUS;
-  const sampleTop = (x: number, z: number): {
+  const sampleTop = (
+    x: number,
+    z: number,
+  ): {
     p: readonly [number, number, number];
     n: readonly [number, number, number];
     t: readonly [number, number];
@@ -642,11 +683,7 @@ function buildRailChalkCube(spec: TableSpec, chalkColor: number): THREE.Mesh {
   cube.userData.ownedMaterial = true;
   cube.userData.wrapperMaterial = wrapperMat;
   cube.userData.chalkMaterial = chalkMat;
-  cube.position.set(
-    -spec.hl - spec.cushionW - spec.railW * 0.48,
-    spec.railTopH + CHALK_CUBE_HALF,
-    spec.hw * 0.62,
-  );
+  cube.position.set(-spec.hl - spec.cushionW - spec.railW * 0.48, spec.railTopH + CHALK_CUBE_HALF, spec.hw * 0.62);
   cube.rotation.y = 0.28;
   cube.castShadow = false;
   cube.receiveShadow = true;
@@ -702,25 +739,46 @@ export function buildTable(
     const rBack = p.rWall + spec.leatherLip;
     const rCut = cutRadius(spec, p.rWall);
     const span = (103 * Math.PI) / 180;
-    pads.push(sweepSector([
-      [rCut, 0.034], [p.rWall + 0.004, spec.leatherH], [p.rWall, spec.leatherH + 0.0035], [p.rWall, spec.leatherH + 0.009],
-      [p.rWall + 0.004, spec.leatherH + 0.013], [rCut - 0.004, spec.leatherH + 0.013], [rCut, spec.leatherH + 0.009],
-    ], axis - span, axis + span, 24, true).translate(p.cx, 0, p.cz));
+    pads.push(
+      sweepSector(
+        [
+          [rCut, 0.034],
+          [p.rWall + 0.004, spec.leatherH],
+          [p.rWall, spec.leatherH + 0.0035],
+          [p.rWall, spec.leatherH + 0.009],
+          [p.rWall + 0.004, spec.leatherH + 0.013],
+          [rCut - 0.004, spec.leatherH + 0.013],
+          [rCut, spec.leatherH + 0.009],
+        ],
+        axis - span,
+        axis + span,
+        24,
+        true,
+      ).translate(p.cx, 0, p.cz),
+    );
     const back = new THREE.CylinderGeometry(rBack, rBack, spec.leatherH + 0.004, 32, 1, true, axis - 1.66, 3.32);
     walls.push(back.translate(p.cx, (spec.leatherH + 0.004) / 2 - 0.002, p.cz));
     const cup = new THREE.CylinderGeometry(p.rHole, p.rHole, POCKET_DEPTH, 40, 1, true);
     walls.push(cup.translate(p.cx, -POCKET_DEPTH / 2, p.cz));
     walls.push(new THREE.CircleGeometry(p.rHole, 40).rotateX(-Math.PI / 2).translate(p.cx, -POCKET_DEPTH, p.cz));
     // Sculpted flush JOY copper-gold pocket castings (响铜压模金口包角)
-    plates.push(sweepSector([
-      [rCut - 0.002, spec.railTopH - 0.004],
-      [rCut + CASTING_W, spec.railTopH - 0.004],
-      [rCut + CASTING_W + 0.002, spec.railTopH + 0.0014],
-      [rCut + CASTING_W - 0.003, spec.railTopH + 0.0038],
-      [rCut + CASTING_W * 0.35, spec.railTopH + 0.0042],
-      [rCut + 0.001, spec.railTopH + 0.0032],
-      [rCut - 0.002, spec.railTopH + 0.0018],
-    ], axis - span, axis + span, 24, false).translate(p.cx, 0, p.cz));
+    plates.push(
+      sweepSector(
+        [
+          [rCut - 0.002, spec.railTopH - 0.004],
+          [rCut + CASTING_W, spec.railTopH - 0.004],
+          [rCut + CASTING_W + 0.002, spec.railTopH + 0.0014],
+          [rCut + CASTING_W - 0.003, spec.railTopH + 0.0038],
+          [rCut + CASTING_W * 0.35, spec.railTopH + 0.0042],
+          [rCut + 0.001, spec.railTopH + 0.0032],
+          [rCut - 0.002, spec.railTopH + 0.0018],
+        ],
+        axis - span,
+        axis + span,
+        24,
+        false,
+      ).translate(p.cx, 0, p.cz),
+    );
   }
 
   const ox = spec.hl + spec.tableOut;
@@ -737,7 +795,7 @@ export function buildTable(
 
   // Continuous metallic gold trim bands: rail skirt pinstripe + double apron waist moldings
   goldParts.push(
-    perimeterBandGeometry(ox, oz, 0.075, friezeTop + 0.010, friezeTop + 0.021, 0.0026),
+    perimeterBandGeometry(ox, oz, 0.075, friezeTop + 0.01, friezeTop + 0.021, 0.0026),
     perimeterBandGeometry(fx, fz, 0.05, friezeTop - 0.025, friezeTop - 0.012, 0.0042),
     perimeterBandGeometry(fx, fz, 0.05, legTop + 0.008, legTop + 0.032, 0.0052),
   );
@@ -747,12 +805,17 @@ export function buildTable(
   const cornerProfile: readonly (readonly [number, number])[] = [
     [0.048, legTop + 0.006],
     [0.056, legTop + 0.006],
-    [0.058, legTop + 0.020],
+    [0.058, legTop + 0.02],
     [0.057, friezeTop - 0.016],
     [0.054, friezeTop - 0.008],
     [0.048, friezeTop - 0.008],
   ];
-  for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]] as const) {
+  for (const [sx, sz] of [
+    [1, 1],
+    [1, -1],
+    [-1, 1],
+    [-1, -1],
+  ] as const) {
     const cx = sx * (fx - 0.05);
     const cz = sz * (fz - 0.05);
     const phiMid = Math.atan2(sx, sz);
@@ -765,8 +828,8 @@ export function buildTable(
   const badgeMidY = friezeTop - FRIEZE_H * 0.48;
   addBadgePlaque(goldParts, badgeFaces, 0.36, 0.086, [0, badgeMidY, fz + 0.003], 0, 0, 0);
   addBadgePlaque(goldParts, badgeFaces, 0.36, 0.086, [0, badgeMidY, -(fz + 0.003)], 0, Math.PI, 0);
-  addBadgePlaque(goldParts, badgeFaces, 0.30, 0.074, [fx + 0.003, badgeMidY, 0], 0, Math.PI / 2, 0);
-  addBadgePlaque(goldParts, badgeFaces, 0.30, 0.074, [-(fx + 0.003), badgeMidY, 0], 0, -Math.PI / 2, 0);
+  addBadgePlaque(goldParts, badgeFaces, 0.3, 0.074, [fx + 0.003, badgeMidY, 0], 0, Math.PI / 2, 0);
+  addBadgePlaque(goldParts, badgeFaces, 0.3, 0.074, [-(fx + 0.003), badgeMidY, 0], 0, -Math.PI / 2, 0);
   addBadgePlaque(
     goldParts,
     badgeFaces,
@@ -808,7 +871,9 @@ export function buildTable(
       goldParts.push(footGold.clone().translate(x, legTop, z));
       bodyParts.push(legAccent.clone().translate(x, legTop, z));
       darkMetalParts.push(footDark.clone().translate(x, legTop, z));
-      legShadows.push(new THREE.PlaneGeometry(0.42, 0.42).rotateX(-Math.PI / 2).translate(x, -spec.bedHeight + 0.003, z));
+      legShadows.push(
+        new THREE.PlaneGeometry(0.42, 0.42).rotateX(-Math.PI / 2).translate(x, -spec.bedHeight + 0.003, z),
+      );
     }
   }
   goldLeg.dispose();
@@ -834,14 +899,28 @@ export function buildTable(
   const floorAO = new THREE.PlaneGeometry(2 * (spec.hl + spec.tableOut + 0.48), 2 * (spec.hw + spec.tableOut + 0.48))
     .rotateX(-Math.PI / 2)
     .translate(0, -spec.bedHeight + 0.002, 0);
-  addCustom(floorAO, new THREE.MeshBasicMaterial({
-    map: tableShadowTexture(spec), transparent: true, depthWrite: false,
-    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
-  }));
-  addCustom(mergeAndDispose(legShadows), new THREE.MeshBasicMaterial({
-    map: contactShadowTexture(), transparent: true, depthWrite: false,
-    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
-  }));
+  addCustom(
+    floorAO,
+    new THREE.MeshBasicMaterial({
+      map: tableShadowTexture(spec),
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    }),
+  );
+  addCustom(
+    mergeAndDispose(legShadows),
+    new THREE.MeshBasicMaterial({
+      map: contactShadowTexture(),
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    }),
+  );
 
   table.add(buildRailChalkCube(spec, chalkColor));
 

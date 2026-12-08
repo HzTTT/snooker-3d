@@ -58,8 +58,17 @@ export function outcome(s: GameState, o: Partial<ShotOutcome>): ShotOutcome {
   for (const b of [...(o.potted ?? []), ...(o.off ?? [])]) on[b] = false;
   if (o.cuePotted || o.cueOff) on[0] = false;
   return {
-    firstHit: -1, potted: [], cuePotted: false, cueOff: false, off: [], jump: false, push: false, touchingOn: -1,
-    xz: s.xz.slice(), on, ...o,
+    firstHit: -1,
+    potted: [],
+    cuePotted: false,
+    cueOff: false,
+    off: [],
+    jump: false,
+    push: false,
+    touchingOn: -1,
+    xz: s.xz.slice(),
+    on,
+    ...o,
   };
 }
 
@@ -72,13 +81,7 @@ export interface StrokeForOptions {
 }
 
 /** Builds a lawful ShotCmd with minimum-clearance elevation for `s`. */
-export function strokeFor(
-  s: GameState,
-  dx: number,
-  dz: number,
-  speed: number,
-  opts?: StrokeForOptions,
-): ShotCmd {
+export function strokeFor(s: GameState, dx: number, dz: number, speed: number, opts?: StrokeForOptions): ShotCmd {
   const spec = getVariant(s.variant).table;
   const cue = opts?.cue ?? null;
   const nominated = opts?.nominated ?? -1;

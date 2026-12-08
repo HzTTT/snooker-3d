@@ -89,8 +89,12 @@ async function run(): Promise<void> {
           for (; j & bit; bit >>= 1) j ^= bit;
           j ^= bit;
           if (i < j) {
-            const tr = re[i]; re[i] = re[j]; re[j] = tr;
-            const ti = im[i]; im[i] = im[j]; im[j] = ti;
+            const tr = re[i];
+            re[i] = re[j];
+            re[j] = tr;
+            const ti = im[i];
+            im[i] = im[j];
+            im[j] = ti;
           }
         }
         for (let len = 2; len <= n; len <<= 1) {
@@ -279,36 +283,110 @@ async function run(): Promise<void> {
 
       const out = [];
 
-      out.push(await renderCase('ball_soft', 0.14, (e, t0) => e.playEvent(ev(EV_BALL, 0.25), 0, { tableStyle: 'snooker' }, t0)));
-      out.push(await renderCase('ball_med', 0.14, (e, t0) => e.playEvent(ev(EV_BALL, 1.7), 0, { tableStyle: 'snooker' }, t0)));
-      out.push(await renderCase('ball_hard', 0.14, (e, t0) => e.playEvent(ev(EV_BALL, 5.2), 0, { tableStyle: 'snooker' }, t0)));
-      out.push(await renderCase('ball_hard_c8', 0.14, (e, t0) => e.playEvent(ev(EV_BALL, 5.2), 0, { tableStyle: 'chinese8' }, t0)));
+      out.push(
+        await renderCase('ball_soft', 0.14, (e, t0) =>
+          e.playEvent(ev(EV_BALL, 0.25), 0, { tableStyle: 'snooker' }, t0),
+        ),
+      );
+      out.push(
+        await renderCase('ball_med', 0.14, (e, t0) => e.playEvent(ev(EV_BALL, 1.7), 0, { tableStyle: 'snooker' }, t0)),
+      );
+      out.push(
+        await renderCase('ball_hard', 0.14, (e, t0) => e.playEvent(ev(EV_BALL, 5.2), 0, { tableStyle: 'snooker' }, t0)),
+      );
+      out.push(
+        await renderCase('ball_hard_c8', 0.14, (e, t0) =>
+          e.playEvent(ev(EV_BALL, 5.2), 0, { tableStyle: 'chinese8' }, t0),
+        ),
+      );
 
       const sBreak = newFrame(7, 0, [0, 0], 1);
-      sBreak.xz[0] = -1.15; sBreak.xz[1] = 0.2; sBreak.on[0] = true;
+      sBreak.xz[0] = -1.15;
+      sBreak.xz[1] = 0.2;
+      sBreak.on[0] = true;
       const wBreak = new World();
       wBreak.setLayout(sBreak.xz, sBreak.on);
-      wBreak.strike({ dx: sBreak.xz[2] - sBreak.xz[0], dz: sBreak.xz[3] - sBreak.xz[1], ec: 1, es: 0, oa: 0, ob: 0, speed: 5.5 });
+      wBreak.strike({
+        dx: sBreak.xz[2] - sBreak.xz[0],
+        dz: sBreak.xz[3] - sBreak.xz[1],
+        ec: 1,
+        es: 0,
+        oa: 0,
+        ob: 0,
+        speed: 5.5,
+      });
       wBreak.simulate(1.2);
       const breakBalls = wBreak.events.filter((x) => x.kind === EV_BALL).slice(0, 12);
       const t0Break = breakBalls[0]?.t ?? 0;
       out.push(
-        await renderCase('ball_break_cluster', 0.35, (e, t0) => {
-          for (const be of breakBalls) {
-            e.playEvent(be, 0.1, { tableStyle: 'snooker' }, t0 + Math.max(0, be.t - t0Break));
-          }
-        }, 8192),
+        await renderCase(
+          'ball_break_cluster',
+          0.35,
+          (e, t0) => {
+            for (const be of breakBalls) {
+              e.playEvent(be, 0.1, { tableStyle: 'snooker' }, t0 + Math.max(0, be.t - t0Break));
+            }
+          },
+          8192,
+        ),
       );
 
-      out.push(await renderCase('cushion_soft', 0.18, (e, t0) => e.playEvent(ev(EV_CUSHION, 0.25), 0, { tableStyle: 'snooker' }, t0)));
-      out.push(await renderCase('cushion_med', 0.18, (e, t0) => e.playEvent(ev(EV_CUSHION, 1.6), 0, { tableStyle: 'snooker' }, t0)));
-      out.push(await renderCase('cushion_hard', 0.18, (e, t0) => e.playEvent(ev(EV_CUSHION, 4.4), 0, { tableStyle: 'snooker' }, t0)));
+      out.push(
+        await renderCase('cushion_soft', 0.18, (e, t0) =>
+          e.playEvent(ev(EV_CUSHION, 0.25), 0, { tableStyle: 'snooker' }, t0),
+        ),
+      );
+      out.push(
+        await renderCase('cushion_med', 0.18, (e, t0) =>
+          e.playEvent(ev(EV_CUSHION, 1.6), 0, { tableStyle: 'snooker' }, t0),
+        ),
+      );
+      out.push(
+        await renderCase('cushion_hard', 0.18, (e, t0) =>
+          e.playEvent(ev(EV_CUSHION, 4.4), 0, { tableStyle: 'snooker' }, t0),
+        ),
+      );
 
-      out.push(await renderCase('pot_soft_snk', 0.42, (e, t0) => e.playEvent(ev(EV_POT, 0.45, { b: 0 }), 0, { tableStyle: 'snooker' }, t0), 8192));
-      out.push(await renderCase('pot_med_snk', 0.42, (e, t0) => e.playEvent(ev(EV_POT, 1.8, { b: 0 }), 0, { tableStyle: 'snooker' }, t0), 8192));
-      out.push(await renderCase('pot_hard_snk', 0.42, (e, t0) => e.playEvent(ev(EV_POT, 4.3, { b: 0 }), 0, { tableStyle: 'snooker' }, t0), 8192));
-      out.push(await renderCase('pot_hard_c8', 0.42, (e, t0) => e.playEvent(ev(EV_POT, 4.3, { b: 0 }), 0, { tableStyle: 'chinese8' }, t0), 8192));
-      out.push(await renderCase('pot_hard_pool', 0.42, (e, t0) => e.playEvent(ev(EV_POT, 4.3, { b: 0 }), 0, { tableStyle: 'pool' }, t0), 8192));
+      out.push(
+        await renderCase(
+          'pot_soft_snk',
+          0.42,
+          (e, t0) => e.playEvent(ev(EV_POT, 0.45, { b: 0 }), 0, { tableStyle: 'snooker' }, t0),
+          8192,
+        ),
+      );
+      out.push(
+        await renderCase(
+          'pot_med_snk',
+          0.42,
+          (e, t0) => e.playEvent(ev(EV_POT, 1.8, { b: 0 }), 0, { tableStyle: 'snooker' }, t0),
+          8192,
+        ),
+      );
+      out.push(
+        await renderCase(
+          'pot_hard_snk',
+          0.42,
+          (e, t0) => e.playEvent(ev(EV_POT, 4.3, { b: 0 }), 0, { tableStyle: 'snooker' }, t0),
+          8192,
+        ),
+      );
+      out.push(
+        await renderCase(
+          'pot_hard_c8',
+          0.42,
+          (e, t0) => e.playEvent(ev(EV_POT, 4.3, { b: 0 }), 0, { tableStyle: 'chinese8' }, t0),
+          8192,
+        ),
+      );
+      out.push(
+        await renderCase(
+          'pot_hard_pool',
+          0.42,
+          (e, t0) => e.playEvent(ev(EV_POT, 4.3, { b: 0 }), 0, { tableStyle: 'pool' }, t0),
+          8192,
+        ),
+      );
 
       const wPot = new World(TABLE_SPECS.chinese8_9, 2);
       const p0 = wPot.geo.pockets[0];
@@ -321,34 +399,80 @@ async function run(): Promise<void> {
       const potEvs = wPot.events.filter((x) => x.kind === EV_POCKET || x.kind === EV_POT);
       const t0Pot = potEvs[0]?.t ?? 0;
       out.push(
-        await renderCase('pot_world_seq', 0.55, (e, t0) => {
-          for (const pe of potEvs) {
-            e.playEvent(pe, -0.35, { tableStyle: 'chinese8' }, t0 + Math.max(0, pe.t - t0Pot));
-          }
-        }, 8192),
+        await renderCase(
+          'pot_world_seq',
+          0.55,
+          (e, t0) => {
+            for (const pe of potEvs) {
+              e.playEvent(pe, -0.35, { tableStyle: 'chinese8' }, t0 + Math.max(0, pe.t - t0Pot));
+            }
+          },
+          8192,
+        ),
       );
 
-      out.push(await renderCase('strike_soft', 0.16, (e, t0) => e.playStrike(0.45, 0, { oa: 0, ob: 0, el: 0, chalkLevel: 1 }, t0)));
-      out.push(await renderCase('strike_med', 0.16, (e, t0) => e.playStrike(2.5, 0, { oa: 0, ob: 0, el: 0, chalkLevel: 1 }, t0)));
-      out.push(await renderCase('strike_hard', 0.16, (e, t0) => e.playStrike(5.8, 0, { oa: 0, ob: 0, el: 0, chalkLevel: 1 }, t0)));
+      out.push(
+        await renderCase('strike_soft', 0.16, (e, t0) =>
+          e.playStrike(0.45, 0, { oa: 0, ob: 0, el: 0, chalkLevel: 1 }, t0),
+        ),
+      );
+      out.push(
+        await renderCase('strike_med', 0.16, (e, t0) =>
+          e.playStrike(2.5, 0, { oa: 0, ob: 0, el: 0, chalkLevel: 1 }, t0),
+        ),
+      );
+      out.push(
+        await renderCase('strike_hard', 0.16, (e, t0) =>
+          e.playStrike(5.8, 0, { oa: 0, ob: 0, el: 0, chalkLevel: 1 }, t0),
+        ),
+      );
 
-      out.push(await renderCase('strike_center', 0.16, (e, t0) => e.playStrike(3.4, 0, { oa: 0, ob: 0, el: 0, chalkLevel: 1 }, t0)));
-      out.push(await renderCase('strike_top', 0.16, (e, t0) => e.playStrike(3.4, 0, { oa: 0, ob: 0.5, el: 0, chalkLevel: 1 }, t0)));
-      out.push(await renderCase('strike_draw', 0.16, (e, t0) => e.playStrike(3.4, 0, { oa: 0, ob: -0.5, el: 0, chalkLevel: 1 }, t0)));
-      out.push(await renderCase('strike_side', 0.16, (e, t0) => e.playStrike(3.4, 0, { oa: 0.5, ob: 0, el: 0, chalkLevel: 1 }, t0)));
-      out.push(await renderCase('strike_dry', 0.16, (e, t0) => e.playStrike(3.4, 0, { oa: 0, ob: 0, el: 0, chalkLevel: 0.1 }, t0)));
-      out.push(await renderCase('strike_miscue', 0.16, (e, t0) => e.playEvent(ev(EV_MISCUE, 2.8, { oa: 0.55, ob: -0.3 }), 0, { chalkLevel: 0.1 }, t0)));
+      out.push(
+        await renderCase('strike_center', 0.16, (e, t0) =>
+          e.playStrike(3.4, 0, { oa: 0, ob: 0, el: 0, chalkLevel: 1 }, t0),
+        ),
+      );
+      out.push(
+        await renderCase('strike_top', 0.16, (e, t0) =>
+          e.playStrike(3.4, 0, { oa: 0, ob: 0.5, el: 0, chalkLevel: 1 }, t0),
+        ),
+      );
+      out.push(
+        await renderCase('strike_draw', 0.16, (e, t0) =>
+          e.playStrike(3.4, 0, { oa: 0, ob: -0.5, el: 0, chalkLevel: 1 }, t0),
+        ),
+      );
+      out.push(
+        await renderCase('strike_side', 0.16, (e, t0) =>
+          e.playStrike(3.4, 0, { oa: 0.5, ob: 0, el: 0, chalkLevel: 1 }, t0),
+        ),
+      );
+      out.push(
+        await renderCase('strike_dry', 0.16, (e, t0) =>
+          e.playStrike(3.4, 0, { oa: 0, ob: 0, el: 0, chalkLevel: 0.1 }, t0),
+        ),
+      );
+      out.push(
+        await renderCase('strike_miscue', 0.16, (e, t0) =>
+          e.playEvent(ev(EV_MISCUE, 2.8, { oa: 0.55, ob: -0.3 }), 0, { chalkLevel: 0.1 }, t0),
+        ),
+      );
       out.push(await renderCase('dry_tip_warn', 0.14, (e, t0) => e.playDryTipWarn(0.85, 0.25, t0)));
 
       out.push(
-        await renderCase('stress_extremes', 0.25, (e, t0) => {
-          e.playEvent(ev(EV_BALL, Number.NaN), 0, 1, t0);
-          e.playEvent(ev(EV_BALL, 25), -5, 1, t0);
-          e.playEvent(ev(EV_STRIKE, 0.001, { oa: 5, ob: -5, es: 2 }), 5, { chalkLevel: -2 }, t0);
-          for (let i = 0; i < 20; i++) {
-            e.playEvent(ev(EV_BALL, 6.2 - i * 0.1), (i % 5) * 0.2 - 0.4, { tableStyle: 'chinese8' }, t0);
-          }
-        }, 8192),
+        await renderCase(
+          'stress_extremes',
+          0.25,
+          (e, t0) => {
+            e.playEvent(ev(EV_BALL, Number.NaN), 0, 1, t0);
+            e.playEvent(ev(EV_BALL, 25), -5, 1, t0);
+            e.playEvent(ev(EV_STRIKE, 0.001, { oa: 5, ob: -5, es: 2 }), 5, { chalkLevel: -2 }, t0);
+            for (let i = 0; i < 20; i++) {
+              e.playEvent(ev(EV_BALL, 6.2 - i * 0.1), (i % 5) * 0.2 - 0.4, { tableStyle: 'chinese8' }, t0);
+            }
+          },
+          8192,
+        ),
       );
 
       return out;
@@ -384,29 +508,47 @@ async function run(): Promise<void> {
       return m;
     };
 
-    assert.ok(g('ball_soft').rms < g('ball_med').rms && g('ball_med').rms < g('ball_hard').rms, 'ball RMS scales soft < med < hard');
+    assert.ok(
+      g('ball_soft').rms < g('ball_med').rms && g('ball_med').rms < g('ball_hard').rms,
+      'ball RMS scales soft < med < hard',
+    );
     assert.ok(
       g('ball_soft').centroidHz < g('ball_med').centroidHz && g('ball_med').centroidHz < g('ball_hard').centroidHz,
       `ball centroid scales soft(${g('ball_soft').centroidHz.toFixed(0)}) < med(${g('ball_med').centroidHz.toFixed(0)}) < hard(${g('ball_hard').centroidHz.toFixed(0)})`,
     );
-    assert.ok(g('ball_hard').centroidHz > g('ball_hard_c8').centroidHz, 'snooker 52.5mm ball clacks higher than chinese8 57.15mm');
-
-    assert.ok(g('cushion_soft').rms < g('cushion_med').rms && g('cushion_med').rms < g('cushion_hard').rms, 'cushion RMS scales soft < med < hard');
     assert.ok(
-      g('cushion_soft').centroidHz < g('cushion_med').centroidHz && g('cushion_med').centroidHz < g('cushion_hard').centroidHz,
+      g('ball_hard').centroidHz > g('ball_hard_c8').centroidHz,
+      'snooker 52.5mm ball clacks higher than chinese8 57.15mm',
+    );
+
+    assert.ok(
+      g('cushion_soft').rms < g('cushion_med').rms && g('cushion_med').rms < g('cushion_hard').rms,
+      'cushion RMS scales soft < med < hard',
+    );
+    assert.ok(
+      g('cushion_soft').centroidHz < g('cushion_med').centroidHz &&
+        g('cushion_med').centroidHz < g('cushion_hard').centroidHz,
       `cushion centroid scales soft(${g('cushion_soft').centroidHz.toFixed(0)}) < med(${g('cushion_med').centroidHz.toFixed(0)}) < hard(${g('cushion_hard').centroidHz.toFixed(0)})`,
     );
 
-    assert.ok(g('pot_soft_snk').rms < g('pot_med_snk').rms && g('pot_med_snk').rms < g('pot_hard_snk').rms, 'pot RMS scales soft < med < hard');
     assert.ok(
-      g('pot_soft_snk').centroidHz < g('pot_med_snk').centroidHz && g('pot_med_snk').centroidHz < g('pot_hard_snk').centroidHz,
+      g('pot_soft_snk').rms < g('pot_med_snk').rms && g('pot_med_snk').rms < g('pot_hard_snk').rms,
+      'pot RMS scales soft < med < hard',
+    );
+    assert.ok(
+      g('pot_soft_snk').centroidHz < g('pot_med_snk').centroidHz &&
+        g('pot_med_snk').centroidHz < g('pot_hard_snk').centroidHz,
       `pot centroid scales soft(${g('pot_soft_snk').centroidHz.toFixed(0)}) < med(${g('pot_med_snk').centroidHz.toFixed(0)}) < hard(${g('pot_hard_snk').centroidHz.toFixed(0)})`,
     );
     assert.ok(g('pot_world_seq').stereoDiff > 0.005, 'panned pocket sequence preserves stereo separation');
 
-    assert.ok(g('strike_soft').rms < g('strike_med').rms && g('strike_med').rms < g('strike_hard').rms, 'strike RMS scales soft < med < hard');
     assert.ok(
-      g('strike_soft').centroidHz < g('strike_med').centroidHz && g('strike_med').centroidHz < g('strike_hard').centroidHz,
+      g('strike_soft').rms < g('strike_med').rms && g('strike_med').rms < g('strike_hard').rms,
+      'strike RMS scales soft < med < hard',
+    );
+    assert.ok(
+      g('strike_soft').centroidHz < g('strike_med').centroidHz &&
+        g('strike_med').centroidHz < g('strike_hard').centroidHz,
       `strike centroid scales soft(${g('strike_soft').centroidHz.toFixed(0)}) < med(${g('strike_med').centroidHz.toFixed(0)}) < hard(${g('strike_hard').centroidHz.toFixed(0)})`,
     );
 
@@ -431,7 +573,9 @@ async function run(): Promise<void> {
       `dry chalk (${g('strike_dry').centroidHz.toFixed(0)}Hz) sounds thinner/brighter than fresh chalk (${g('strike_center').centroidHz.toFixed(0)}Hz)`,
     );
 
-    console.log(`\nPASS: ${results.length} real Chromium WebAudio OfflineAudioContext renders verified with 0 errors, 0 NaN, 0 clipping.`);
+    console.log(
+      `\nPASS: ${results.length} real Chromium WebAudio OfflineAudioContext renders verified with 0 errors, 0 NaN, 0 clipping.`,
+    );
   } finally {
     await browser.close();
     await vite.close();

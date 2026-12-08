@@ -54,7 +54,7 @@ test('solveBentArmIK keeps elbow strictly bent, preserves segment lengths, and c
   for (const c of cases) {
     for (const archHeight of archHeights) {
       for (const reachDist of reachDists) {
-        const wrist = new THREE.Vector3(-0.086, Math.max(0.030, archHeight + 0.010), -0.075);
+        const wrist = new THREE.Vector3(-0.086, Math.max(0.03, archHeight + 0.01), -0.075);
         const arm = solveBentArmIK({
           wrist,
           posture: c.posture,
@@ -93,10 +93,7 @@ test('solveBentArmIK keeps elbow strictly bent, preserves segment lengths, and c
           `geometric elbow angle ${geomAngle} disagrees with elbowAngleRad ${arm.elbowAngleRad}`,
         );
 
-        assert.ok(
-          arm.elbow.y > 0.025,
-          `${c.posture} elbow dipped too low: y=${arm.elbow.y}`,
-        );
+        assert.ok(arm.elbow.y > 0.025, `${c.posture} elbow dipped too low: y=${arm.elbow.y}`);
 
         if (c.posture === 'rail-side' && c.railSide === -1 && arm.elbow.z < -c.sideRailDist) {
           assert.ok(
@@ -132,7 +129,7 @@ test('FingerTapMotion triggers expressive tap within 2s, settles back to rest, a
   }
 
   assert.equal(sawTapping, true, 'expected tapping cycle to trigger within 2 seconds of idle aiming');
-  assert.ok(peakMcpFlex > 0.10, `expected finger extension > 0.10 rad during tap, got ${peakMcpFlex.toFixed(4)}`);
+  assert.ok(peakMcpFlex > 0.1, `expected finger extension > 0.10 rad during tap, got ${peakMcpFlex.toFixed(4)}`);
 
   let settledToIdle = false;
   let restMaxOffset = Infinity;
@@ -229,7 +226,7 @@ test('FingerTapMotion keeps index locked on rail-frozen while animating outer fi
     frozenOuterPeak = Math.max(frozenOuterPeak, sample.fingers.ring.mcpFlex, sample.fingers.pinky.mcpFlex);
   }
   assert.ok(
-    frozenOuterPeak > 0.10,
+    frozenOuterPeak > 0.1,
     `expected outer fingers to animate on rail-frozen, got peak ${frozenOuterPeak.toFixed(4)}`,
   );
 });
@@ -243,7 +240,7 @@ test('solveHandSkeleton outputs valid 25-joint transforms across all postures, f
     sideRailDist: number;
   }[] = [
     { label: 'open', posture: 'open', archHeight: 0.026, railSide: 0, sideRailDist: Infinity },
-    { label: 'rail-over', posture: 'rail-over', archHeight: 0.020, railSide: 0, sideRailDist: Infinity },
+    { label: 'rail-over', posture: 'rail-over', archHeight: 0.02, railSide: 0, sideRailDist: Infinity },
     { label: 'rail-frozen', posture: 'rail-frozen', archHeight: 0.022, railSide: 0, sideRailDist: Infinity },
     { label: 'rail-side-left', posture: 'rail-side', archHeight: 0.026, railSide: -1, sideRailDist: 0.045 },
     { label: 'rail-side-right', posture: 'rail-side', archHeight: 0.026, railSide: 1, sideRailDist: 0.038 },
@@ -283,10 +280,7 @@ test('solveHandSkeleton outputs valid 25-joint transforms across all postures, f
         ? (['middle-finger-tip', 'ring-finger-tip', 'pinky-finger-tip'] as const)
         : (['index-finger-tip', 'middle-finger-tip', 'ring-finger-tip', 'pinky-finger-tip'] as const);
     for (const tip of groundedTips) {
-      assert.ok(
-        solved.positions[tip].y >= 0,
-        `${cfg.label} ${tip} dipped below floor: y=${solved.positions[tip].y}`,
-      );
+      assert.ok(solved.positions[tip].y >= 0, `${cfg.label} ${tip} dipped below floor: y=${solved.positions[tip].y}`);
     }
   }
 
@@ -360,7 +354,7 @@ test('solveHandSkeleton handles all HandGestureId values with closed-loop curl a
   }[] = [
     { label: 'open', posture: 'open', archHeight: 0.026, railSide: 0, sideRailDist: Infinity },
     { label: 'elevated', posture: 'elevated', archHeight: 0.072, railSide: 0, sideRailDist: Infinity },
-    { label: 'rail-over', posture: 'rail-over', archHeight: 0.020, railSide: 0, sideRailDist: Infinity },
+    { label: 'rail-over', posture: 'rail-over', archHeight: 0.02, railSide: 0, sideRailDist: Infinity },
     { label: 'rail-frozen', posture: 'rail-frozen', archHeight: 0.022, railSide: 0, sideRailDist: Infinity },
     { label: 'rail-side-left', posture: 'rail-side', archHeight: 0.026, railSide: -1, sideRailDist: 0.045 },
     { label: 'rail-side-right', posture: 'rail-side', archHeight: 0.026, railSide: 1, sideRailDist: 0.038 },
@@ -721,32 +715,17 @@ function assertPoseAnatomicalROM(solved: SolvedHandPose, label: string): void {
     const pip = relativeJointAnglesDeg(solved, `${f}-finger-phalanx-intermediate` as HandJointName);
     const dip = relativeJointAnglesDeg(solved, `${f}-finger-phalanx-distal` as HandJointName);
 
-    assert.ok(
-      mcp.flex >= -88 && mcp.flex <= 15.5,
-      `${label} ${f}.MCP.flex out of ROM: ${mcp.flex.toFixed(1)}°`,
-    );
-    assert.ok(
-      Math.abs(mcp.splay) <= 20.5,
-      `${label} ${f}.MCP.splay out of ROM: ${mcp.splay.toFixed(1)}°`,
-    );
-    assert.ok(
-      Math.abs(mcp.roll) <= 2.5,
-      `${label} ${f}.MCP.roll must stay near zero: ${mcp.roll.toFixed(1)}°`,
-    );
+    assert.ok(mcp.flex >= -88 && mcp.flex <= 15.5, `${label} ${f}.MCP.flex out of ROM: ${mcp.flex.toFixed(1)}°`);
+    assert.ok(Math.abs(mcp.splay) <= 20.5, `${label} ${f}.MCP.splay out of ROM: ${mcp.splay.toFixed(1)}°`);
+    assert.ok(Math.abs(mcp.roll) <= 2.5, `${label} ${f}.MCP.roll must stay near zero: ${mcp.roll.toFixed(1)}°`);
 
-    assert.ok(
-      pip.flex >= -96 && pip.flex <= 1.5,
-      `${label} ${f}.PIP.flex out of ROM: ${pip.flex.toFixed(1)}°`,
-    );
+    assert.ok(pip.flex >= -96 && pip.flex <= 1.5, `${label} ${f}.PIP.flex out of ROM: ${pip.flex.toFixed(1)}°`);
     assert.ok(
       Math.abs(pip.splay) <= 1.5 && Math.abs(pip.roll) <= 1.5,
       `${label} ${f}.PIP must be 1-DOF hinge, got splay=${pip.splay.toFixed(1)}° roll=${pip.roll.toFixed(1)}°`,
     );
 
-    assert.ok(
-      dip.flex >= -75 && dip.flex <= 12,
-      `${label} ${f}.DIP.flex out of ROM: ${dip.flex.toFixed(1)}°`,
-    );
+    assert.ok(dip.flex >= -75 && dip.flex <= 12, `${label} ${f}.DIP.flex out of ROM: ${dip.flex.toFixed(1)}°`);
     assert.ok(
       Math.abs(dip.splay) <= 1.5 && Math.abs(dip.roll) <= 1.5,
       `${label} ${f}.DIP must be 1-DOF hinge, got splay=${dip.splay.toFixed(1)}° roll=${dip.roll.toFixed(1)}°`,
@@ -761,18 +740,12 @@ function assertPoseAnatomicalROM(solved: SolvedHandPose, label: string): void {
 
   const thMcp = relativeJointAnglesDeg(solved, 'thumb-phalanx-proximal');
   const thIp = relativeJointAnglesDeg(solved, 'thumb-phalanx-distal');
-  assert.ok(
-    thMcp.flex >= -62 && thMcp.flex <= 16,
-    `${label} thumb.MCP.flex out of ROM: ${thMcp.flex.toFixed(1)}°`,
-  );
+  assert.ok(thMcp.flex >= -62 && thMcp.flex <= 16, `${label} thumb.MCP.flex out of ROM: ${thMcp.flex.toFixed(1)}°`);
   assert.ok(
     Math.abs(thMcp.splay) <= 10.5 && Math.abs(thMcp.roll) <= 3.0,
     `${label} thumb.MCP splay/roll out of ROM: splay=${thMcp.splay.toFixed(1)}° roll=${thMcp.roll.toFixed(1)}°`,
   );
-  assert.ok(
-    thIp.flex >= -75 && thIp.flex <= 20,
-    `${label} thumb.IP.flex out of ROM: ${thIp.flex.toFixed(1)}°`,
-  );
+  assert.ok(thIp.flex >= -75 && thIp.flex <= 20, `${label} thumb.IP.flex out of ROM: ${thIp.flex.toFixed(1)}°`);
   assert.ok(
     Math.abs(thIp.splay) <= 1.5 && Math.abs(thIp.roll) <= 1.5,
     `${label} thumb.IP must be 1-DOF hinge, got splay=${thIp.splay.toFixed(1)}° roll=${thIp.roll.toFixed(1)}°`,
@@ -781,17 +754,138 @@ function assertPoseAnatomicalROM(solved: SolvedHandPose, label: string): void {
 
 test('anatomical ROM limits and PIP-DIP coupling hold across all postures, gestures, and tap peaks', () => {
   const cases: readonly { label: string; input: HandSolveInput }[] = [
-    { label: 'open-low', input: { posture: 'open', archHeight: 0.018, shaftRadius: 0.0053, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'classic-open' } },
-    { label: 'open-mid', input: { posture: 'open', archHeight: 0.026, shaftRadius: 0.0053, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'classic-open' } },
-    { label: 'closed-loop', input: { posture: 'open', archHeight: 0.026, shaftRadius: 0.0053, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'closed-loop' } },
-    { label: 'master-arch', input: { posture: 'open', archHeight: 0.026, shaftRadius: 0.0053, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'master-arch' } },
-    { label: 'elevated-72', input: { posture: 'elevated', archHeight: 0.072, shaftRadius: 0.0053, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'classic-open' } },
-    { label: 'elevated-81', input: { posture: 'elevated', archHeight: 0.081, shaftRadius: 0.0053, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'classic-open' } },
-    { label: 'rail-over', input: { posture: 'rail-over', archHeight: 0.020, shaftRadius: 0.0053, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'classic-open' } },
-    { label: 'rail-frozen-22', input: { posture: 'rail-frozen', archHeight: 0.022, shaftRadius: 0.0053, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'classic-open' } },
-    { label: 'rail-frozen-53', input: { posture: 'rail-frozen', archHeight: 0.053, shaftRadius: 0.0053, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'classic-open' } },
-    { label: 'rail-side-L', input: { posture: 'rail-side', archHeight: 0.026, shaftRadius: 0.0053, railSide: -1, sideRailDist: 0.045, tension: 0, gesture: 'classic-open' } },
-    { label: 'rail-side-R', input: { posture: 'rail-side', archHeight: 0.026, shaftRadius: 0.0053, railSide: 1, sideRailDist: 0.038, tension: 0, gesture: 'classic-open' } },
+    {
+      label: 'open-low',
+      input: {
+        posture: 'open',
+        archHeight: 0.018,
+        shaftRadius: 0.0053,
+        railSide: 0,
+        sideRailDist: Infinity,
+        tension: 0,
+        gesture: 'classic-open',
+      },
+    },
+    {
+      label: 'open-mid',
+      input: {
+        posture: 'open',
+        archHeight: 0.026,
+        shaftRadius: 0.0053,
+        railSide: 0,
+        sideRailDist: Infinity,
+        tension: 0,
+        gesture: 'classic-open',
+      },
+    },
+    {
+      label: 'closed-loop',
+      input: {
+        posture: 'open',
+        archHeight: 0.026,
+        shaftRadius: 0.0053,
+        railSide: 0,
+        sideRailDist: Infinity,
+        tension: 0,
+        gesture: 'closed-loop',
+      },
+    },
+    {
+      label: 'master-arch',
+      input: {
+        posture: 'open',
+        archHeight: 0.026,
+        shaftRadius: 0.0053,
+        railSide: 0,
+        sideRailDist: Infinity,
+        tension: 0,
+        gesture: 'master-arch',
+      },
+    },
+    {
+      label: 'elevated-72',
+      input: {
+        posture: 'elevated',
+        archHeight: 0.072,
+        shaftRadius: 0.0053,
+        railSide: 0,
+        sideRailDist: Infinity,
+        tension: 0,
+        gesture: 'classic-open',
+      },
+    },
+    {
+      label: 'elevated-81',
+      input: {
+        posture: 'elevated',
+        archHeight: 0.081,
+        shaftRadius: 0.0053,
+        railSide: 0,
+        sideRailDist: Infinity,
+        tension: 0,
+        gesture: 'classic-open',
+      },
+    },
+    {
+      label: 'rail-over',
+      input: {
+        posture: 'rail-over',
+        archHeight: 0.02,
+        shaftRadius: 0.0053,
+        railSide: 0,
+        sideRailDist: Infinity,
+        tension: 0,
+        gesture: 'classic-open',
+      },
+    },
+    {
+      label: 'rail-frozen-22',
+      input: {
+        posture: 'rail-frozen',
+        archHeight: 0.022,
+        shaftRadius: 0.0053,
+        railSide: 0,
+        sideRailDist: Infinity,
+        tension: 0,
+        gesture: 'classic-open',
+      },
+    },
+    {
+      label: 'rail-frozen-53',
+      input: {
+        posture: 'rail-frozen',
+        archHeight: 0.053,
+        shaftRadius: 0.0053,
+        railSide: 0,
+        sideRailDist: Infinity,
+        tension: 0,
+        gesture: 'classic-open',
+      },
+    },
+    {
+      label: 'rail-side-L',
+      input: {
+        posture: 'rail-side',
+        archHeight: 0.026,
+        shaftRadius: 0.0053,
+        railSide: -1,
+        sideRailDist: 0.045,
+        tension: 0,
+        gesture: 'classic-open',
+      },
+    },
+    {
+      label: 'rail-side-R',
+      input: {
+        posture: 'rail-side',
+        archHeight: 0.026,
+        shaftRadius: 0.0053,
+        railSide: 1,
+        sideRailDist: 0.038,
+        tension: 0,
+        gesture: 'classic-open',
+      },
+    },
   ];
 
   for (const c of cases) {
@@ -830,7 +924,10 @@ test('anatomical ROM limits and PIP-DIP coupling hold across all postures, gestu
     }
   }
 
-  assert.ok(peakIdxLift > 0.008, `rhythm-tap must produce visible index lift, got ${(peakIdxLift * 1000).toFixed(2)}mm`);
+  assert.ok(
+    peakIdxLift > 0.008,
+    `rhythm-tap must produce visible index lift, got ${(peakIdxLift * 1000).toFixed(2)}mm`,
+  );
   const enslavingRatio = midLiftAtPeak / peakIdxLift;
   assert.ok(
     enslavingRatio >= 0.08 && enslavingRatio <= 0.65,
@@ -841,18 +938,83 @@ test('anatomical ROM limits and PIP-DIP coupling hold across all postures, gestu
 test('contact regression: open V-groove gap, closed-loop < 5mm closure, zero inter-finger penetration, and grounded elevated tripod', () => {
   const sr = 0.0053;
   const openCases: readonly { label: string; input: HandSolveInput }[] = [
-    { label: 'open-low', input: { posture: 'open', archHeight: 0.018, shaftRadius: sr, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'classic-open' } },
-    { label: 'open-mid', input: { posture: 'open', archHeight: 0.026, shaftRadius: sr, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'classic-open' } },
-    { label: 'master-arch', input: { posture: 'open', archHeight: 0.026, shaftRadius: sr, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'master-arch' } },
-    { label: 'rail-over', input: { posture: 'rail-over', archHeight: 0.020, shaftRadius: sr, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'classic-open' } },
-    { label: 'rail-side-R', input: { posture: 'rail-side', archHeight: 0.026, shaftRadius: sr, railSide: 1, sideRailDist: 0.038, tension: 0, gesture: 'classic-open' } },
+    {
+      label: 'open-low',
+      input: {
+        posture: 'open',
+        archHeight: 0.018,
+        shaftRadius: sr,
+        railSide: 0,
+        sideRailDist: Infinity,
+        tension: 0,
+        gesture: 'classic-open',
+      },
+    },
+    {
+      label: 'open-mid',
+      input: {
+        posture: 'open',
+        archHeight: 0.026,
+        shaftRadius: sr,
+        railSide: 0,
+        sideRailDist: Infinity,
+        tension: 0,
+        gesture: 'classic-open',
+      },
+    },
+    {
+      label: 'master-arch',
+      input: {
+        posture: 'open',
+        archHeight: 0.026,
+        shaftRadius: sr,
+        railSide: 0,
+        sideRailDist: Infinity,
+        tension: 0,
+        gesture: 'master-arch',
+      },
+    },
+    {
+      label: 'rail-over',
+      input: {
+        posture: 'rail-over',
+        archHeight: 0.02,
+        shaftRadius: sr,
+        railSide: 0,
+        sideRailDist: Infinity,
+        tension: 0,
+        gesture: 'classic-open',
+      },
+    },
+    {
+      label: 'rail-side-R',
+      input: {
+        posture: 'rail-side',
+        archHeight: 0.026,
+        shaftRadius: sr,
+        railSide: 1,
+        sideRailDist: 0.038,
+        tension: 0,
+        gesture: 'classic-open',
+      },
+    },
   ];
 
   for (const c of openCases) {
     const s = solveHandSkeleton(DEFAULT_LEFT_HAND_REST_RIG, c.input, EMPTY_FINGER_TAP_SAMPLE);
     const shaftY = c.input.archHeight + sr;
-    const idxGapMm = (segmentToShaftAxisDist(s.positions['index-finger-phalanx-proximal'], s.positions['index-finger-phalanx-intermediate'], shaftY) - sr - 0.0085) * 1000;
-    const thGapMm = (segmentToShaftAxisDist(s.positions['thumb-phalanx-proximal'], s.positions['thumb-tip'], shaftY) - sr - 0.0092) * 1000;
+    const idxGapMm =
+      (segmentToShaftAxisDist(
+        s.positions['index-finger-phalanx-proximal'],
+        s.positions['index-finger-phalanx-intermediate'],
+        shaftY,
+      ) -
+        sr -
+        0.0085) *
+      1000;
+    const thGapMm =
+      (segmentToShaftAxisDist(s.positions['thumb-phalanx-proximal'], s.positions['thumb-tip'], shaftY) - sr - 0.0092) *
+      1000;
     assert.ok(
       idxGapMm >= -1.5 && idxGapMm <= 5.0,
       `${c.label} V-groove index gap out of bounds: ${idxGapMm.toFixed(2)}mm`,
@@ -864,9 +1026,42 @@ test('contact regression: open V-groove gap, closed-loop < 5mm closure, zero int
   }
 
   const loopCases: readonly { label: string; input: HandSolveInput }[] = [
-    { label: 'closed-loop', input: { posture: 'open', archHeight: 0.026, shaftRadius: sr, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'closed-loop' } },
-    { label: 'rail-frozen-22', input: { posture: 'rail-frozen', archHeight: 0.022, shaftRadius: sr, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'classic-open' } },
-    { label: 'rail-frozen-53', input: { posture: 'rail-frozen', archHeight: 0.053, shaftRadius: sr, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'classic-open' } },
+    {
+      label: 'closed-loop',
+      input: {
+        posture: 'open',
+        archHeight: 0.026,
+        shaftRadius: sr,
+        railSide: 0,
+        sideRailDist: Infinity,
+        tension: 0,
+        gesture: 'closed-loop',
+      },
+    },
+    {
+      label: 'rail-frozen-22',
+      input: {
+        posture: 'rail-frozen',
+        archHeight: 0.022,
+        shaftRadius: sr,
+        railSide: 0,
+        sideRailDist: Infinity,
+        tension: 0,
+        gesture: 'classic-open',
+      },
+    },
+    {
+      label: 'rail-frozen-53',
+      input: {
+        posture: 'rail-frozen',
+        archHeight: 0.053,
+        shaftRadius: sr,
+        railSide: 0,
+        sideRailDist: Infinity,
+        tension: 0,
+        gesture: 'classic-open',
+      },
+    },
   ];
 
   for (const c of loopCases) {
@@ -877,7 +1072,8 @@ test('contact regression: open V-groove gap, closed-loop < 5mm closure, zero int
     const thPad = new THREE.Vector3(0, -0.0072, -0.0155)
       .applyQuaternion(s.quaternions['thumb-phalanx-distal'])
       .add(s.positions['thumb-phalanx-distal']);
-    const gapMm = Math.min(idxPad.distanceTo(thPad), s.positions['index-finger-tip'].distanceTo(s.positions['thumb-tip'])) * 1000;
+    const gapMm =
+      Math.min(idxPad.distanceTo(thPad), s.positions['index-finger-tip'].distanceTo(s.positions['thumb-tip'])) * 1000;
     assert.ok(gapMm < 5.0, `${c.label} closed-loop clasp gap must be < 5mm, got ${gapMm.toFixed(2)}mm`);
 
     const shaftTopY = c.input.archHeight + sr * 2;
@@ -890,27 +1086,81 @@ test('contact regression: open V-groove gap, closed-loop < 5mm closure, zero int
   const allCases: readonly { label: string; input: HandSolveInput }[] = [
     ...openCases,
     ...loopCases,
-    { label: 'elevated-72', input: { posture: 'elevated', archHeight: 0.072, shaftRadius: sr, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'classic-open' } },
-    { label: 'elevated-81', input: { posture: 'elevated', archHeight: 0.081, shaftRadius: sr, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'classic-open' } },
-    { label: 'rail-side-L', input: { posture: 'rail-side', archHeight: 0.026, shaftRadius: sr, railSide: -1, sideRailDist: 0.045, tension: 0, gesture: 'classic-open' } },
+    {
+      label: 'elevated-72',
+      input: {
+        posture: 'elevated',
+        archHeight: 0.072,
+        shaftRadius: sr,
+        railSide: 0,
+        sideRailDist: Infinity,
+        tension: 0,
+        gesture: 'classic-open',
+      },
+    },
+    {
+      label: 'elevated-81',
+      input: {
+        posture: 'elevated',
+        archHeight: 0.081,
+        shaftRadius: sr,
+        railSide: 0,
+        sideRailDist: Infinity,
+        tension: 0,
+        gesture: 'classic-open',
+      },
+    },
+    {
+      label: 'rail-side-L',
+      input: {
+        posture: 'rail-side',
+        archHeight: 0.026,
+        shaftRadius: sr,
+        railSide: -1,
+        sideRailDist: 0.045,
+        tension: 0,
+        gesture: 'classic-open',
+      },
+    },
   ];
 
   for (const c of allCases) {
     const s = solveHandSkeleton(DEFAULT_LEFT_HAND_REST_RIG, c.input, EMPTY_FINGER_TAP_SAMPLE);
     const caps = [
-      { f: 'index', a: s.positions['index-finger-phalanx-intermediate'], b: s.positions['index-finger-phalanx-distal'], r: 0.0068 },
-      { f: 'index', a: s.positions['index-finger-phalanx-distal'], b: s.positions['index-finger-tip'], r: 0.0060 },
-      { f: 'middle', a: s.positions['middle-finger-phalanx-intermediate'], b: s.positions['middle-finger-phalanx-distal'], r: 0.0070 },
+      {
+        f: 'index',
+        a: s.positions['index-finger-phalanx-intermediate'],
+        b: s.positions['index-finger-phalanx-distal'],
+        r: 0.0068,
+      },
+      { f: 'index', a: s.positions['index-finger-phalanx-distal'], b: s.positions['index-finger-tip'], r: 0.006 },
+      {
+        f: 'middle',
+        a: s.positions['middle-finger-phalanx-intermediate'],
+        b: s.positions['middle-finger-phalanx-distal'],
+        r: 0.007,
+      },
       { f: 'middle', a: s.positions['middle-finger-phalanx-distal'], b: s.positions['middle-finger-tip'], r: 0.0062 },
-      { f: 'ring', a: s.positions['ring-finger-phalanx-intermediate'], b: s.positions['ring-finger-phalanx-distal'], r: 0.0065 },
+      {
+        f: 'ring',
+        a: s.positions['ring-finger-phalanx-intermediate'],
+        b: s.positions['ring-finger-phalanx-distal'],
+        r: 0.0065,
+      },
       { f: 'ring', a: s.positions['ring-finger-phalanx-distal'], b: s.positions['ring-finger-tip'], r: 0.0058 },
-      { f: 'pinky', a: s.positions['pinky-finger-phalanx-intermediate'], b: s.positions['pinky-finger-phalanx-distal'], r: 0.0058 },
+      {
+        f: 'pinky',
+        a: s.positions['pinky-finger-phalanx-intermediate'],
+        b: s.positions['pinky-finger-phalanx-distal'],
+        r: 0.0058,
+      },
       { f: 'pinky', a: s.positions['pinky-finger-phalanx-distal'], b: s.positions['pinky-finger-tip'], r: 0.0052 },
     ];
     for (let i = 0; i < caps.length; i++) {
       for (let j = i + 1; j < caps.length; j++) {
         if (caps[i].f === caps[j].f) continue;
-        const clearMm = (segmentToSegmentDist(caps[i].a, caps[i].b, caps[j].a, caps[j].b) - (caps[i].r + caps[j].r)) * 1000;
+        const clearMm =
+          (segmentToSegmentDist(caps[i].a, caps[i].b, caps[j].a, caps[j].b) - (caps[i].r + caps[j].r)) * 1000;
         assert.ok(
           clearMm >= 0,
           `${c.label} inter-finger self-penetration between ${caps[i].f} and ${caps[j].f}: ${clearMm.toFixed(2)}mm`,
@@ -953,9 +1203,25 @@ test('rail-side-left sweep has no height discontinuity and HandPoseInertializer 
     `rail-side-left 1mm sweep must stay continuous (< 12mm/step), got ${maxStepJumpMm.toFixed(2)}mm`,
   );
 
-  const openInput: HandSolveInput = { posture: 'open', archHeight: 0.026, shaftRadius: 0.0053, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'classic-open' };
+  const openInput: HandSolveInput = {
+    posture: 'open',
+    archHeight: 0.026,
+    shaftRadius: 0.0053,
+    railSide: 0,
+    sideRailDist: Infinity,
+    tension: 0,
+    gesture: 'classic-open',
+  };
   const loopInput: HandSolveInput = { ...openInput, gesture: 'closed-loop' };
-  const elevInput: HandSolveInput = { posture: 'elevated', archHeight: 0.072, shaftRadius: 0.0053, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'classic-open' };
+  const elevInput: HandSolveInput = {
+    posture: 'elevated',
+    archHeight: 0.072,
+    shaftRadius: 0.0053,
+    railSide: 0,
+    sideRailDist: Infinity,
+    tension: 0,
+    gesture: 'classic-open',
+  };
 
   const openPose = solveHandSkeleton(DEFAULT_LEFT_HAND_REST_RIG, openInput, EMPTY_FINGER_TAP_SAMPLE);
   const loopPose = solveHandSkeleton(DEFAULT_LEFT_HAND_REST_RIG, loopInput, EMPTY_FINGER_TAP_SAMPLE);
@@ -978,7 +1244,10 @@ test('rail-side-left sweep has no height discontinuity and HandPoseInertializer 
     cur = next;
   }
   const finalErrMm = cur.positions['index-finger-tip'].distanceTo(loopPose.positions['index-finger-tip']) * 1000;
-  assert.ok(maxFrameStepMm < 14.0, `inertializer per-frame velocity must stay smooth, got ${maxFrameStepMm.toFixed(2)}mm/frame`);
+  assert.ok(
+    maxFrameStepMm < 14.0,
+    `inertializer per-frame velocity must stay smooth, got ${maxFrameStepMm.toFixed(2)}mm/frame`,
+  );
   assert.ok(finalErrMm < 1.5, `inertializer must converge within 0.5s, remaining err=${finalErrMm.toFixed(2)}mm`);
 
   const onElevSwitch = inertializer.setTarget(elevPose, elevInput, false);
@@ -995,7 +1264,15 @@ test('rail-side-left sweep has no height discontinuity and HandPoseInertializer 
   const preWorldWristY = cur.positions['wrist'].y;
   const surfaceStepY = 0.0365;
   inertializer.compensateRootShiftY(surfaceStepY);
-  const railOverInput: HandSolveInput = { posture: 'rail-over', archHeight: 0.020, shaftRadius: 0.0053, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'classic-open' };
+  const railOverInput: HandSolveInput = {
+    posture: 'rail-over',
+    archHeight: 0.02,
+    shaftRadius: 0.0053,
+    railSide: 0,
+    sideRailDist: Infinity,
+    tension: 0,
+    gesture: 'classic-open',
+  };
   const railOverPose = solveHandSkeleton(DEFAULT_LEFT_HAND_REST_RIG, railOverInput, EMPTY_FINGER_TAP_SAMPLE);
   const afterStep = inertializer.setTarget(railOverPose, railOverInput, false);
   const postWorldWristY = surfaceStepY + afterStep.positions['wrist'].y;

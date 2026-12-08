@@ -74,10 +74,7 @@ function assertPoseFiniteAndValid(pose: SolvedAvatarPose, label: string): void {
     }
   }
   const weightSum =
-    pose.propWeights.aimSlide
-    + pose.propWeights.chalkUpright
-    + pose.propWeights.idleRest
-    + pose.propWeights.chairSide;
+    pose.propWeights.aimSlide + pose.propWeights.chalkUpright + pose.propWeights.idleRest + pose.propWeights.chairSide;
   assert.ok(Math.abs(weightSum - 1) < 1e-6, `${label}: propWeights sum to 1`);
 }
 
@@ -186,7 +183,14 @@ test('walking stride, chalking, and multi-parent prop space weights behave clean
 
   for (let k = 0; k < 12; k++) {
     const walkPose = solveAvatarKinematics(
-      makeMotion({ activity: 'walking', x: -2.85, z: -0.6 + k * 0.1, yaw: Math.PI / 2, speed: 1.8, walkPhase: k * 0.55 }),
+      makeMotion({
+        activity: 'walking',
+        x: -2.85,
+        z: -0.6 + k * 0.1,
+        yaw: Math.PI / 2,
+        speed: 1.8,
+        walkPhase: k * 0.55,
+      }),
       spec,
     );
     assertPoseFiniteAndValid(walkPose, `walk-${k}`);
@@ -252,9 +256,7 @@ test('layered upper-body emotes modify arms without moving seated hips or lower-
   const basePose = solveAvatarKinematics(baseMotion, spec);
   assertPoseFiniteAndValid(basePose, 'seated-base');
 
-  const lowerBones = HUMANOID_BONES.filter(
-    (b) => !UPPER_BODY_MASK.has(b) && b !== 'leftEye' && b !== 'rightEye',
-  );
+  const lowerBones = HUMANOID_BONES.filter((b) => !UPPER_BODY_MASK.has(b) && b !== 'leftEye' && b !== 'rightEye');
   assert.ok(lowerBones.includes('hips'));
   assert.ok(lowerBones.includes('leftFoot'));
   assert.ok(lowerBones.includes('rightFoot'));
@@ -308,8 +310,14 @@ test('layered upper-body emotes modify arms without moving seated hips or lower-
     assert.ok(apolPoseA.boneWorldPos[lb].distanceTo(basePose.boneWorldPos[lb]) < 1e-6);
   }
   assert.ok(apolPoseA.boneWorldPos.leftHand.y > apolPoseA.boneWorldPos.chest.y + 0.12, 'apologize raises left hand');
-  assert.ok(apolPoseA.boneWorldPos.leftHand.distanceTo(apolPoseB.boneWorldPos.leftHand) > 0.08, 'apologize waves across phase');
-  assert.ok(apolPoseA.boneWorldPos.rightHand.distanceTo(basePose.boneWorldPos.rightHand) < 0.06, 'apologize keeps right hand relaxed');
+  assert.ok(
+    apolPoseA.boneWorldPos.leftHand.distanceTo(apolPoseB.boneWorldPos.leftHand) > 0.08,
+    'apologize waves across phase',
+  );
+  assert.ok(
+    apolPoseA.boneWorldPos.rightHand.distanceTo(basePose.boneWorldPos.rightHand) < 0.06,
+    'apologize keeps right hand relaxed',
+  );
 });
 
 test('procedural look-at clamps extreme yaw and pitch within anatomical limits', () => {
@@ -428,11 +436,25 @@ test('QA regressions: zero knee clip, zero pull foot slide, rest shaft/feet boun
   const p0 = solveAvatarKinematics(makeMotion({ activity: 'aiming', pull: 0 }), spec);
   const p1 = solveAvatarKinematics(makeMotion({ activity: 'stroking', pull: 0.36 }), spec);
   assert.ok(p0.boneWorldPos.hips.distanceTo(p1.boneWorldPos.hips) < 1e-5, 'hips stay planted during backswing pull');
-  assert.ok(p0.boneWorldPos.leftFoot.distanceTo(p1.boneWorldPos.leftFoot) < 1e-5, 'left foot stays planted during pull');
-  assert.ok(p0.boneWorldPos.rightFoot.distanceTo(p1.boneWorldPos.rightFoot) < 1e-5, 'right foot stays planted during pull');
+  assert.ok(
+    p0.boneWorldPos.leftFoot.distanceTo(p1.boneWorldPos.leftFoot) < 1e-5,
+    'left foot stays planted during pull',
+  );
+  assert.ok(
+    p0.boneWorldPos.rightFoot.distanceTo(p1.boneWorldPos.rightFoot) < 1e-5,
+    'right foot stays planted during pull',
+  );
 
   const restPose = solveAvatarKinematics(
-    makeMotion({ activity: 'aiming', aimCueX: 0.2, aimCueZ: 0.1, aimDirX: 1, aimDirZ: 0, aimEl: 0.04, usingRest: true }),
+    makeMotion({
+      activity: 'aiming',
+      aimCueX: 0.2,
+      aimCueZ: 0.1,
+      aimDirX: 1,
+      aimDirZ: 0,
+      aimEl: 0.04,
+      usingRest: true,
+    }),
     spec,
   );
   const restGripS = restPose.restProp.tipPos.clone().sub(restPose.boneWorldPos.leftHand).dot(restPose.restProp.dir);
@@ -441,16 +463,32 @@ test('QA regressions: zero knee clip, zero pull foot slide, rest shaft/feet boun
 
   const chair = buildRoomSmartSlots(spec).find((s) => s.id === 'chair-0')!;
   const seatedPose = solveAvatarKinematics(
-    makeMotion({ activity: 'seated', x: chair.x, z: chair.z, yaw: chair.yaw, slotKind: 'armchair', slotSeatY: ARMCHAIR_SEAT_H }),
+    makeMotion({
+      activity: 'seated',
+      x: chair.x,
+      z: chair.z,
+      yaw: chair.yaw,
+      slotKind: 'armchair',
+      slotSeatY: ARMCHAIR_SEAT_H,
+    }),
     spec,
   );
-  assert.ok(seatedPose.boneWorldPos.hips.y >= AVATAR_DIMENSIONS.floorY + ARMCHAIR_SEAT_H + 0.07, 'seated hips sit on top of cushion');
-  assert.ok(seatedPose.boneWorldPos.leftHand.y >= AVATAR_DIMENSIONS.floorY + 0.69, 'seated left hand clears armrest top');
+  assert.ok(
+    seatedPose.boneWorldPos.hips.y >= AVATAR_DIMENSIONS.floorY + ARMCHAIR_SEAT_H + 0.07,
+    'seated hips sit on top of cushion',
+  );
+  assert.ok(
+    seatedPose.boneWorldPos.leftHand.y >= AVATAR_DIMENSIONS.floorY + 0.69,
+    'seated left hand clears armrest top',
+  );
   const chairCueButt = seatedPose.cue.tipPos.clone().addScaledVector(seatedPose.cue.dir, -1.45);
   const chairFwdDist = Math.abs(chairCueButt.z - chair.z);
   assert.ok(chairFwdDist >= 0.36, 'seated cue butt sits clear in front of armchair armrest');
 
-  const chalkPose = solveAvatarKinematics(makeMotion({ activity: 'chalking', x: -2.6, z: 0, yaw: 0, chalkPhase: 0.4 }), spec);
+  const chalkPose = solveAvatarKinematics(
+    makeMotion({ activity: 'chalking', x: -2.6, z: 0, yaw: 0, chalkPhase: 0.4 }),
+    spec,
+  );
   const chalkMidShaft = chalkPose.cue.tipPos.clone().addScaledVector(chalkPose.cue.dir, -0.75);
   const rightThighMid = chalkPose.boneWorldPos.rightUpperLeg.clone().lerp(chalkPose.boneWorldPos.rightLowerLeg, 0.5);
   assert.ok(
@@ -466,13 +504,15 @@ test('QA regressions: zero knee clip, zero pull foot slide, rest shaft/feet boun
   for (let i = 0; i < 40; i++) {
     const mid = inert.step(east, 1 / 60, spec);
     const inTable =
-      Math.abs(mid.rootPos.x) < spec.hl + spec.tableOut
-      && Math.abs(mid.rootPos.z) < spec.hw + spec.tableOut;
+      Math.abs(mid.rootPos.x) < spec.hl + spec.tableOut && Math.abs(mid.rootPos.z) < spec.hw + spec.tableOut;
     assert.equal(inTable, false, `inertializer root must stay outside table at frame ${i}`);
     assert.ok(Math.min(mid.boneWorldPos.leftFoot.y, mid.boneWorldPos.rightFoot.y) >= minFootY);
   }
 
-  const walkA = solveAvatarKinematics(makeMotion({ activity: 'walking', x: -2.85, z: 0, yaw: Math.PI / 2, speed: 1.8, walkPhase: Math.PI / 2 }), spec);
+  const walkA = solveAvatarKinematics(
+    makeMotion({ activity: 'walking', x: -2.85, z: 0, yaw: Math.PI / 2, speed: 1.8, walkPhase: Math.PI / 2 }),
+    spec,
+  );
   const strideSpan = Math.hypot(
     walkA.boneWorldPos.leftFoot.z - walkA.boneWorldPos.rightFoot.z,
     walkA.boneWorldPos.leftFoot.x - walkA.boneWorldPos.rightFoot.x,
@@ -489,7 +529,7 @@ test('QA regressions: zero knee clip, zero pull foot slide, rest shaft/feet boun
       walkPhase: Math.PI / 2,
       activeAction: {
         kind: 'smoke',
-        elapsed: 1.30,
+        elapsed: 1.3,
         duration: 2.35,
         originX: -2.85,
         originY: 0.75,
@@ -517,6 +557,9 @@ test('QA regressions: zero knee clip, zero pull foot slide, rest shaft/feet boun
       spec,
     );
     assert.equal(aimPose.cigarette.spaceWeightHand, 0);
-    assert.ok(aimPose.cigarette.pos.distanceTo(aimPose.mouthSocketPos) < 1e-5, 'mouth cigarette stays mounted while aiming/bridging');
+    assert.ok(
+      aimPose.cigarette.pos.distanceTo(aimPose.mouthSocketPos) < 1e-5,
+      'mouth cigarette stays mounted while aiming/bridging',
+    );
   }
 });

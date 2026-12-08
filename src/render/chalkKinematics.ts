@@ -84,7 +84,7 @@ const FINGER_META: Readonly<Record<NonThumbFinger, FingerMeta>> = {
     distal: 'middle-finger-phalanx-distal',
     tip: 'middle-finger-tip',
     tipPadLocal: [0, -0.0066, -0.0185],
-    nailLocal: [0.0003, 0.00420, -0.0148],
+    nailLocal: [0.0003, 0.0042, -0.0148],
   },
   ring: {
     metacarpal: 'ring-finger-metacarpal',
@@ -107,23 +107,19 @@ const FINGER_META: Readonly<Record<NonThumbFinger, FingerMeta>> = {
 };
 
 const THUMB_PAD_LOCAL: readonly [number, number, number] = [0, -0.0072, -0.0155];
-const THUMB_NAIL_LOCAL: readonly [number, number, number] = [0.0002, 0.00388, -0.0160];
+const THUMB_NAIL_LOCAL: readonly [number, number, number] = [0.0002, 0.00388, -0.016];
 
 const WRIST_BASE_QUAT = new THREE.Quaternion().setFromRotationMatrix(
-  new THREE.Matrix4().makeBasis(
-    new THREE.Vector3(0, 0, 1),
-    new THREE.Vector3(0, 1, 0),
-    new THREE.Vector3(-1, 0, 0),
-  ),
+  new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 1, 0), new THREE.Vector3(-1, 0, 0)),
 );
 
 const SWIPE_HALF_AMPLITUDE = 0.013;
 const SWIPE_RETURN_LIFT_X = 0.0042;
-const SWIPE_ARC_BOW = 0.0020;
+const SWIPE_ARC_BOW = 0.002;
 
 const SWIPE_CHORDS: readonly (readonly [number, number])[] = [
   [-0.82, 0.57],
-  [-0.50, -0.87],
+  [-0.5, -0.87],
   [-0.94, 0.34],
 ];
 
@@ -166,9 +162,7 @@ function transformLocalPoint(
   quat: THREE.Quaternion,
   localOffset: readonly [number, number, number],
 ): THREE.Vector3 {
-  return new THREE.Vector3(localOffset[0], localOffset[1], localOffset[2])
-    .applyQuaternion(quat)
-    .add(origin);
+  return new THREE.Vector3(localOffset[0], localOffset[1], localOffset[2]).applyQuaternion(quat).add(origin);
 }
 
 function buildNailFrame(
@@ -215,7 +209,7 @@ export function solveChalkPinchSkeleton(
     cmcFlex: -0.38 - gripTighten * 0.45,
     cmcAbd: -0.02,
     cmcPronTrim: -0.34,
-    mcpFlex: -0.20 - gripTighten * 0.35,
+    mcpFlex: -0.2 - gripTighten * 0.35,
     mcpAbd: 0.02,
     ipFlex: -0.22 - gripTighten * 0.4,
   };
@@ -232,7 +226,7 @@ export function solveChalkPinchSkeleton(
       archFlex: 0,
       mcpFlex: -0.36 - gripTighten * 0.35,
       mcpSplay: -0.22,
-      pipFlex: -1.10 - gripTighten * 0.5,
+      pipFlex: -1.1 - gripTighten * 0.5,
       dipOffset: 0,
     },
     ring: {
@@ -344,9 +338,7 @@ export function solveChalkPinchSkeleton(
 
   const wristPos = positions['wrist'];
   const wristQuat = quaternions['wrist'];
-  const wristMountPos = new THREE.Vector3(-0.0011, -0.0008, 0.011)
-    .applyQuaternion(wristQuat)
-    .add(wristPos);
+  const wristMountPos = new THREE.Vector3(-0.0011, -0.0008, 0.011).applyQuaternion(wristQuat).add(wristPos);
 
   const arm: ArmChainPose = solveBentArmIK({
     wrist: wristMountPos,
@@ -379,7 +371,7 @@ export function solveChalkPinchSkeleton(
   const ringSide = new THREE.Vector3().crossVectors(ringAxis, ringDorsal).normalize();
   ringDorsal.crossVectors(ringSide, ringAxis).normalize();
   const ringFrame: TransformFrame = {
-    position: transformLocalPoint(ringProxPos, ringProxQuat, [0.0014, -0.0020, -0.0175]),
+    position: transformLocalPoint(ringProxPos, ringProxQuat, [0.0014, -0.002, -0.0175]),
     quaternion: new THREE.Quaternion()
       .setFromRotationMatrix(_tmpMat.makeBasis(ringSide, ringAxis, ringDorsal))
       .normalize(),
@@ -395,11 +387,7 @@ export function solveChalkPinchSkeleton(
       );
     } else {
       const meta = FINGER_META[fingerId];
-      nailFrames[fingerId] = buildNailFrame(
-        positions[meta.distal],
-        quaternions[meta.distal],
-        meta.nailLocal,
-      );
+      nailFrames[fingerId] = buildNailFrame(positions[meta.distal], quaternions[meta.distal], meta.nailLocal);
     }
   }
 

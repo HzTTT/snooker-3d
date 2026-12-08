@@ -10,6 +10,7 @@ import {
   parseSeatPresence,
 } from '../shared/avatar.ts';
 import type { EmoteEvent, SeatActiveAction, SeatPresence } from '../shared/avatar.ts';
+import { stripAsciiControlChars } from '../shared/branded.ts';
 import { DEFAULT_CIGARETTE_ID, isCigaretteBrandId } from '../shared/cigarettes.ts';
 import type { CigaretteBrandId } from '../shared/cigarettes.ts';
 import {
@@ -25,6 +26,7 @@ import type {
   DisruptionSightline,
   SeatDisruptionState,
   ShooterDrState,
+  SmokeAimTarget,
 } from '../shared/disruption.ts';
 import {
   DEFAULT_CUE_BAG,
@@ -103,7 +105,7 @@ export interface OnlineShotEvent {
   readonly tableTier: TableTierId;
 }
 
-export interface OnlineFrameSeatResult {
+interface OnlineFrameSeatResult {
   readonly name: string;
   readonly won: boolean;
   readonly cleanFrame: boolean;
@@ -123,7 +125,7 @@ export interface OnlineFrameEvent {
   readonly seats: readonly OnlineFrameSeatResult[];
 }
 
-export interface OnlineMatchSeatResult {
+interface OnlineMatchSeatResult {
   readonly name: string;
   readonly won: boolean;
   readonly matchTpa: number;
@@ -147,7 +149,7 @@ export interface OnlineEtiquetteEvent {
   readonly reason: FlukeReason;
 }
 
-export type LobbyMetricEventKind = 'room_created' | 'room_swept' | 'shot_ok' | 'shot_reject';
+type LobbyMetricEventKind = 'room_created' | 'room_swept' | 'shot_ok' | 'shot_reject';
 
 export interface LobbyHooks {
   resolvePlayerRating?(name: string, variant: GameVariant): number;
@@ -232,21 +234,11 @@ type RoomViewer =
   | { readonly role: 'player'; readonly seat: number; readonly token: string }
   | { readonly role: 'spectator' };
 
-type TimestampedServerMsgType =
-  | 'room'
-  | 'shot'
-  | 'update'
-  | 'frame'
-  | 'disrupt'
-  | 'emote'
-  | 'etiquette'
-  | 'reject';
+type TimestampedServerMsgType = 'room' | 'shot' | 'update' | 'frame' | 'disrupt' | 'emote' | 'etiquette' | 'reject';
 
 type TimestampedServerMsg = Extract<ServerMsg, { t: TimestampedServerMsgType }> & { serverNow: number };
 
-type LobbyServerMsg =
-  | Exclude<ServerMsg, { t: TimestampedServerMsgType }>
-  | TimestampedServerMsg;
+type LobbyServerMsg = Exclude<ServerMsg, { t: TimestampedServerMsgType }> | TimestampedServerMsg;
 
 const MAX_CARD_ID_LENGTH = 64;
 const MAX_DISRUPT_BALL_INDEX = 64;
@@ -310,7 +302,7 @@ function cleanPose(p: unknown): Pose | null {
 }
 
 function cleanLabel(name: unknown, fallback: string): string {
-  const text = typeof name === 'string' ? name.replace(/[\u0000-\u001f\u007f]/g, '').trim() : '';
+  const text = typeof name === 'string' ? stripAsciiControlChars(name).trim() : '';
   return Array.from(text).slice(0, NAME_MAX).join('') || fallback;
 }
 
@@ -390,9 +382,7 @@ export class Lobby {
     }
     if (at.kind === 'spectator') {
       const msgType =
-        typeof msg.t === 'string' && Object.prototype.hasOwnProperty.call(CLIENT_MSG_ROLE_POLICY, msg.t)
-          ? (msg.t as ClientMsg['t'])
-          : null;
+        typeof msg.t === 'string' && Object.hasOwn(CLIENT_MSG_ROLE_POLICY, msg.t) ? (msg.t as ClientMsg['t']) : null;
       if (!msgType || CLIENT_MSG_ROLE_POLICY[msgType] !== 'seated') {
         this.fail(conn, 'bad');
         return;
@@ -523,9 +513,7 @@ export class Lobby {
         const valid = isShotCmd(cmd, match.spec.numBalls);
         const prev = match.state;
         const striker = room.seats[seat];
-        const preMaintenance = striker
-          ? this.resolveSeatMaintenance(striker.name)
-          : { ...FULL_CUE_MAINTENANCE };
+        const preMaintenance = striker ? this.resolveSeatMaintenance(striker.name) : { ...FULL_CUE_MAINTENANCE };
         room.seatMaintenance[seat] = { ...preMaintenance };
         match.setSeatMaintenance(seat, preMaintenance);
 
@@ -722,7 +710,7 @@ export class Lobby {
           }
           pocketId = msg.pocketId;
         }
-        let aim = undefined;
+        let aim: SmokeAimTarget | undefined;
         if (msg.aim !== undefined) {
           const parsedAim = parseSmokeAimTarget(msg.aim);
           if (!parsedAim) {

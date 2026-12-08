@@ -15,8 +15,8 @@ import {
 } from '../../shared/smartZones.ts';
 import type { SightlineQuery } from '../../shared/smartZones.ts';
 
-export type RefereeSmartObjectKind = 'pocket' | 'spot' | 'rackZone' | 'standby';
-export type TableSide = 'north' | 'south' | 'baulk' | 'top';
+type RefereeSmartObjectKind = 'pocket' | 'spot' | 'rackZone' | 'standby';
+type TableSide = 'north' | 'south' | 'baulk' | 'top';
 
 export interface RefereeSmartObject {
   readonly id: string;
@@ -39,7 +39,7 @@ const STANDBY_PLAYER_CLEAR = 0.78;
 const LOCAL_AVOID_MIN_SEP = 0.72;
 const LOCAL_AVOID_TABLE_MARGIN = 0.22;
 const RING_OFFSET = 0.16;
-const RING_CHAMFER = 0.20;
+const RING_CHAMFER = 0.2;
 
 interface StaticCircleObstacle {
   readonly x: number;
@@ -64,12 +64,7 @@ function yawBetween(fromX: number, fromZ: number, toX: number, toZ: number): num
   return Math.atan2(dz, dx);
 }
 
-function enforceClearance(
-  x: number,
-  z: number,
-  spec: TableSpec,
-  tableMargin: number,
-): [number, number] {
+function enforceClearance(x: number, z: number, spec: TableSpec, tableMargin: number): [number, number] {
   const limX = ROOM_HX - ROOM_WALL_MARGIN;
   const limZ = ROOM_HZ - ROOM_WALL_MARGIN;
   let [cx, cz] = clampOutsideTable(x, z, spec, tableMargin);
@@ -147,7 +142,7 @@ function buildPocketSmartObject(pocket: Pocket, spec: TableSpec): RefereeSmartOb
 }
 
 function buildRackZoneSmartObject(spec: TableSpec): RefereeSmartObject {
-  let rackCenterX = spec.hl / 2 + 0.10;
+  let rackCenterX = spec.hl / 2 + 0.1;
   if (spec.id === 'snooker12') {
     const pitch = 2 * spec.ballR + 6e-5;
     const rowStep = (pitch * Math.sqrt(3)) / 2;
@@ -218,9 +213,9 @@ function buildStandbySmartObjects(spec: TableSpec): RefereeSmartObject[] {
 export function buildRefereeSmartObjects(spec: TableSpec): readonly RefereeSmartObject[] {
   const geo = buildTableGeometry(spec);
   const pockets = geo.pockets.map((p) => buildPocketSmartObject(p, spec));
-  const spots = spec.spots.map(([sx, sz], idx) =>
-    resolveTargetSmartObject(sx, sz, spec, [], `spot-${idx}`),
-  ).map((obj) => ({ ...obj, kind: 'spot' as const }));
+  const spots = spec.spots
+    .map(([sx, sz], idx) => resolveTargetSmartObject(sx, sz, spec, [], `spot-${idx}`))
+    .map((obj) => ({ ...obj, kind: 'spot' as const }));
   const rackZone = buildRackZoneSmartObject(spec);
   const standby = buildStandbySmartObjects(spec);
   return [...pockets, ...spots, rackZone, ...standby];
@@ -367,14 +362,7 @@ export function selectStandbySmartObject(
   return bestSlot;
 }
 
-function segmentIntersectsAABB(
-  x0: number,
-  z0: number,
-  x1: number,
-  z1: number,
-  hx: number,
-  hz: number,
-): boolean {
+function segmentIntersectsAABB(x0: number, z0: number, x1: number, z1: number, hx: number, hz: number): boolean {
   const dx = x1 - x0;
   const dz = z1 - z0;
   let tMin = 0;
@@ -490,11 +478,11 @@ function insertCircleDetour(
         const candA = enforceClearance(cx + nx * detourR, cz + nz * detourR, spec, TARGET_STAND_MARGIN);
         const candB = enforceClearance(cx - nx * detourR, cz - nz * detourR, spec, TARGET_STAND_MARGIN);
         const clearA =
-          !segmentIntersectsAABB(a[0], a[1], candA[0], candA[1], keepX, keepZ)
-          && !segmentIntersectsAABB(candA[0], candA[1], b[0], b[1], keepX, keepZ);
+          !segmentIntersectsAABB(a[0], a[1], candA[0], candA[1], keepX, keepZ) &&
+          !segmentIntersectsAABB(candA[0], candA[1], b[0], b[1], keepX, keepZ);
         const clearB =
-          !segmentIntersectsAABB(a[0], a[1], candB[0], candB[1], keepX, keepZ)
-          && !segmentIntersectsAABB(candB[0], candB[1], b[0], b[1], keepX, keepZ);
+          !segmentIntersectsAABB(a[0], a[1], candB[0], candB[1], keepX, keepZ) &&
+          !segmentIntersectsAABB(candB[0], candB[1], b[0], b[1], keepX, keepZ);
 
         const lenA = Math.hypot(candA[0] - a[0], candA[1] - a[1]) + Math.hypot(b[0] - candA[0], b[1] - candA[1]);
         const lenB = Math.hypot(candB[0] - a[0], candB[1] - a[1]) + Math.hypot(b[0] - candB[0], b[1] - candB[1]);
@@ -604,12 +592,19 @@ export function planRefereePath(
 
   const entryIndices = Array.from({ length: n }, (_, i) => i)
     .filter((i) => !segmentIntersectsAABB(start[0], start[1], ring[i][0], ring[i][1], keepX, keepZ))
-    .sort((a, b) => Math.hypot(ring[a][0] - start[0], ring[a][1] - start[1]) - Math.hypot(ring[b][0] - start[0], ring[b][1] - start[1]))
+    .sort(
+      (a, b) =>
+        Math.hypot(ring[a][0] - start[0], ring[a][1] - start[1]) -
+        Math.hypot(ring[b][0] - start[0], ring[b][1] - start[1]),
+    )
     .slice(0, 3);
 
   const exitIndices = Array.from({ length: n }, (_, i) => i)
     .filter((i) => !segmentIntersectsAABB(ring[i][0], ring[i][1], goal[0], goal[1], keepX, keepZ))
-    .sort((a, b) => Math.hypot(ring[a][0] - goal[0], ring[a][1] - goal[1]) - Math.hypot(ring[b][0] - goal[0], ring[b][1] - goal[1]))
+    .sort(
+      (a, b) =>
+        Math.hypot(ring[a][0] - goal[0], ring[a][1] - goal[1]) - Math.hypot(ring[b][0] - goal[0], ring[b][1] - goal[1]),
+    )
     .slice(0, 3);
 
   let bestPath: [number, number][] = [goal];
@@ -618,12 +613,24 @@ export function planRefereePath(
   const tryCandidate = (rawPts: [number, number][]): void => {
     let pts = rawPts.slice();
     for (const f of STATIC_FURNITURE_OBSTACLES) {
-      if (pts.some((p, idx) => idx < pts.length - 1 && segmentIntersectsCircle(p[0], p[1], pts[idx + 1][0], pts[idx + 1][1], f.x, f.z, f.r))) {
+      if (
+        pts.some(
+          (p, idx) =>
+            idx < pts.length - 1 &&
+            segmentIntersectsCircle(p[0], p[1], pts[idx + 1][0], pts[idx + 1][1], f.x, f.z, f.r),
+        )
+      ) {
         pts = insertCircleDetour(pts, f.x, f.z, f.r, f.r + 0.08, spec, keepX, keepZ);
       }
     }
     for (const obs of obstacles) {
-      if (pts.some((p, idx) => idx < pts.length - 1 && segmentIntersectsCircle(p[0], p[1], pts[idx + 1][0], pts[idx + 1][1], obs[0], obs[1], PLAYER_OBSTACLE_R))) {
+      if (
+        pts.some(
+          (p, idx) =>
+            idx < pts.length - 1 &&
+            segmentIntersectsCircle(p[0], p[1], pts[idx + 1][0], pts[idx + 1][1], obs[0], obs[1], PLAYER_OBSTACLE_R),
+        )
+      ) {
         pts = insertCircleDetour(pts, obs[0], obs[1], PLAYER_OBSTACLE_R, PLAYER_OBSTACLE_R + 0.12, spec, keepX, keepZ);
       }
     }

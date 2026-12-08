@@ -164,7 +164,7 @@ export const TABLE_TIER_DEFS: Readonly<Record<TableTierId, TableTierDef>> = {
   },
 };
 
-export const SETUP_MODE_DEFS: Readonly<Record<SetupMode, SetupModeDef>> = {
+const SETUP_MODE_DEFS: Readonly<Record<SetupMode, SetupModeDef>> = {
   fixed: {
     id: 'fixed',
     label: '统一器材',
@@ -475,22 +475,18 @@ export function getClothStyle(id?: ClothStyleId): ClothStyleDef {
   return id && id in CLOTH_STYLE_DEFS ? CLOTH_STYLE_DEFS[id] : CLOTH_STYLE_DEFS.variant_default;
 }
 
-export function getPlayingCuePhysics(cueStyle: string): PlayingCuePhysics {
-  return Object.prototype.hasOwnProperty.call(PLAYING_CUE_PHYSICS, cueStyle)
+function getPlayingCuePhysics(cueStyle: string): PlayingCuePhysics {
+  return Object.hasOwn(PLAYING_CUE_PHYSICS, cueStyle)
     ? PLAYING_CUE_PHYSICS[cueStyle as CueStyleId]
     : PLAYING_CUE_PHYSICS.classic;
 }
 
-export function normalizeMaintenanceState(
-  maintenance?: Partial<CueMaintenanceState> | null,
-): CueMaintenanceState {
+export function normalizeMaintenanceState(maintenance?: Partial<CueMaintenanceState> | null): CueMaintenanceState {
   if (!maintenance) return FULL_CUE_MAINTENANCE;
   const rawChalk = maintenance.chalkCondition;
   const rawTip = maintenance.tipHealth;
-  const chalkCondition =
-    typeof rawChalk === 'number' && Number.isFinite(rawChalk) ? clamp(rawChalk, 0, 100) : 100;
-  const tipHealth =
-    typeof rawTip === 'number' && Number.isFinite(rawTip) ? clamp(rawTip, 0, 100) : 100;
+  const chalkCondition = typeof rawChalk === 'number' && Number.isFinite(rawChalk) ? clamp(rawChalk, 0, 100) : 100;
+  const tipHealth = typeof rawTip === 'number' && Number.isFinite(rawTip) ? clamp(rawTip, 0, 100) : 100;
   if (chalkCondition === 100 && tipHealth === 100) return FULL_CUE_MAINTENANCE;
   return { chalkCondition, tipHealth };
 }
@@ -553,12 +549,7 @@ export function applyMaintenanceToPhysics(
     typeof inFrameChalkRatio === 'number' && Number.isFinite(inFrameChalkRatio)
       ? clamp(inFrameChalkRatio, 0.25, 1.25)
       : 1;
-  if (
-    factors.muTipScale === 1 &&
-    factors.eTipScale === 1 &&
-    factors.cueEndMassScale === 1 &&
-    ratio === 1
-  ) {
+  if (factors.muTipScale === 1 && factors.eTipScale === 1 && factors.cueEndMassScale === 1 && ratio === 1) {
     return base;
   }
 

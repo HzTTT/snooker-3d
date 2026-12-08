@@ -10,11 +10,7 @@ import {
   createDefaultSportsmanship,
   sportsmanshipRewardMultiplier,
 } from '../shared/etiquette.ts';
-import type {
-  EtiquetteResolutionKind,
-  FlukeReason,
-  SanctionLevel,
-} from '../shared/etiquette.ts';
+import type { EtiquetteResolutionKind, FlukeReason, SanctionLevel } from '../shared/etiquette.ts';
 import {
   INITIAL_RATING,
   applyLoadoutPatch,
@@ -267,24 +263,21 @@ export class ProfileStore {
     return { ok: true, result };
   }
 
-  resolveAuthorizedSeatLoadout(
-    rawUsername: unknown,
-    requested: SeatLoadoutRequest,
-  ): AuthorizedSeatLoadout {
+  resolveAuthorizedSeatLoadout(rawUsername: unknown, requested: SeatLoadoutRequest): AuthorizedSeatLoadout {
     const normalized = normalizeUsername(rawUsername);
-    const existing = normalized ? this.profiles.get(normalized.key) ?? null : null;
+    const existing = normalized ? (this.profiles.get(normalized.key) ?? null) : null;
     return sanitizeSeatLoadoutForProfile(existing, requested);
   }
 
   resolveAuthorizedCueBag(rawUsername: unknown, requested: CueBagSpec): CueBagSpec {
     const normalized = normalizeUsername(rawUsername);
-    const existing = normalized ? this.profiles.get(normalized.key) ?? null : null;
+    const existing = normalized ? (this.profiles.get(normalized.key) ?? null) : null;
     return sanitizeCueBagForProfile(existing, requested);
   }
 
   resolveAuthorizedCigarette(rawUsername: unknown, requested?: CigaretteBrandId): CigaretteBrandId {
     const normalized = normalizeUsername(rawUsername);
-    const existing = normalized ? this.profiles.get(normalized.key) ?? null : null;
+    const existing = normalized ? (this.profiles.get(normalized.key) ?? null) : null;
     return sanitizeCigaretteForProfile(existing, requested);
   }
 
@@ -421,7 +414,6 @@ export class ProfileStore {
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
         this.recordCorruptFile(entry, reason);
-        continue;
       }
     }
   }
@@ -445,8 +437,7 @@ export class ProfileStore {
     } catch (err) {
       try {
         unlinkSync(tmpPath);
-      } catch {
-      }
+      } catch {}
       throw err;
     }
   }

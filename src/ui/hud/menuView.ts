@@ -108,7 +108,7 @@ export function renderAuthGateLoginHtml(params: AuthGateLoginViewParams): string
   `;
 }
 
-export interface TierSetupRowsParams {
+interface TierSetupRowsParams {
   readonly variant: GameVariant;
   readonly selectedTableTier: TableTierId;
   readonly selectedSetupMode: SetupMode;
@@ -119,7 +119,7 @@ export interface TierSetupRowsParams {
   readonly showShotClock?: boolean;
 }
 
-export function renderTierAndSetupRowsHtml(params: TierSetupRowsParams): string {
+function renderTierAndSetupRowsHtml(params: TierSetupRowsParams): string {
   const {
     variant,
     selectedTableTier,
@@ -266,7 +266,13 @@ export function renderMenuHtml(st: HudState, ctx: MenuViewContext): string {
           .map(
             (d) =>
               `<button class="ui-seg ${ctx.selectedDiff === d ? 'is-active' : ''}" data-diff="${d}">${
-                d === 'club' ? '俱乐部' : d === 'county' ? '郡级职业' : ctx.selectedVariant === 'snooker' ? '克鲁斯堡大师' : '职业大师'
+                d === 'club'
+                  ? '俱乐部'
+                  : d === 'county'
+                    ? '郡级职业'
+                    : ctx.selectedVariant === 'snooker'
+                      ? '克鲁斯堡大师'
+                      : '职业大师'
               }</button>`,
           )
           .join('')}

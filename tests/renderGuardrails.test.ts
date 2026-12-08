@@ -3,13 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import * as THREE from 'three';
 
-import {
-  BALL_R,
-  BED_HEIGHT,
-  CHALK_CUBE_SIZE,
-  FLOOR_Y,
-  WALL_SCONCE_SPOTS,
-} from '../shared/constants.ts';
+import { BALL_R, BED_HEIGHT, CHALK_CUBE_SIZE, FLOOR_Y, WALL_SCONCE_SPOTS } from '../shared/constants.ts';
 import { computeCueTipContact } from '../shared/cue.ts';
 import { EV_POCKET, EV_POT } from '../shared/physics.ts';
 import { TABLE_SPECS, VARIANTS } from '../shared/variants.ts';
@@ -46,10 +40,18 @@ function withFakeCanvas<T>(fn: () => T): T {
       let w = 0;
       let h = 0;
       return {
-        get width() { return w; },
-        set width(val: number) { w = val; },
-        get height() { return h; },
-        set height(val: number) { h = val; },
+        get width() {
+          return w;
+        },
+        set width(val: number) {
+          w = val;
+        },
+        get height() {
+          return h;
+        },
+        set height(val: number) {
+          h = val;
+        },
         getContext(kind: string) {
           if (kind !== '2d') return null;
           return {
@@ -59,8 +61,12 @@ function withFakeCanvas<T>(fn: () => T): T {
             font: '',
             textAlign: 'left',
             textBaseline: 'alphabetic',
-            createLinearGradient() { return { addColorStop() {} }; },
-            createRadialGradient() { return { addColorStop() {} }; },
+            createLinearGradient() {
+              return { addColorStop() {} };
+            },
+            createRadialGradient() {
+              return { addColorStop() {} };
+            },
             createImageData(iw: number, ih: number) {
               return { width: iw, height: ih, data: new Uint8ClampedArray(iw * ih * 4) };
             },
@@ -85,7 +91,9 @@ function withFakeCanvas<T>(fn: () => T): T {
             translate() {},
             rotate() {},
             fillText() {},
-            measureText(t: string) { return { width: t.length * 16 }; },
+            measureText(t: string) {
+              return { width: t.length * 16 };
+            },
           };
         },
       };
@@ -162,10 +170,7 @@ test('composeMaterialShader chains hooks without clobbering, enforces patchId id
     vertexShader: THREE.ShaderLib.standard.vertexShader,
     fragmentShader: THREE.ShaderLib.standard.fragmentShader,
   };
-  mat.onBeforeCompile(
-    shader as unknown as THREE.WebGLProgramParametersWithUniforms,
-    {} as THREE.WebGLRenderer,
-  );
+  mat.onBeforeCompile(shader as unknown as THREE.WebGLProgramParametersWithUniforms, {} as THREE.WebGLRenderer);
   assert.deepEqual(order, ['lit-ibl', 'bayer-dither']);
   assert.ok('uLit' in shader.uniforms && 'uFade' in shader.uniforms);
   assert.ok(shader.fragmentShader.includes('uniform float uLit;'));
@@ -255,11 +260,7 @@ test('buildTable enforces shadow-caster allowlist across low/medium/high/ultra (
             if (!(obj instanceof THREE.Mesh)) return;
             if (obj.name === 'railChalkCube' || obj.userData.role === 'railChalk') {
               sawRailChalk = true;
-              assert.equal(
-                obj.castShadow,
-                false,
-                `rail chalk must NEVER cast shadows (quality=${qName})`,
-              );
+              assert.equal(obj.castShadow, false, `rail chalk must NEVER cast shadows (quality=${qName})`);
               return;
             }
             if (obj.castShadow) {
@@ -304,7 +305,11 @@ test('TableEffects and DisruptionEffects enforce NormalBlending, bloom-safe RGB 
   assert.ok(pointsA instanceof THREE.Points && pointsB instanceof THREE.Points);
 
   const chalkMat = pointsA.material as THREE.ShaderMaterial;
-  assert.equal(chalkMat.blending, THREE.NormalBlending, 'TableEffects particles must use NormalBlending (never AdditiveBlending)');
+  assert.equal(
+    chalkMat.blending,
+    THREE.NormalBlending,
+    'TableEffects particles must use NormalBlending (never AdditiveBlending)',
+  );
   assert.notEqual(chalkMat.blending, THREE.AdditiveBlending);
   assert.equal(chalkMat.depthWrite, false);
   assert.equal(chalkMat.transparent, true);
@@ -511,8 +516,12 @@ test('SoundEngine.reset clears transient caches and attachContext stops/disconne
       sampleRate: 48000,
       state: 'running' as AudioContextState,
       destination: {},
-      get currentTime() { return currentTime; },
-      set currentTime(t: number) { currentTime = t; },
+      get currentTime() {
+        return currentTime;
+      },
+      set currentTime(t: number) {
+        currentTime = t;
+      },
       createDynamicsCompressor: () => ({
         threshold: makeParam(),
         knee: makeParam(),
@@ -576,9 +585,15 @@ test('SoundEngine.reset clears transient caches and attachContext stops/disconne
           stopped: 0,
           disconnected: 0,
           connect() {},
-          disconnect() { node.disconnected += 1; },
-          start() { node.started += 1; },
-          stop() { node.stopped += 1; },
+          disconnect() {
+            node.disconnected += 1;
+          },
+          start() {
+            node.started += 1;
+          },
+          stop() {
+            node.stopped += 1;
+          },
         };
         bufferSources.push(node);
         return node;
@@ -587,7 +602,9 @@ test('SoundEngine.reset clears transient caches and attachContext stops/disconne
 
     return {
       ctx: ctx as unknown as BaseAudioContext,
-      setTime(t: number) { currentTime = t; },
+      setTime(t: number) {
+        currentTime = t;
+      },
       bufferSources,
       getOscillatorCount: () => oscillatorCount,
     };

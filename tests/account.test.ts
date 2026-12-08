@@ -203,10 +203,7 @@ test('login normalizes usernames, rejects invalid names, tracks recent users, an
 
   await manager.login('ronnie o');
   assert.equal(manager.getRecentUsers()[0], 'ronnie o');
-  assert.equal(
-    manager.getRecentUsers().filter((u) => u.toLowerCase() === 'ronnie o').length,
-    1,
-  );
+  assert.equal(manager.getRecentUsers().filter((u) => u.toLowerCase() === 'ronnie o').length, 1);
 
   const restoredManager = new AccountManager({ fetchImpl: api.fetchImpl, storage });
   const restored = await restoredManager.restoreSession();
@@ -630,10 +627,7 @@ test('AccountManager handles full Cue Bag loadout updates, shop purchases, stipe
   const tipReshaped = await manager.reshapeTip();
   assert.ok(tipReshaped);
   assert.equal(tipReshaped.profile.economy.tipHealth, 100);
-  assert.equal(
-    tipReshaped.profile.economy.chips,
-    FREE_CLUB_STIPEND_FLOOR - CHALK_REFILL_COST - TIP_RESHAPE_COST,
-  );
+  assert.equal(tipReshaped.profile.economy.chips, FREE_CLUB_STIPEND_FLOOR - CHALK_REFILL_COST - TIP_RESHAPE_COST);
 
   // Verify variant-scoped leaderboard query param and response.
   await manager.recordLocalProgress({
@@ -925,10 +919,7 @@ test('AccountManager renameUsername works offline without leaving duplicate loca
   assert.equal(storage.getItem(ACTIVE_USER_STORAGE_KEY), 'LocalRenamed');
 
   const lb = await manager.fetchLeaderboard('all');
-  assert.deepEqual(
-    lb.entries.map((e) => e.username).sort(),
-    ['LocalA', 'LocalRenamed'],
-  );
+  assert.deepEqual(lb.entries.map((e) => e.username).sort(), ['LocalA', 'LocalRenamed']);
   assert.equal(lb.viewer?.username, 'LocalRenamed');
   assert.equal(lb.viewer?.wins, 1);
 });

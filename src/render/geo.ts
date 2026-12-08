@@ -8,8 +8,12 @@ export function worldUV(g: THREE.BufferGeometry, swap: (x: number, z: number) =>
   const nor = g.getAttribute('normal');
   const uv = new Float32Array(pos.count * 2);
   for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    const ax = Math.abs(nor.getX(i)), ay = Math.abs(nor.getY(i)), az = Math.abs(nor.getZ(i));
+    const x = pos.getX(i),
+      y = pos.getY(i),
+      z = pos.getZ(i);
+    const ax = Math.abs(nor.getX(i)),
+      ay = Math.abs(nor.getY(i)),
+      az = Math.abs(nor.getZ(i));
     const turned = swap(x, z);
     if (ay >= ax && ay >= az) {
       uv[i * 2] = turned ? z : x;
@@ -27,7 +31,11 @@ export function worldUV(g: THREE.BufferGeometry, swap: (x: number, z: number) =>
  * from +z towards +x) and caps both ends.
  */
 export function sweepSector(
-  profile: readonly (readonly [number, number])[], phi0: number, phi1: number, segments: number, smooth: boolean,
+  profile: readonly (readonly [number, number])[],
+  phi0: number,
+  phi1: number,
+  segments: number,
+  smooth: boolean,
 ): THREE.BufferGeometry {
   const m = profile.length;
   const pos: number[] = [];
@@ -48,7 +56,8 @@ export function sweepSector(
   const rMean = profile.reduce((s, p) => s + p[0], 0) / m;
   for (let i = 0; i <= segments; i++) {
     const phi = phi0 + ((phi1 - phi0) * i) / segments;
-    const s = Math.sin(phi), c = Math.cos(phi);
+    const s = Math.sin(phi),
+      c = Math.cos(phi);
     // The seam of the profile is duplicated so that the texture does not wrap backwards across it.
     for (let j = 0; j <= m; j++) {
       const [rho, y] = profile[j % m];
@@ -62,21 +71,28 @@ export function sweepSector(
   const ring = m + 1;
   for (let i = 0; i < segments; i++) {
     for (let j = 0; j < m; j++) {
-      const a = i * ring + j, b = a + 1, d = a + ring, c = d + 1;
+      const a = i * ring + j,
+        b = a + 1,
+        d = a + ring,
+        c = d + 1;
       if (flipSide) idx.push(a, d, b, b, d, c);
       else idx.push(a, b, d, b, c, d);
     }
   }
   if (Math.abs(phi1 - phi0) < 2 * Math.PI - 1e-6) {
     // ShapeUtils.triangulateShape always returns CCW triangles in (rho, y), which map to normal -e_phi.
-    const tris = THREE.ShapeUtils.triangulateShape(profile.map(([r, y]) => new THREE.Vector2(r, y)), []);
+    const tris = THREE.ShapeUtils.triangulateShape(
+      profile.map(([r, y]) => new THREE.Vector2(r, y)),
+      [],
+    );
     const caps: readonly (readonly [number, boolean])[] = [
       [phi0, phi1 < phi0],
       [phi1, phi1 > phi0],
     ];
     for (const [phi, flipCap] of caps) {
       const base = pos.length / 3;
-      const s = Math.sin(phi), c = Math.cos(phi);
+      const s = Math.sin(phi),
+        c = Math.cos(phi);
       for (const [rho, y] of profile) {
         pos.push(rho * s, y, rho * c);
         uv.push(rho / 0.25, y / 0.25);

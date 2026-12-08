@@ -96,7 +96,10 @@ test('collectible cigarette catalog enforces optical depth cap and distinct endu
     assert.ok(brand.smoke.opticalDepth >= 1.0 && brand.smoke.opticalDepth <= MAX_SMOKE_OPTICAL_DEPTH);
     assert.ok(brand.smoke.durationSec >= 9.0 && brand.smoke.durationSec <= 14.0);
     const minTransmittance = Math.exp(-brand.smoke.opticalDepth);
-    assert.ok(minTransmittance >= 0.22 && minTransmittance <= 0.4, `${brand.id} transmittance ${minTransmittance} outside thick-yet-readable band`);
+    assert.ok(
+      minTransmittance >= 0.22 && minTransmittance <= 0.4,
+      `${brand.id} transmittance ${minTransmittance} outside thick-yet-readable band`,
+    );
   }
 });
 
@@ -354,7 +357,15 @@ test('Lobby enforces authoritative smoke/chalk_dust disruption, blocks shooter t
   const a = new Peer();
   const b = new Peer();
 
-  say(lobby, a, { t: 'create', v: PROTOCOL, name: 'Alice', bestOf: 3, setupMode: 'open', shotClockSec: 0, cigaretteId: 'hongtashan' });
+  say(lobby, a, {
+    t: 'create',
+    v: PROTOCOL,
+    name: 'Alice',
+    bestOf: 3,
+    setupMode: 'open',
+    shotClockSec: 0,
+    cigaretteId: 'hongtashan',
+  });
   const made = a.take('room');
   say(lobby, b, { t: 'join', v: PROTOCOL, name: 'Bob', code: made.code, cigaretteId: 'hongtashan' });
   const roomA = a.take('room');
@@ -558,10 +569,7 @@ test('AvatarWorldModel left-arm IK stays connected during smoke & chalk_dust ani
   const aimingPose = solveAvatarKinematics({ ...baseMotion, activity: 'aiming', usingRest: false }, spec);
   avatar.applyPose(aimingPose, { fade: 0, activeEmoteLabel: null, dt: 0.016 });
   assert.equal(cigRoot.visible, true, 'cigarette must remain visible in mouth during aiming/bridging');
-  assert.ok(
-    cigRoot.position.distanceTo(aimingPose.mouthSocketPos) < 1e-5,
-    'aiming cigarette must stay at mouthSocket',
-  );
+  assert.ok(cigRoot.position.distanceTo(aimingPose.mouthSocketPos) < 1e-5, 'aiming cigarette must stay at mouthSocket');
 
   // Smoking animation during exhale (t = 1.30s): arm stays connected & cigarette space-switches to leftHand
   const smokePose = solveAvatarKinematics(
@@ -569,7 +577,7 @@ test('AvatarWorldModel left-arm IK stays connected during smoke & chalk_dust ani
       ...baseMotion,
       activeAction: {
         kind: 'smoke',
-        elapsed: 1.30,
+        elapsed: 1.3,
         duration: 2.35,
         originX: 1.8,
         originY: 0.75,
@@ -667,7 +675,7 @@ test('player-directed smoke aim validation, evaluateSmokePhase curve, and Lobby 
   if (!res.ok) return;
   assert.equal(res.event.playerDirected, true);
   assert.equal(res.event.animDurationSec, SMOKE_ANIM_DURATION_SEC);
-  assert.ok(Math.hypot(res.event.originX - (-2.5), res.event.originZ - 0.4) <= 0.451);
+  assert.ok(Math.hypot(res.event.originX - -2.5, res.event.originZ - 0.4) <= 0.451);
   assert.equal(res.event.originY, 1.35);
   assert.ok(Math.abs(Math.hypot(res.event.dirX, res.event.dirY, res.event.dirZ) - 1) < 1e-5);
   assert.ok(res.event.dirY >= -0.82 && res.event.dirY <= 0.251);
@@ -675,7 +683,7 @@ test('player-directed smoke aim validation, evaluateSmokePhase curve, and Lobby 
 
   const reach = evaluateSmokePhase(0.2);
   const inhale = evaluateSmokePhase(0.55);
-  const exhale = evaluateSmokePhase(1.30);
+  const exhale = evaluateSmokePhase(1.3);
   const done = evaluateSmokePhase(SMOKE_ANIM_DURATION_SEC + 0.1);
   assert.equal(reach.phase, 'reach');
   assert.equal(inhale.phase, 'inhale');
@@ -692,7 +700,15 @@ test('player-directed smoke aim validation, evaluateSmokePhase curve, and Lobby 
   const b = new Peer();
   const specPeer = new Peer();
 
-  say(lobby, a, { t: 'create', v: PROTOCOL, name: 'Alice', bestOf: 3, setupMode: 'open', shotClockSec: 0, cigaretteId: 'hongtashan' });
+  say(lobby, a, {
+    t: 'create',
+    v: PROTOCOL,
+    name: 'Alice',
+    bestOf: 3,
+    setupMode: 'open',
+    shotClockSec: 0,
+    cigaretteId: 'hongtashan',
+  });
   const made = a.take('room');
   say(lobby, b, { t: 'join', v: PROTOCOL, name: 'Bob', code: made.code, cigaretteId: 'hongtashan' });
   const roomB = b.take('room');
@@ -703,7 +719,24 @@ test('player-directed smoke aim validation, evaluateSmokePhase curve, and Lobby 
 
   say(lobby, a, {
     t: 'presence',
-    p: { m: 'standing', x: -2.4, z: 0.2, yaw: 0.3, ey: 0.84, cx: 0, cz: 0, dx: 0.95, dz: 0.3, el: 0.04, oa: 0, ob: 0, pull: 0, lp: -0.32, hg: 'closed-loop', seq: 5 },
+    p: {
+      m: 'standing',
+      x: -2.4,
+      z: 0.2,
+      yaw: 0.3,
+      ey: 0.84,
+      cx: 0,
+      cz: 0,
+      dx: 0.95,
+      dz: 0.3,
+      el: 0.04,
+      oa: 0,
+      ob: 0,
+      pull: 0,
+      lp: -0.32,
+      hg: 'closed-loop',
+      seq: 5,
+    },
   });
   const gotPres = b.take('presence');
   assert.equal(gotPres.p.lp, -0.32);
@@ -712,7 +745,16 @@ test('player-directed smoke aim validation, evaluateSmokePhase curve, and Lobby 
   say(lobby, nonShooter, {
     t: 'disrupt',
     kind: 'smoke',
-    aim: { originX: -2.1, originY: 0.72, originZ: 0.2, dirX: 0.9, dirY: -0.35, dirZ: -0.1, targetX: 0.1, targetZ: -0.05 },
+    aim: {
+      originX: -2.1,
+      originY: 0.72,
+      originZ: 0.2,
+      dirX: 0.9,
+      dirY: -0.35,
+      dirZ: -0.1,
+      targetX: 0.1,
+      targetZ: -0.05,
+    },
   });
   nonShooter.take('disrupt');
   say(lobby, nonShooter, { t: 'emote', emote: 'applaud' });
@@ -760,7 +802,7 @@ test('ballistic smoke blow carries particles across full 12ft table onto target 
   assert.equal(res.ok, true);
   if (!res.ok) return;
   assert.ok(Math.abs(res.event.targetX - 0.8) < 0.06, `targetX=${res.event.targetX} reaches across table`);
-  assert.ok(Math.abs(res.event.targetZ - (-0.1)) < 0.06, `targetZ=${res.event.targetZ} reaches across table`);
+  assert.ok(Math.abs(res.event.targetZ - -0.1) < 0.06, `targetZ=${res.event.targetZ} reaches across table`);
 
   const fx = new DisruptionEffects();
   fx.spawnSmokePlume(res.event, 'open');
@@ -782,7 +824,10 @@ test('ballistic smoke blow carries particles across full 12ft table onto target 
       onTarget++;
     }
   }
-  assert.ok(onTarget / landed.length >= 0.85, `expected >=85% landed on target balls, got ${onTarget}/${landed.length}`);
+  assert.ok(
+    onTarget / landed.length >= 0.85,
+    `expected >=85% landed on target balls, got ${onTarget}/${landed.length}`,
+  );
   fx.dispose();
 });
 
@@ -1069,15 +1114,25 @@ test('LocalSession gives player a multi-second AI aiming window, pauses on smoke
       t.mock.timers.tick(AI_POSE_TICK_MS);
     }
     assert.ok(aiActivities.length >= 4);
-    assert.ok(aiActivities.every((m) => m === 'aiming'), 'AI starts in aiming rather than immediately feathering');
+    assert.ok(
+      aiActivities.every((m) => m === 'aiming'),
+      'AI starts in aiming rather than immediately feathering',
+    );
 
-    const ok = session.disrupt('smoke', undefined, undefined, {
-      cueX: session.state.xz[0],
-      cueZ: session.state.xz[1],
-      dirX: 1,
-      dirZ: 0,
-      active: true,
-    }, 0, 'aiming');
+    const ok = session.disrupt(
+      'smoke',
+      undefined,
+      undefined,
+      {
+        cueX: session.state.xz[0],
+        cueZ: session.state.xz[1],
+        dirX: 1,
+        dirZ: 0,
+        active: true,
+      },
+      0,
+      'aiming',
+    );
     assert.equal(ok, true, 'smoke disruption must succeed while AI is aiming');
     assert.equal(disruptEvents, 1);
 
@@ -1085,20 +1140,30 @@ test('LocalSession gives player a multi-second AI aiming window, pauses on smoke
       t.mock.timers.tick(AI_POSE_TICK_MS);
     }
     assert.equal(lastAiCmd, null, 'AI must hold before shooting so smoke exhale visibly lands');
-    assert.ok(aiActivities.every((m) => m === 'aiming'), 'AI stays in aiming during single-use smoke hold');
+    assert.ok(
+      aiActivities.every((m) => m === 'aiming'),
+      'AI stays in aiming during single-use smoke hold',
+    );
 
     for (let i = 0; i < AI_DISRUPT_HOLD_TICKS + 1; i++) {
       t.mock.timers.tick(AI_POSE_TICK_MS);
     }
     assert.equal(aiActivities.at(-1), 'feathering', 'AI enters feathering right before strike');
 
-    const blocked = session.disrupt('chalk_dust', undefined, undefined, {
-      cueX: session.state.xz[0],
-      cueZ: session.state.xz[1],
-      dirX: 1,
-      dirZ: 0,
-      active: true,
-    }, 0, 'feathering');
+    const blocked = session.disrupt(
+      'chalk_dust',
+      undefined,
+      undefined,
+      {
+        cueX: session.state.xz[0],
+        cueZ: session.state.xz[1],
+        dirX: 1,
+        dirZ: 0,
+        active: true,
+      },
+      0,
+      'feathering',
+    );
     assert.equal(blocked, false);
     assert.equal(rejectReasons.at(-1), 'phase_locked');
 
@@ -1183,7 +1248,15 @@ test('validateAndConsumeDisruption enforces smoke aim origin bounds when actorPo
   const lobby = new Lobby(() => clock.now);
   const a = new Peer();
   const b = new Peer();
-  say(lobby, a, { t: 'create', v: PROTOCOL, name: 'Alice', bestOf: 3, setupMode: 'open', shotClockSec: 0, cigaretteId: 'hongtashan' });
+  say(lobby, a, {
+    t: 'create',
+    v: PROTOCOL,
+    name: 'Alice',
+    bestOf: 3,
+    setupMode: 'open',
+    shotClockSec: 0,
+    cigaretteId: 'hongtashan',
+  });
   const made = a.take('room');
   say(lobby, b, { t: 'join', v: PROTOCOL, name: 'Bob', code: made.code, cigaretteId: 'hongtashan' });
   const started = a.take('room');

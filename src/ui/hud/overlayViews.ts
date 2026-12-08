@@ -3,12 +3,8 @@ import { canPlayCard, getCardDef } from '../../../shared/cards.ts';
 import { BALL_COLOR, BLACK, YELLOW } from '../../../shared/constants.ts';
 import { getExamDef, getGhostDef, getTourEvent } from '../../../shared/modes.ts';
 import { MAX_PLAYERS, getVariant } from '../../../shared/variants.ts';
-import type { QualityName } from '../../render/engine.ts';
-import {
-  getHelpKeybindingRows,
-  getKeybinding,
-  getKeybindingTooltip,
-} from '../../game/keybindings.ts';
+import type { QualityName } from '../../../shared/renderTypes.ts';
+import { getHelpKeybindingRows, getKeybinding, getKeybindingTooltip } from '../../game/keybindings.ts';
 import { AI_DISRUPTION_LEVELS, MODE_CAPABILITIES } from '../../game/types.ts';
 import {
   AI_DISRUPTION_LABEL_ZH,
@@ -29,11 +25,14 @@ import {
 import type { HudState } from './types.ts';
 
 export function buildHudRootShellHtml(): string {
-  const c8SlotsHtml = Array.from({ length: 7 }, (_, i) =>
-    `<span class="mini-ball hidden" data-c8-slot="${i}"><span></span></span>`,
+  const c8SlotsHtml = Array.from(
+    { length: 7 },
+    (_, i) => `<span class="mini-ball hidden" data-c8-slot="${i}"><span></span></span>`,
   ).join('');
 
-  const chaseCellSlotsHtml = Array.from({ length: MAX_PLAYERS }, (_, i) => `
+  const chaseCellSlotsHtml = Array.from(
+    { length: MAX_PLAYERS },
+    (_, i) => `
     <div class="chase-cell" data-chase-cell="${i}">
       <span class="turn-pip"></span>
       <span class="chase-name"></span>
@@ -41,10 +40,12 @@ export function buildHudRootShellHtml(): string {
       <span class="chase-score"></span>
       <span class="chase-delta hidden"></span>
     </div>
-  `).join('');
+  `,
+  ).join('');
 
-  const chaseBallSlotsHtml = Array.from({ length: 9 }, (_, i) =>
-    `<span class="mini-ball hidden" data-chase-ball="${i}"><span>${i + 1}</span></span>`,
+  const chaseBallSlotsHtml = Array.from(
+    { length: 9 },
+    (_, i) => `<span class="mini-ball hidden" data-chase-ball="${i}"><span>${i + 1}</span></span>`,
   ).join('');
 
   const nomBtnsHtml = Array.from({ length: BLACK - YELLOW + 1 }, (_, idx) => {
@@ -262,10 +263,7 @@ export function buildHudRootShellHtml(): string {
   `;
 }
 
-export function renderCardHudParts(
-  st: HudState,
-  localSeat: number,
-): { statusHtml: string; handHtml: string } {
+export function renderCardHudParts(st: HudState, localSeat: number): { statusHtml: string; handHtml: string } {
   const g = st.game!;
   const cs = g.cardState!;
 
@@ -323,10 +321,7 @@ export function renderHelpPopoverHtml(st: HudState, touchUi: boolean): string {
   const spec = getVariant(variant);
   const renderKeyboardRows = (role: 'player' | 'spectator'): string =>
     getHelpKeybindingRows(role)
-      .map(
-        (row) =>
-          `<span class="kbd">${escapeHtml(row.kbdLabel)}</span><span>${escapeHtml(row.helpDesc)}</span>`,
-      )
+      .map((row) => `<span class="kbd">${escapeHtml(row.kbdLabel)}</span><span>${escapeHtml(row.helpDesc)}</span>`)
       .join('');
   const controlsHtml =
     st.role === 'spectator'

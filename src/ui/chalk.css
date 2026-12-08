@@ -46,7 +46,7 @@
   animation: chalkBoostPulse 340ms ease-out 1;
 }
 
-.hud-stage[data-declutter="focus"] .action-dock > .chalk-btn.chalk-active {
+.hud-stage[data-declutter='focus'] .action-dock > .chalk-btn.chalk-active {
   opacity: 1;
 }
 
@@ -78,7 +78,9 @@
 }
 
 .spin-safe {
-  transition: inset 140ms ease, border-color 160ms ease;
+  transition:
+    inset 140ms ease,
+    border-color 160ms ease;
 }
 
 .spin-safe.chalk-low {

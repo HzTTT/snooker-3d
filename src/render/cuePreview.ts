@@ -28,7 +28,7 @@ export interface CuePreviewFrustum {
 
 export const PREVIEW_CAMERA_POS = [0, 0.16, 1.55] as const;
 export const PREVIEW_RADIAL_SCALE = 3.0;
-export const PREVIEW_TONE_EXPOSURE = 1.08;
+const PREVIEW_TONE_EXPOSURE = 1.08;
 
 const STUDIO_WALL_COLOR = 0x0d1014;
 
@@ -97,12 +97,7 @@ export function computeCuePreviewRollAngle(
   }
 }
 
-export function flipRgbaRowsVertically(
-  src: Uint8Array,
-  dst: Uint8ClampedArray,
-  width: number,
-  height: number,
-): void {
+export function flipRgbaRowsVertically(src: Uint8Array, dst: Uint8ClampedArray, width: number, height: number): void {
   const rowBytes = width * 4;
   for (let y = 0; y < height; y++) {
     const srcOff = (height - 1 - y) * rowBytes;
@@ -113,15 +108,13 @@ export function flipRgbaRowsVertically(
 
 function rrtAndOdtFitChannel(v: number): number {
   const a = v * (v + 0.0245786) - 0.000090537;
-  const b = v * (0.983729 * v + 0.4329510) + 0.238081;
+  const b = v * (0.983729 * v + 0.432951) + 0.238081;
   return a / b;
 }
 
 function linearToSrgbChannel(c: number): number {
   const clamped = c <= 0 ? 0 : c >= 1 ? 1 : c;
-  return clamped <= 0.0031308
-    ? 12.92 * clamped
-    : 1.055 * (clamped ** (1 / 2.4)) - 0.055;
+  return clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * clamped ** (1 / 2.4) - 0.055;
 }
 
 /**
@@ -145,8 +138,8 @@ export function acesFilmicTonemapAndSrgb(
   const lb = Math.max(0, b * invA) * scale;
 
   const ir = 0.59719 * lr + 0.35458 * lg + 0.04823 * lb;
-  const ig = 0.07600 * lr + 0.90834 * lg + 0.01566 * lb;
-  const ib = 0.02840 * lr + 0.13383 * lg + 0.83777 * lb;
+  const ig = 0.076 * lr + 0.90834 * lg + 0.01566 * lb;
+  const ib = 0.0284 * lr + 0.13383 * lg + 0.83777 * lb;
 
   const fr = rrtAndOdtFitChannel(ir);
   const fg = rrtAndOdtFitChannel(ig);
@@ -156,12 +149,7 @@ export function acesFilmicTonemapAndSrgb(
   const og = Math.min(1, Math.max(0, -0.10208 * fr + 1.10813 * fg - 0.00605 * fb));
   const ob = Math.min(1, Math.max(0, -0.00327 * fr - 0.07276 * fg + 1.07602 * fb));
 
-  return [
-    linearToSrgbChannel(or),
-    linearToSrgbChannel(og),
-    linearToSrgbChannel(ob),
-    alpha,
-  ];
+  return [linearToSrgbChannel(or), linearToSrgbChannel(og), linearToSrgbChannel(ob), alpha];
 }
 
 const TONEMAP_VERT = /* glsl */ `

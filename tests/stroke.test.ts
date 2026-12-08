@@ -1,12 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  FeatherMotion,
-  SHIFT_PULL_REST_PULL,
-  ShiftPullStroke,
-  StrokeMotion,
-} from '../src/game/stroke.ts';
+import { FeatherMotion, SHIFT_PULL_REST_PULL, ShiftPullStroke, StrokeMotion } from '../src/game/stroke.ts';
 import type { StrokeFrame, StrokeStage } from '../src/game/stroke.ts';
 
 function runMotion(motion: StrokeMotion, dt = 1 / 60): StrokeFrame[] {

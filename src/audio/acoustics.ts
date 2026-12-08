@@ -1,12 +1,19 @@
 import {
-  EV_BALL, EV_BOUNCE, EV_CUSHION, EV_MISCUE, EV_OFF, EV_POCKET, EV_POT, EV_STRIKE,
+  EV_BALL,
+  EV_BOUNCE,
+  EV_CUSHION,
+  EV_MISCUE,
+  EV_OFF,
+  EV_POCKET,
+  EV_POT,
+  EV_STRIKE,
 } from '../../shared/physics.ts';
 import type { PocketSurface, SimEvent } from '../../shared/physics.ts';
 import type { GameVariant } from '../../shared/variants.ts';
 
 export type TableAudioStyle = 'snooker' | 'chinese8' | 'pool';
 
-export interface TableAudioProfile {
+interface TableAudioProfile {
   readonly ballPitchScale: number;
   readonly railBodyHz: number;
   readonly railDamping: number;
@@ -28,10 +35,10 @@ export interface AudioEventContext {
   readonly clusterIndex?: number;
 }
 
-export type ToneWave = 'sine' | 'triangle' | 'sawtooth';
+type ToneWave = 'sine' | 'triangle' | 'sawtooth';
 export type NoiseFilterType = 'bandpass' | 'highpass' | 'lowpass';
 
-export interface ToneGrain {
+interface ToneGrain {
   readonly delay: number;
   readonly wave: ToneWave;
   readonly freqStart: number;
@@ -43,7 +50,7 @@ export interface ToneGrain {
   readonly wetSend: number;
 }
 
-export interface NoiseGrain {
+interface NoiseGrain {
   readonly delay: number;
   readonly filterType: NoiseFilterType;
   readonly freqStart: number;
@@ -123,12 +130,7 @@ function computeDuration(tones: readonly ToneGrain[], noises: readonly NoiseGrai
   return maxEnd;
 }
 
-export function planBallClack(
-  speed: number,
-  ctx: AudioEventContext = {},
-  jitter01 = 0.5,
-  tanSpeed = 0,
-): AcousticPlan {
+export function planBallClack(speed: number, ctx: AudioEventContext = {}, jitter01 = 0.5, tanSpeed = 0): AcousticPlan {
   const profile = TABLE_AUDIO_PROFILES[ctx.tableStyle ?? 'snooker'];
   const v = clamp(speed, 0.03, 8.5);
   const u01 = clamp(v / 5.2, 0, 1);
@@ -147,7 +149,7 @@ export function planBallClack(
       freqStart: (560 + 520 * u01) * pitch,
       freqEnd: (340 + 230 * u01) * pitch,
       freqRampDur: 0.009,
-      attack: 0.0014 - 0.0010 * u01,
+      attack: 0.0014 - 0.001 * u01,
       decay: 0.014 - 0.004 * u01,
       gain: g * (0.58 - 0.44 * Math.pow(u01, 0.85)) * (1 - 0.22 * glance),
       wetSend: 0.12 + 0.16 * u01,
@@ -159,9 +161,9 @@ export function planBallClack(
       freqEnd: 2860 * pitch,
       freqRampDur: 0.0045,
       attack: 0.0009 - 0.00065 * u01,
-      decay: 0.015 + 0.010 * u01,
+      decay: 0.015 + 0.01 * u01,
       gain: g * (0.14 + 0.44 * Math.pow(u01, 0.82)),
-      wetSend: 0.24 + 0.30 * bright,
+      wetSend: 0.24 + 0.3 * bright,
     },
     {
       delay: 0,
@@ -170,7 +172,7 @@ export function planBallClack(
       freqEnd: 4820 * pitch * stiffLift,
       freqRampDur: 0.0035,
       attack: 0.00055 - 0.00038 * u01,
-      decay: 0.010 + 0.006 * u01,
+      decay: 0.01 + 0.006 * u01,
       gain: g * (0.015 + 0.38 * Math.pow(u01, 1.12)),
       wetSend: 0.28 + 0.34 * bright,
     },
@@ -183,7 +185,7 @@ export function planBallClack(
       attack: 0.00035 - 0.0002 * u01,
       decay: 0.0065 + 0.004 * bright,
       gain: g * (0.004 + 0.29 * Math.pow(u01, 1.55)),
-      wetSend: 0.30 + 0.36 * bright,
+      wetSend: 0.3 + 0.36 * bright,
     },
   ];
 
@@ -214,7 +216,7 @@ export function planBallClack(
       Q: 1.45 + 0.75 * bright,
       attack: 0.0006 - 0.00046 * u01,
       decay: 0.0052 - 0.0026 * u01,
-      gain: g * (0.18 + 0.50 * Math.pow(u01, 0.92)),
+      gain: g * (0.18 + 0.5 * Math.pow(u01, 0.92)),
       wetSend: 0.22 + 0.36 * bright,
     },
   ];
@@ -243,12 +245,7 @@ export function planBallClack(
   };
 }
 
-export function planCushion(
-  speed: number,
-  ctx: AudioEventContext = {},
-  jitter01 = 0.5,
-  tanSpeed = 0,
-): AcousticPlan {
+export function planCushion(speed: number, ctx: AudioEventContext = {}, jitter01 = 0.5, tanSpeed = 0): AcousticPlan {
   const profile = TABLE_AUDIO_PROFILES[ctx.tableStyle ?? 'snooker'];
   const v = clamp(speed, 0.03, 7.5);
   const u01 = clamp(v / 4.4, 0, 1);
@@ -267,7 +264,7 @@ export function planCushion(
       freqEnd: (52 + 24 * u01) * pitch,
       freqRampDur: (0.062 - 0.022 * u01) / damp,
       attack: 0.0075 - 0.006 * u01,
-      decay: (0.072 - 0.020 * u01) / damp,
+      decay: (0.072 - 0.02 * u01) / damp,
       gain: amp * (0.64 + 0.14 * u01),
       wetSend: 0.08 + 0.14 * u01,
     },
@@ -295,8 +292,8 @@ export function planCushion(
     },
   ];
 
-  if (u01 > 0.20) {
-    const snapNorm = clamp((u01 - 0.20) / 0.80, 0, 1);
+  if (u01 > 0.2) {
+    const snapNorm = clamp((u01 - 0.2) / 0.8, 0, 1);
     tones.push({
       delay: 0,
       wave: 'sine',
@@ -374,7 +371,7 @@ export function planPocketHit(
         freqEnd: 82 * pitch,
         freqRampDur: 0.034,
         attack: 0.003 - 0.002 * u01,
-        decay: 0.042 - 0.010 * u01,
+        decay: 0.042 - 0.01 * u01,
         gain: amp * 0.54,
         wetSend: 0.15 + 0.18 * u01,
       },
@@ -433,7 +430,7 @@ export function planPocketHit(
         freqEnd: (2620 + 860 * u01) * pitch,
         freqRampDur: 0.008,
         attack: 0.0003,
-        decay: 0.010,
+        decay: 0.01,
         gain: amp * (0.06 + 0.22 * bright),
         wetSend: 0.3 + 0.28 * bright,
       },
@@ -458,7 +455,7 @@ export function planPocketHit(
       freqEnd: 74 * pitch,
       freqRampDur: 0.044,
       attack: 0.0035 - 0.0024 * u01,
-      decay: 0.050 - 0.012 * u01,
+      decay: 0.05 - 0.012 * u01,
       gain: amp * 0.54,
       wetSend: 0.14 + 0.18 * u01,
     });
@@ -511,17 +508,11 @@ export function planPocketHit(
   };
 }
 
-export function planPotDrop(
-  speed: number,
-  ctx: AudioEventContext = {},
-  jitter01 = 0.5,
-): AcousticPlan {
+export function planPotDrop(speed: number, ctx: AudioEventContext = {}, jitter01 = 0.5): AcousticPlan {
   const profile = TABLE_AUDIO_PROFILES[ctx.tableStyle ?? 'snooker'];
   const priorImpact = Math.max(0, ctx.pocketImpactSpeed ?? 0);
   const rawSpeed = clamp(speed, 0.15, 7.5);
-  const effSpeed = priorImpact > 0
-    ? Math.max(rawSpeed, rawSpeed * 0.55 + priorImpact * 0.65)
-    : rawSpeed;
+  const effSpeed = priorImpact > 0 ? Math.max(rawSpeed, rawSpeed * 0.55 + priorImpact * 0.65) : rawSpeed;
   const u01 = clamp((effSpeed - 0.25) / 4.0, 0, 1);
   const bright = Math.pow(u01, 1.35);
   const amp = clamp(0.16 + Math.pow(u01, 0.85) * 0.74, 0.16, 0.92);
@@ -559,7 +550,7 @@ export function planPotDrop(
       attack: 0.0028 - 0.0021 * slapNorm,
       decay: 0.032 - 0.009 * slapNorm,
       gain: slapGain,
-      wetSend: 0.22 + 0.30 * bright,
+      wetSend: 0.22 + 0.3 * bright,
     });
   }
 
@@ -585,7 +576,7 @@ export function planPotDrop(
         freqRampDur: 0.024,
         attack: 0.001,
         decay: 0.024,
-        gain: amp * 0.10 * brassGain,
+        gain: amp * 0.1 * brassGain,
         wetSend: 0.32 + 0.24 * bright,
       },
     );
@@ -606,11 +597,11 @@ export function planPotDrop(
         wetSend: 0.3 + 0.25 * bright,
       },
       {
-        delay: 0.020,
+        delay: 0.02,
         wave: 'sine',
         freqStart: (2850 + 1100 * bright) * pitch,
         freqEnd: (2620 + 920 * bright) * pitch,
-        freqRampDur: 0.010,
+        freqRampDur: 0.01,
         attack: 0.0004,
         decay: 0.012,
         gain: amp * 0.18 * rattle,
@@ -631,17 +622,17 @@ export function planPotDrop(
     });
   }
 
-  const dropDelay = 0.070 - 0.034 * u01;
+  const dropDelay = 0.07 - 0.034 * u01;
   tones.push({
     delay: dropDelay,
     wave: 'triangle',
     freqStart: (136 + 118 * u01) * profile.pocketDropPitch * pitch,
     freqEnd: (62 + 22 * u01) * profile.pocketDropPitch * pitch,
     freqRampDur: 0.056,
-    attack: 0.010 - 0.0075 * u01,
+    attack: 0.01 - 0.0075 * u01,
     decay: 0.068 + 0.018 * (1 - profile.netMuffle),
     gain: amp * (0.34 + 0.24 * u01) * (1 - 0.16 * profile.netMuffle * (1 - u01)),
-    wetSend: 0.16 + 0.20 * u01,
+    wetSend: 0.16 + 0.2 * u01,
   });
   noises.push({
     delay: dropDelay,
@@ -691,7 +682,7 @@ export function planPotDrop(
       Q: 1.5,
       attack: 0.003,
       decay: 0.042,
-      gain: amp * 0.20 * trayGain,
+      gain: amp * 0.2 * trayGain,
       wetSend: 0.22 + 0.2 * bright,
     });
   }
@@ -731,11 +722,7 @@ export function planPotDrop(
   };
 }
 
-export function planStrike(
-  speed: number,
-  ctx: AudioEventContext = {},
-  jitter01 = 0.5,
-): AcousticPlan {
+export function planStrike(speed: number, ctx: AudioEventContext = {}, jitter01 = 0.5): AcousticPlan {
   const v = clamp(speed, 0.1, 9.0);
   const u01 = clamp(v / 6.2, 0, 1);
   const bright = Math.pow(u01, 1.32);
@@ -773,10 +760,7 @@ export function planStrike(
   ];
 
   const chestGain =
-    amp *
-    (0.16 * (1 - 0.78 * topAmt) + 0.44 * drawAmt + 0.24 * elevAmt) *
-    (0.32 + 0.68 * u01) *
-    (1 - 0.35 * dryness);
+    amp * (0.16 * (1 - 0.78 * topAmt) + 0.44 * drawAmt + 0.24 * elevAmt) * (0.32 + 0.68 * u01) * (1 - 0.35 * dryness);
   if (chestGain > 0.015) {
     tones.push({
       delay: 0,
@@ -787,7 +771,7 @@ export function planStrike(
       attack: 0.0026 - 0.0017 * u01,
       decay: 0.036 + 0.009 * drawAmt,
       gain: chestGain,
-      wetSend: 0.10 + 0.12 * u01,
+      wetSend: 0.1 + 0.12 * u01,
     });
   }
 
@@ -801,8 +785,8 @@ export function planStrike(
     freqRampDur: 0.016 - 0.004 * topAmt,
     attack: 0.0012 - 0.0008 * u01,
     decay: 0.018 - 0.005 * topAmt,
-    gain: amp * (0.11 + 0.20 * u01) * (1 + 0.42 * topAmt - 0.12 * drawAmt),
-    wetSend: 0.20 + 0.24 * bright,
+    gain: amp * (0.11 + 0.2 * u01) * (1 + 0.42 * topAmt - 0.12 * drawAmt),
+    wetSend: 0.2 + 0.24 * bright,
   });
 
   if (sideAmt > 0.15) {
@@ -829,14 +813,10 @@ export function planStrike(
     attack: 0.00045 - 0.0003 * u01,
     decay: 0.007 + 0.0045 * u01,
     gain: amp * (0.025 + 0.18 * bright + 0.14 * topAmt * (0.32 + 0.68 * u01) + 0.14 * dryness),
-    wetSend: 0.26 + 0.30 * bright,
+    wetSend: 0.26 + 0.3 * bright,
   });
 
-  const popHz = clamp(
-    860 + 1480 * Math.pow(u01, 1.12) + 980 * topAmt - 220 * drawAmt + 580 * dryness,
-    450,
-    5400,
-  );
+  const popHz = clamp(860 + 1480 * Math.pow(u01, 1.12) + 980 * topAmt - 220 * drawAmt + 580 * dryness, 450, 5400);
   const noises: NoiseGrain[] = [
     {
       delay: 0,
@@ -847,8 +827,8 @@ export function planStrike(
       Q: 1.65 + 0.55 * topAmt + 1.0 * dryness,
       attack: 0.0022 - 0.0017 * u01,
       decay: (0.017 - 0.005 * u01) * (1 - 0.28 * topAmt) * (1 - 0.25 * dryness),
-      gain: amp * (0.30 + 0.38 * Math.pow(u01, 0.95)) * (1 + 0.20 * topAmt),
-      wetSend: 0.20 + 0.28 * bright,
+      gain: amp * (0.3 + 0.38 * Math.pow(u01, 0.95)) * (1 + 0.2 * topAmt),
+      wetSend: 0.2 + 0.28 * bright,
     },
   ];
 
@@ -864,7 +844,7 @@ export function planStrike(
         Q: 2.5 + 1.0 * drawAmt,
         attack: 0.0032,
         decay: 0.018 + 0.015 * u01 * drawAmt,
-        gain: amp * drawAmt * (0.10 + 0.68 * zipScale) * (1 - 0.28 * dryness),
+        gain: amp * drawAmt * (0.1 + 0.68 * zipScale) * (1 - 0.28 * dryness),
         wetSend: 0.24 + 0.28 * bright,
       },
       {
@@ -875,7 +855,7 @@ export function planStrike(
         freqRampDur: 0.016,
         Q: 2.6,
         attack: 0.0025,
-        decay: 0.016 + 0.010 * u01,
+        decay: 0.016 + 0.01 * u01,
         gain: amp * drawAmt * 0.44 * Math.pow(u01, 1.18) * (1 - 0.25 * dryness),
         wetSend: 0.26 + 0.24 * bright,
       },
@@ -973,7 +953,7 @@ export function planMiscue(speed: number, jitter01 = 0.5): AcousticPlan {
 export function planBounce(speed: number, jitter01 = 0.5): AcousticPlan {
   const v = clamp(speed, 0.05, 6.0);
   const u01 = clamp(v / 3.5, 0, 1);
-  const amp = clamp(0.05 + Math.pow(u01, 0.85) * 0.54, 0.05, 0.60);
+  const amp = clamp(0.05 + Math.pow(u01, 0.85) * 0.54, 0.05, 0.6);
   const pitch = 0.96 + clamp(jitter01, 0, 1) * 0.08;
 
   const tones: ToneGrain[] = [
@@ -1011,11 +991,7 @@ export function planBounce(speed: number, jitter01 = 0.5): AcousticPlan {
   };
 }
 
-export function planSimEvent(
-  ev: SimEvent,
-  ctx: AudioEventContext = {},
-  jitter01 = 0.5,
-): AcousticPlan | null {
+export function planSimEvent(ev: SimEvent, ctx: AudioEventContext = {}, jitter01 = 0.5): AcousticPlan | null {
   const mergedCtx: AudioEventContext = {
     ...ctx,
     oa: ctx.oa ?? ev.oa,

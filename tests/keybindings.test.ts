@@ -110,7 +110,17 @@ test('every active KeyboardEvent.code handled in src/game/app(.ts|/*.ts) is regi
     `Active key codes in src/game/app(.ts|/*.ts) missing from KEYBINDINGS: ${undocumented.join(', ')}`,
   );
 
-  for (const required of ['KeyV', 'KeyH', 'KeyB', 'BracketLeft', 'BracketRight', 'Digit1', 'Digit2', 'Digit5', 'Digit9']) {
+  for (const required of [
+    'KeyV',
+    'KeyH',
+    'KeyB',
+    'BracketLeft',
+    'BracketRight',
+    'Digit1',
+    'Digit2',
+    'Digit5',
+    'Digit9',
+  ]) {
     assert.ok(registeredCodes.has(required), `KEYBINDINGS must include ${required}`);
   }
 });
@@ -124,7 +134,10 @@ test('HUD help rows and tooltips derived from KEYBINDINGS include previously dri
   assert.ok(playerLabels.includes('V'), 'player help must document V (overhead alias)');
   assert.ok(playerLabels.includes('H'), 'player help must document H (bridge accessory)');
   assert.ok(playerLabels.includes('B'), 'player help must document B (cue style)');
-  assert.ok(playerLabels.includes('[') && playerLabels.includes(']'), 'player help must document [ / ] disruption keys');
+  assert.ok(
+    playerLabels.includes('[') && playerLabels.includes(']'),
+    'player help must document [ / ] disruption keys',
+  );
   assert.ok(playerLabels.includes('5 - 9'), 'player help must document 5 - 9 emotes including 9 apologize');
 
   assert.ok(spectatorLabels.includes('V'), 'spectator help must include V overhead alias');

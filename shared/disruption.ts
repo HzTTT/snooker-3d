@@ -11,18 +11,18 @@ import { getTableGeometry } from './table.ts';
 import type { TableSpec } from './variants.ts';
 
 export const CHALK_STOCK_INITIAL = 1;
-export const CHALK_TIP_RUB_STOCK_COST = 0.1;
+const CHALK_TIP_RUB_STOCK_COST = 0.1;
 export const CHALK_DUST_STOCK_COST = 0.25;
 export const DISRUPTION_DR_WINDOW_MS = 22_000;
 export const DISRUPTION_ACTION_LOCK_MS = 2400;
 export const SMOKE_ANIM_DURATION_SEC = 2.35;
-export const CHALK_DUST_ANIM_DURATION_SEC = 1.50;
+const CHALK_DUST_ANIM_DURATION_SEC = 1.5;
 export const SMOKE_INHALE_EVENT_SEC = 0.28;
 export const SMOKE_EXHALE_EVENT_SEC = 1.05;
 
 export type DisruptionKind = 'smoke' | 'chalk_dust';
 
-export type SmokePhaseName = 'reach' | 'inhale' | 'exhale' | 'recover' | 'done';
+type SmokePhaseName = 'reach' | 'inhale' | 'exhale' | 'recover' | 'done';
 
 export interface SmokePhaseEval {
   readonly phase: SmokePhaseName;
@@ -100,7 +100,7 @@ export interface DisruptionEvent {
   readonly ts: number;
 }
 
-export type DisruptionRejectReason =
+type DisruptionRejectReason =
   | 'game_over'
   | 'bad_seat'
   | 'shooter_turn'
@@ -112,14 +112,14 @@ export type DisruptionRejectReason =
   | 'no_target'
   | 'invalid_origin';
 
-export interface DisruptionValidationSuccess {
+interface DisruptionValidationSuccess {
   readonly ok: true;
   readonly event: DisruptionEvent;
   readonly nextSeatState: SeatDisruptionState;
   readonly nextDrState: ShooterDrState;
 }
 
-export interface DisruptionValidationFailure {
+interface DisruptionValidationFailure {
   readonly ok: false;
   readonly reason: DisruptionRejectReason;
 }
@@ -178,14 +178,7 @@ export function evaluateSmokePhase(elapsedSec: number): SmokePhaseEval {
 
   const t = elapsedSec;
   const totalT = clamp01(t / SMOKE_ANIM_DURATION_SEC);
-  const phase: SmokePhaseName =
-    t < 0.28
-      ? 'reach'
-      : t < 0.98
-        ? 'inhale'
-        : t < 1.82
-          ? 'exhale'
-          : 'recover';
+  const phase: SmokePhaseName = t < 0.28 ? 'reach' : t < 0.98 ? 'inhale' : t < 1.82 ? 'exhale' : 'recover';
 
   const reachIn = smoothstepRange(t, 0.0, 0.28);
   const pullDown = smoothstepRange(t, 0.94, 1.12);
@@ -195,7 +188,7 @@ export function evaluateSmokePhase(elapsedSec: number): SmokePhaseEval {
   const handToMouthWeight = clamp01(reachIn * (1 - pullDown) + returnUp * (1 - lowerIdle));
   const handLowerHoldWeight = clamp01(pullDown * (1 - returnUp));
 
-  const cigTakeOut = smoothstepRange(t, 0.90, 1.04);
+  const cigTakeOut = smoothstepRange(t, 0.9, 1.04);
   const cigPutBack = smoothstepRange(t, 1.82, 2.08);
   const cigInHandWeight = clamp01(cigTakeOut * (1 - cigPutBack));
 
@@ -203,7 +196,7 @@ export function evaluateSmokePhase(elapsedSec: number): SmokePhaseEval {
   const glowDown = smoothstepRange(t, 0.96, 1.24);
   const inhaleGlow = clamp01(glowUp * (1 - glowDown));
 
-  const exhaleIn = smoothstepRange(t, 1.00, 1.18);
+  const exhaleIn = smoothstepRange(t, 1.0, 1.18);
   const exhaleOut = smoothstepRange(t, 1.74, 1.98);
   const exhaleWeight = clamp01(exhaleIn * (1 - exhaleOut));
 
@@ -242,7 +235,7 @@ export function parseSmokeAimTarget(raw: unknown): SmokeAimTarget | null {
   };
 }
 
-export function quantizeChalkStock(v: number): number {
+function quantizeChalkStock(v: number): number {
   return Math.round(clamp01(v) * 1000) / 1000;
 }
 
@@ -265,10 +258,7 @@ export function canDustChalk(stock: number | undefined): boolean {
   return cur + 1e-6 >= CHALK_DUST_STOCK_COST;
 }
 
-export function createSeatDisruptionState(
-  cigaretteId: CigaretteBrandId,
-  setupMode: SetupMode,
-): SeatDisruptionState {
+export function createSeatDisruptionState(cigaretteId: CigaretteBrandId, setupMode: SetupMode): SeatDisruptionState {
   const brand = getCigaretteBrand(cigaretteId);
   const spec = resolveEffectiveCigaretteSpec(brand.id, setupMode);
   return {
@@ -314,11 +304,7 @@ export function createInitialDrState(shooterSeat = 0): ShooterDrState {
   };
 }
 
-export function computeDrScale(
-  drState: ShooterDrState,
-  shooterSeat: number,
-  nowMs: number,
-): number {
+function computeDrScale(drState: ShooterDrState, shooterSeat: number, nowMs: number): number {
   if (drState.shooterSeat !== shooterSeat || nowMs >= drState.resetAt || drState.recentCount <= 0) {
     return 1.0;
   }
@@ -326,11 +312,7 @@ export function computeDrScale(
   return 0;
 }
 
-function advanceDrState(
-  drState: ShooterDrState,
-  shooterSeat: number,
-  nowMs: number,
-): ShooterDrState {
+function advanceDrState(drState: ShooterDrState, shooterSeat: number, nowMs: number): ShooterDrState {
   const active = drState.shooterSeat === shooterSeat && nowMs < drState.resetAt;
   const nextCount = active ? drState.recentCount + 1 : 1;
   return {
@@ -340,12 +322,7 @@ function advanceDrState(
   };
 }
 
-export function clampStandOutsideTable(
-  x: number,
-  z: number,
-  spec: TableSpec,
-  margin = STAND_TABLE_MARGIN,
-): [number, number] {
+function clampStandOutsideTable(x: number, z: number, spec: TableSpec, margin = STAND_TABLE_MARGIN): [number, number] {
   const limX = ROOM_HX - ROOM_WALL_MARGIN;
   const limZ = ROOM_HZ - ROOM_WALL_MARGIN;
   let cx = clamp(Number.isFinite(x) ? x : 0, -limX, limX);
@@ -635,9 +612,7 @@ export interface ValidateDisruptionParams {
   readonly actorPos?: readonly [number, number];
 }
 
-export function validateAndConsumeDisruption(
-  params: ValidateDisruptionParams,
-): DisruptionValidationResult {
+export function validateAndConsumeDisruption(params: ValidateDisruptionParams): DisruptionValidationResult {
   const {
     seat,
     kind,
@@ -723,10 +698,7 @@ export function validateAndConsumeDisruption(
   const seed = ((nowMs | 0) ^ ((seat + 1) * 0x9e3779b9) ^ (puffIndex * 0x85ebca6b)) >>> 0;
 
   if (kind === 'smoke') {
-    const opticalDepthCap = Math.min(
-      MAX_SMOKE_OPTICAL_DEPTH,
-      effSpec.opticalDepth * drScale,
-    );
+    const opticalDepthCap = Math.min(MAX_SMOKE_OPTICAL_DEPTH, effSpec.opticalDepth * drScale);
     const durationSec = effSpec.durationSec * (drScale < 1 ? 0.78 : 1);
 
     if (aim) {
@@ -736,18 +708,12 @@ export function validateAndConsumeDisruption(
         const dActor = Math.hypot(originX - ax, originZ - az);
         if (dActor > 0.45 && dActor > 1e-6) {
           const s = 0.45 / dActor;
-          [originX, originZ] = clampStandOutsideTable(
-            ax + (originX - ax) * s,
-            az + (originZ - az) * s,
-            spec,
-            0.16,
-          );
+          [originX, originZ] = clampStandOutsideTable(ax + (originX - ax) * s, az + (originZ - az) * s, spec, 0.16);
         }
       } else {
         const limX = ROOM_HX - ROOM_WALL_MARGIN;
         const limZ = ROOM_HZ - ROOM_WALL_MARGIN;
-        const outOfRoom =
-          Math.abs(aim.originX) > limX + 0.1 || Math.abs(aim.originZ) > limZ + 0.1;
+        const outOfRoom = Math.abs(aim.originX) > limX + 0.1 || Math.abs(aim.originZ) > limZ + 0.1;
         const insideTable =
           Math.abs(aim.originX) < spec.hl + spec.tableOut * 0.5 &&
           Math.abs(aim.originZ) < spec.hw + spec.tableOut * 0.5;
@@ -778,7 +744,7 @@ export function validateAndConsumeDisruption(
       const nDirZ = dirZ / dLen;
 
       const projDist = (aim.targetX - originX) * ux + (aim.targetZ - originZ) * uz;
-      const reach = clamp(Number.isFinite(projDist) ? projDist : 1.5, 0.45, 4.80);
+      const reach = clamp(Number.isFinite(projDist) ? projDist : 1.5, 0.45, 4.8);
       const maxTblX = Math.min(ROOM_HX - 0.2, spec.hl + 0.08);
       const maxTblZ = Math.min(ROOM_HZ - 0.2, spec.hw + 0.08);
       const targetX = clamp(originX + ux * reach, -maxTblX, maxTblX);

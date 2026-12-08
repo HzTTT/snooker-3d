@@ -16,12 +16,7 @@ import {
   resolveShotPhysics,
   resolveTableSpec,
 } from '../../shared/equipment.ts';
-import type {
-  CueMaintenanceState,
-  CuePhysicsProfile,
-  SetupMode,
-  TableTierId,
-} from '../../shared/equipment.ts';
+import type { CueMaintenanceState, CuePhysicsProfile, SetupMode, TableTierId } from '../../shared/equipment.ts';
 import type { EtiquetteResolutionEvent } from '../../shared/etiquette.ts';
 import { MIN_CUE_SPEED } from '../../shared/match.ts';
 import type { ShotCmd, ShotResult } from '../../shared/match.ts';
@@ -67,7 +62,7 @@ import type { ViewportProfile } from '../ui/viewport.ts';
 import { AccountManager, hasNewlyUnlocked } from './account.ts';
 import { AvatarMotionController } from './avatarMotion.ts';
 import type { ResolvedSeatMotion } from './avatarMotion.ts';
-import type { BridgePlacement, BridgePosture, RestPreference } from './bridge.ts';
+import type { BridgePlacement, BridgePosture, RestPreference } from '../../shared/bridge.ts';
 import { CameraRig } from './camera.ts';
 import { ChalkMotion } from './chalkMotion.ts';
 import { DisruptionController } from './disruptionController.ts';
@@ -84,7 +79,7 @@ import {
   renameSavedOnlineSeat,
 } from './session.ts';
 import type { GameSession, OnlineConnectAction, SessionCallbacks } from './session.ts';
-import type { SightlineQuery } from './smartZones.ts';
+import type { SightlineQuery } from '../../shared/smartZones.ts';
 import { FeatherMotion, ShiftPullStroke } from './stroke.ts';
 import { CanvasGestureController } from './touchInput.ts';
 import type { PointerContext } from './touchInput.ts';
@@ -273,14 +268,8 @@ export class SnookerApp {
     { length: MAX_AVATAR_SEATS },
     () => undefined,
   );
-  private readonly lastAvatarActivity: (AvatarActivity | null)[] = Array.from(
-    { length: MAX_AVATAR_SEATS },
-    () => null,
-  );
-  private readonly lastAvatarEmote: (EmoteId | null)[] = Array.from(
-    { length: MAX_AVATAR_SEATS },
-    () => null,
-  );
+  private readonly lastAvatarActivity: (AvatarActivity | null)[] = Array.from({ length: MAX_AVATAR_SEATS }, () => null);
+  private readonly lastAvatarEmote: (EmoteId | null)[] = Array.from({ length: MAX_AVATAR_SEATS }, () => null);
   private readonly seatHasNativePresence = new Set<number>();
   private lastResolvedAvatars: readonly ResolvedSeatMotion[] = [];
   private lastAvatarFades: number[] = [];
@@ -856,24 +845,13 @@ export class SnookerApp {
     const sight = this.currentDisruptionSightline();
     const shooterSeat = this.game.turn;
     const shooterMotion = this.lastResolvedAvatars.find((r) => r.seat === shooterSeat);
-    const shooterActivity =
-      shooterSeat === this.seat && this.feather.active
-        ? 'feathering'
-        : shooterMotion?.activity;
+    const shooterActivity = shooterSeat === this.seat && this.feather.active ? 'feathering' : shooterMotion?.activity;
     const actorSeat = this.seat ?? 0;
 
     this.smokeAimActive = false;
     this.stage.disruption.setSmokeReticle(null);
     this.disruption.startPredictedSmoke(actorSeat, performance.now() / 1000, this.avatarMotion, aim);
-    const ok = this.session.disrupt(
-      'smoke',
-      undefined,
-      undefined,
-      sight,
-      actorSeat,
-      shooterActivity,
-      aim,
-    );
+    const ok = this.session.disrupt('smoke', undefined, undefined, sight, actorSeat, shooterActivity, aim);
     if (!ok) {
       this.disruption.cancelPredictedSmoke(actorSeat, this.avatarMotion);
     }
@@ -911,13 +889,9 @@ export class SnookerApp {
     const sight = this.currentDisruptionSightline();
     const shooterSeat = this.game.turn;
     const shooterMotion = this.lastResolvedAvatars.find((r) => r.seat === shooterSeat);
-    const shooterActivity =
-      shooterSeat === this.seat && this.feather.active
-        ? 'feathering'
-        : shooterMotion?.activity;
+    const shooterActivity = shooterSeat === this.seat && this.feather.active ? 'feathering' : shooterMotion?.activity;
     const actorSeat = this.seat ?? 0;
-    const preferredBall =
-      this.hoveredBall > CUE && this.game.on[this.hoveredBall] ? this.hoveredBall : undefined;
+    const preferredBall = this.hoveredBall > CUE && this.game.on[this.hoveredBall] ? this.hoveredBall : undefined;
     return this.session.disrupt(kind, preferredBall, undefined, sight, actorSeat, shooterActivity);
   }
 
@@ -1069,8 +1043,7 @@ export class SnookerApp {
     maintenanceOverride?: CueMaintenanceState,
   ): CuePhysicsProfile {
     const setupMode = this.session?.setupMode ?? this.activeSetupMode;
-    const bag =
-      this.session?.seatBags[seat] ?? (seat === this.seat ? this.account.getCueBag() : DEFAULT_CUE_BAG);
+    const bag = this.session?.seatBags[seat] ?? (seat === this.seat ? this.account.getCueBag() : DEFAULT_CUE_BAG);
     const maintenance =
       maintenanceOverride ??
       this.session?.seatMaintenance[seat] ??
@@ -1089,9 +1062,7 @@ export class SnookerApp {
   private setActiveVariant(variant: GameVariant, playerCount?: number, tableTier?: TableTierId): void {
     const spec = getVariant(variant);
     const count =
-      playerCount !== undefined && spec.supportedPlayers.includes(playerCount)
-        ? playerCount
-        : spec.defaultPlayers;
+      playerCount !== undefined && spec.supportedPlayers.includes(playerCount) ? playerCount : spec.defaultPlayers;
     const nextTier = tableTier ?? this.activeTableTier;
     const changed = variant !== this.variant || nextTier !== this.activeTableTier;
     this.variant = variant;
@@ -1191,9 +1162,7 @@ export class SnookerApp {
     this.cameraRig.setAspect(next.aspect);
     if (
       sync &&
-      (prev.tier !== next.tier ||
-        prev.touchCapable !== next.touchCapable ||
-        prev.compactHud !== next.compactHud)
+      (prev.tier !== next.tier || prev.touchCapable !== next.touchCapable || prev.compactHud !== next.compactHud)
     ) {
       this.syncHud();
     }
@@ -1229,12 +1198,7 @@ export class SnookerApp {
   }
 
   private isSoloMode(): boolean {
-    return (
-      this.mode === 'practice' ||
-      this.mode === 'exam' ||
-      this.mode === 'ghost' ||
-      this.mode === 'daily'
-    );
+    return this.mode === 'practice' || this.mode === 'exam' || this.mode === 'ghost' || this.mode === 'daily';
   }
 
   private activeFirstPersonSeat(): number | null {
@@ -1292,10 +1256,7 @@ export class SnookerApp {
     const head = avatar.getBoneNode('head').position;
     this.tmpVec.copy(head).project(this.stage.camera);
     return (
-      Math.abs(this.tmpVec.x) <= 0.96 &&
-      Math.abs(this.tmpVec.y) <= 0.96 &&
-      this.tmpVec.z >= -1 &&
-      this.tmpVec.z <= 1
+      Math.abs(this.tmpVec.x) <= 0.96 && Math.abs(this.tmpVec.y) <= 0.96 && this.tmpVec.z >= -1 && this.tmpVec.z <= 1
     );
   }
 
@@ -1498,26 +1459,18 @@ export class SnookerApp {
     const seatMaintenance = Array.from({ length: this.playerCount }, (_, i) =>
       i === 0 ? this.account.getCueMaintenance() : { ...FULL_CUE_MAINTENANCE },
     );
-    this.session = new LocalSession(
-      mode,
-      user.username,
-      bestOf,
-      difficulty,
-      drill,
-      this.sessionCallbacks(),
-      {
-        variant: this.variant,
-        playerCount: this.playerCount,
-        localCueStyle: this.settings.cueStyle,
-        localCigaretteId: this.settings.cigaretteId,
-        tableTier: this.activeTableTier,
-        setupMode: this.activeSetupMode,
-        seatBags,
-        seatMaintenance,
-        shotClockSec: mode === 'ai' ? (shotClockSec ?? DEFAULT_SHOT_CLOCK_SEC) : 0,
-        initialSportsmanship: mode === 'ai' ? user.sportsmanship : undefined,
-      },
-    );
+    this.session = new LocalSession(mode, user.username, bestOf, difficulty, drill, this.sessionCallbacks(), {
+      variant: this.variant,
+      playerCount: this.playerCount,
+      localCueStyle: this.settings.cueStyle,
+      localCigaretteId: this.settings.cigaretteId,
+      tableTier: this.activeTableTier,
+      setupMode: this.activeSetupMode,
+      seatBags,
+      seatMaintenance,
+      shotClockSec: mode === 'ai' ? (shotClockSec ?? DEFAULT_SHOT_CLOCK_SEC) : 0,
+      initialSportsmanship: mode === 'ai' ? user.sportsmanship : undefined,
+    });
   }
 
   private handleNextFrame(): void {
@@ -1745,8 +1698,7 @@ export class SnookerApp {
       announceCalls: (calls, state) => this.announceCalls(calls, state),
       computeMatchWinner: (state, spec) => computeMatchWinner(state, spec, this.bestOf, this.activeHandicapPlan),
       buildMatchTelemetrySummary: () => this.buildMatchTelemetrySummary(),
-      syncOnlineProfileAfterEvent: (frameEnded, matchEnded) =>
-        this.syncOnlineProfileAfterEvent(frameEnded, matchEnded),
+      syncOnlineProfileAfterEvent: (frameEnded, matchEnded) => this.syncOnlineProfileAfterEvent(frameEnded, matchEnded),
       finishTourOrAiFrame: (frameNo, state, matchWinner, conceded) =>
         this.challenges.finishTourOrAiFrame(frameNo, state, matchWinner, conceded),
       handleEmoteEvent: (ev) => this.handleEmoteEvent(ev),
@@ -1881,11 +1833,7 @@ export class SnookerApp {
   private cycleRestPreference(): void {
     if (this.phase.kind !== 'aim') return;
     const next: RestPreference =
-      this.restPreference === 'auto'
-        ? 'rest'
-        : this.restPreference === 'rest'
-          ? 'hand'
-          : 'auto';
+      this.restPreference === 'auto' ? 'rest' : this.restPreference === 'rest' ? 'hand' : 'auto';
     this.restPreference = next;
     this.sound.playUiTick();
     const toast =
@@ -1935,7 +1883,10 @@ export class SnookerApp {
     this.aim.nominated = this.aim.nominated === ball ? -1 : ball;
     if (this.aim.nominated > 0 && this.game.on[this.aim.nominated]) {
       const [cx, cz] = this.activeCueXZ();
-      this.aim.yaw = Math.atan2(this.game.xz[this.aim.nominated * 2 + 1] - cz, this.game.xz[this.aim.nominated * 2] - cx);
+      this.aim.yaw = Math.atan2(
+        this.game.xz[this.aim.nominated * 2 + 1] - cz,
+        this.game.xz[this.aim.nominated * 2] - cx,
+      );
       this.recomputeMinElevation();
     }
     this.syncHud();
@@ -2356,7 +2307,8 @@ export class SnookerApp {
       game: this.game,
       localSeat: this.seat,
       phaseKind: this.phase.kind,
-      isAimingIdle: this.phase.kind === 'aim' && !this.phase.drawing && !this.chalkMotion.active && !this.feather.active,
+      isAimingIdle:
+        this.phase.kind === 'aim' && !this.phase.drawing && !this.chalkMotion.active && !this.feather.active,
       sight: this.currentDisruptionSightline(),
       session: this.session,
       stage: this.stage,
@@ -2401,9 +2353,7 @@ export class SnookerApp {
       return null;
     }
     const nowMs =
-      this.paused && this.mode !== 'online' && this.localClockPausedAt !== null
-        ? this.localClockPausedAt
-        : Date.now();
+      this.paused && this.mode !== 'online' && this.localClockPausedAt !== null ? this.localClockPausedAt : Date.now();
     const remMs = computeShotClockRemainingMs(this.activeShotClock, nowMs);
     if (remMs === null) return null;
     return Math.ceil(remMs / 1000);
@@ -2451,11 +2401,7 @@ export class SnookerApp {
     if (median <= slowLimit) return;
 
     const next: QualityName =
-      this.settings.quality === 'ultra'
-        ? 'high'
-        : this.settings.quality === 'high'
-          ? 'medium'
-          : 'low';
+      this.settings.quality === 'ultra' ? 'high' : this.settings.quality === 'high' ? 'medium' : 'low';
     this.settings.quality = next;
     this.engine.quality = QUALITY[next];
     this.stage.applyQuality();
@@ -2474,11 +2420,7 @@ export class SnookerApp {
     if (c.visible) {
       if (this.phase.kind === 'aim' && !this.chalkMotion.active) {
         sig +=
-          this.aim.yaw * 13.1 +
-          this.aim.el * 17.3 +
-          this.aim.oa * 23.7 +
-          this.aim.ob * 31.3 +
-          this.phase.pull * 37.9;
+          this.aim.yaw * 13.1 + this.aim.el * 17.3 + this.aim.oa * 23.7 + this.aim.ob * 31.3 + this.phase.pull * 37.9;
       } else {
         sig +=
           c.position.x * 13.1 +

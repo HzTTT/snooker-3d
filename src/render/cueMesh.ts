@@ -35,11 +35,11 @@ function finalizeLatheTangents(geo: THREE.BufferGeometry): void {
     const tz = tan.getZ(i);
     const tw = tan.getW(i);
     if (
-      Number.isFinite(tx)
-      && Number.isFinite(ty)
-      && Number.isFinite(tz)
-      && Number.isFinite(tw)
-      && Math.hypot(tx, ty, tz) > 0.5
+      Number.isFinite(tx) &&
+      Number.isFinite(ty) &&
+      Number.isFinite(tz) &&
+      Number.isFinite(tw) &&
+      Math.hypot(tx, ty, tz) > 0.5
     ) {
       continue;
     }
@@ -95,7 +95,7 @@ export function buildCueGeometries(radialScale = 1): CueGeometrySet {
     new THREE.Vector2(rAtV(0.505, 0.992), -sFromVNorm(0.505)),
     new THREE.Vector2(rAtV(0.502, 1.016), -sFromVNorm(0.502)),
     new THREE.Vector2(rAtV(0.495, 1.016), -sFromVNorm(0.495)),
-    new THREE.Vector2(rAtV(0.490, 1.016), -sFromVNorm(0.490)),
+    new THREE.Vector2(rAtV(0.49, 1.016), -sFromVNorm(0.49)),
     new THREE.Vector2(rAtV(0.487, 0.992), -sFromVNorm(0.487)),
     new THREE.Vector2(rAtV(0.485, 1.0), -sFromVNorm(0.485)),
   );
@@ -508,11 +508,16 @@ function disposeCueMaterials(set: CueMaterialSet): void {
 
 export interface CuePose {
   /** Cue ball centre. */
-  x: number; z: number;
+  x: number;
+  z: number;
   /** Horizontal aim (unit). */
-  dx: number; dz: number;
+  dx: number;
+  dz: number;
   /** Elevation in radians, tip offset in ball radii, distance of the tip from the ball. */
-  el: number; oa: number; ob: number; pull: number;
+  el: number;
+  oa: number;
+  ob: number;
+  pull: number;
   lift?: number;
 }
 
@@ -661,12 +666,7 @@ export class CueView {
   }
 
   getMaterials(): readonly THREE.Material[] {
-    return [
-      this.ownedMaterials.shaft,
-      this.ownedMaterials.ferrule,
-      this.ownedMaterials.tip,
-      this.ownedMaterials.chalk,
-    ];
+    return [this.ownedMaterials.shaft, this.ownedMaterials.ferrule, this.ownedMaterials.tip, this.ownedMaterials.chalk];
   }
 
   setCastShadow(cast: boolean): void {
@@ -726,7 +726,7 @@ export class CueView {
     const speed01 = clamp01(sway.walkSpeed / 2.35);
     const bobX = Math.sin(sway.walkPhase) * 0.0065 * speed01;
     const bobY = Math.cos(sway.walkPhase * 2) * 0.0045 * speed01 + Math.sin(sway.idleClock * 1.9) * 0.0018;
-    const inspectPull = clamp01((-sway.pitch - 0.50) / 0.55);
+    const inspectPull = clamp01((-sway.pitch - 0.5) / 0.55);
 
     const forward = 0.36 - inspectPull * 0.055;
     const right = 0.095 - inspectPull * 0.03 + bobX;
@@ -873,11 +873,7 @@ export class CueView {
     if (contact) {
       outDir.set(contact.dirX, contact.dirY, contact.dirZ);
       const py = contact.py + (p.lift ?? 0);
-      outTip.set(
-        contact.px - contact.dirX * p.pull,
-        py - contact.dirY * p.pull,
-        contact.pz - contact.dirZ * p.pull,
-      );
+      outTip.set(contact.px - contact.dirX * p.pull, py - contact.dirY * p.pull, contact.pz - contact.dirZ * p.pull);
       return;
     }
     outDir.set(1, 0, 0);
@@ -894,13 +890,14 @@ export class CueView {
     this.tipMesh.position.y = -TIP_LEN * (1 - tipScaleY);
     const tipTopY = -TIP_LEN + (TIP_LEN - TIP_CROWN_S) * tipScaleY;
     this.domeMesh.scale.set(tipRadial, domeScaleY, tipRadial);
-    this.domeMesh.position.y = tipTopY - (-TIP_CROWN_S) * domeScaleY;
+    this.domeMesh.position.y = tipTopY - -TIP_CROWN_S * domeScaleY;
 
     const chalkVis = Math.pow(this.chalkLevel, 0.75) * (1 - wear * 0.28);
     const styleDefault = getCueStyle(this.styleId).visual.chalkColor;
-    const fullTint = this.chalkColorOverride !== null && this.chalkColorOverride !== styleDefault
-      ? this.overrideChalkTint.setHex(this.chalkColorOverride).lerp(this.fullChalkTint, 0.35)
-      : this.fullChalkTint;
+    const fullTint =
+      this.chalkColorOverride !== null && this.chalkColorOverride !== styleDefault
+        ? this.overrideChalkTint.setHex(this.chalkColorOverride).lerp(this.fullChalkTint, 0.35)
+        : this.fullChalkTint;
 
     this.workingBareTint.copy(this.bareTipTint).lerp(this.glazedTipTint, wear);
 

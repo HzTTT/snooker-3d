@@ -60,7 +60,8 @@ test('DQS, Skin SSS, and Bayer Dither shaders chain cleanly with deterministic c
   assert.equal(depthMat.customProgramCacheKey(), 'dqs_0|bayer_depth');
   const depthShader: any = {
     uniforms: {},
-    vertexShader: '#include <skinning_pars_vertex>\n#include <skinbase_vertex>\n#include <skinnormal_vertex>\n#include <skinning_vertex>',
+    vertexShader:
+      '#include <skinning_pars_vertex>\n#include <skinbase_vertex>\n#include <skinnormal_vertex>\n#include <skinning_vertex>',
     fragmentShader: '#include <common>\n#include <alphatest_fragment>',
   };
   depthMat.onBeforeCompile(depthShader, {} as THREE.WebGLRenderer);
@@ -161,9 +162,18 @@ test('computeBodyPsdWeights increases monotonically from upright standing to dee
 
   assert.ok(standPsd.hipDeepLean < 0.1, `standing hipDeepLean should be near 0, got ${standPsd.hipDeepLean}`);
   assert.ok(aimPsd.hipDeepLean > 0.6, `aiming hipDeepLean should activate strongly, got ${aimPsd.hipDeepLean}`);
-  assert.ok(aimPsd.elbowRightBend > standPsd.elbowRightBend, 'address aim should flex right elbow PSD more than standing');
-  assert.ok(followPsd.elbowRightBend >= aimPsd.elbowRightBend, 'follow-through should flex right elbow PSD at least as much as address');
-  assert.ok(aimPsd.shoulderLeftFold > 0.3, `aiming left shoulder reach should activate PSD, got ${aimPsd.shoulderLeftFold}`);
+  assert.ok(
+    aimPsd.elbowRightBend > standPsd.elbowRightBend,
+    'address aim should flex right elbow PSD more than standing',
+  );
+  assert.ok(
+    followPsd.elbowRightBend >= aimPsd.elbowRightBend,
+    'follow-through should flex right elbow PSD at least as much as address',
+  );
+  assert.ok(
+    aimPsd.shoulderLeftFold > 0.3,
+    `aiming left shoulder reach should activate PSD, got ${aimPsd.shoulderLeftFold}`,
+  );
   for (const v of [...Object.values(aimPsd), ...Object.values(followPsd)]) {
     assert.ok(v >= 0 && v <= 1 && Number.isFinite(v), `PSD weight out of [0,1]: ${v}`);
   }

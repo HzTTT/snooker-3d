@@ -1,10 +1,6 @@
 import * as THREE from 'three';
 
-import {
-  MAX_SMOKE_OPTICAL_DEPTH,
-  getCigaretteBrand,
-  resolveEffectiveCigaretteSpec,
-} from '../../shared/cigarettes.ts';
+import { MAX_SMOKE_OPTICAL_DEPTH, getCigaretteBrand, resolveEffectiveCigaretteSpec } from '../../shared/cigarettes.ts';
 import type { CigaretteBrandId } from '../../shared/cigarettes.ts';
 import { FLOOR_Y } from '../../shared/constants.ts';
 import type { DisruptionEvent, SmokeAimTarget } from '../../shared/disruption.ts';
@@ -132,10 +128,7 @@ export function buildBrandCigaretteGroup(
   return handles;
 }
 
-export function applyCigaretteBrand(
-  handles: CigarettePropHandles,
-  brandId: CigaretteBrandId,
-): void {
+export function applyCigaretteBrand(handles: CigarettePropHandles, brandId: CigaretteBrandId): void {
   const brand = getCigaretteBrand(brandId);
   handles.brandId = brand.id;
   handles.filterMat.color.setHex(brand.filterColor);
@@ -560,7 +553,7 @@ export class DisruptionEffects {
         const startZ = oz + dirZ * 0.04 + perpZ * (rand() - 0.5) * 0.032;
 
         const angle = rand() * Math.PI * 2;
-        const rad = isCore ? 0.02 + rand() * 0.22 : 0.10 + rand() * 0.30;
+        const rad = isCore ? 0.02 + rand() * 0.22 : 0.1 + rand() * 0.3;
         const forwardSkew = isCore ? (rand() - 0.35) * 0.16 : (rand() - 0.15) * 0.28;
         const landX = event.targetX + Math.cos(angle) * rad * 0.85 + fDx * forwardSkew;
         const landZ = event.targetZ + Math.sin(angle) * rad * 0.85 + fDz * forwardSkew;
@@ -663,7 +656,7 @@ export class DisruptionEffects {
     const butt = buildBrandCigaretteGroup(brandId, this.materialTier);
     applyCigaretteLength(butt, 0.08, false, 0);
     const offset = ((seq % 4) - 1.5) * 0.011;
-    butt.root.position.set(offset, 0.013, (seat % 2 === 0 ? -0.008 : 0.008));
+    butt.root.position.set(offset, 0.013, seat % 2 === 0 ? -0.008 : 0.008);
     butt.root.rotation.set(Math.PI * 0.48, 0.4 + seq * 0.85, 0.2);
     tray.add(butt.root);
     this.stubbedButts.push(butt);
@@ -771,7 +764,7 @@ export class DisruptionEffects {
         p.x = p.startX + (p.targetX - p.startX) * u + swirlX * 0.35 * s;
         p.y = p.startY + (p.targetY - p.startY) * u + Math.sin(s * Math.PI) * 0.035;
         p.z = p.startZ + (p.targetZ - p.startZ) * u + swirlZ * 0.35 * s;
-        size = p.baseSize * (0.20 + 0.72 * Math.pow(s, 1.35));
+        size = p.baseSize * (0.2 + 0.72 * Math.pow(s, 1.35));
         alpha = p.peakAlpha * (0.35 + 0.65 * Math.min(1, s / 0.45));
       } else {
         const postAge = p.age - p.flightDur;

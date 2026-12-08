@@ -42,9 +42,7 @@ function createMockCanvas(width = 1280, height = 720): MockCanvas {
   };
 }
 
-function createMockRenderer(opts?: {
-  throwOnViewmodelRender?: boolean;
-}) {
+function createMockRenderer(opts?: { throwOnViewmodelRender?: boolean }) {
   let pixelRatio = 1;
   let width = 800;
   let height = 600;
@@ -286,19 +284,25 @@ test('composer Engine.render and ViewmodelPass clear scene.background and autoCl
     const readBuf = new THREE.WebGLRenderTarget(16, 16);
     const vmCam = new THREE.PerspectiveCamera(46, 16 / 9, 0.01, 4.5);
     vmCam.layers.set(VIEWMODEL_LAYER);
-    const pass = new ViewmodelPass(0, () => true, () => scene, () => vmCam);
+    const pass = new ViewmodelPass(
+      0,
+      () => true,
+      () => scene,
+      () => vmCam,
+    );
     throwing.renderer.setRenderTarget(prevTarget);
     throwing.renderer.autoClear = true;
     throwing.renderer.shadowMap.enabled = true;
 
     try {
-      assert.throws(
-        () => pass.render(throwing.renderer, writeBuf, readBuf),
-        /simulated WebGL overlay failure/,
-      );
+      assert.throws(() => pass.render(throwing.renderer, writeBuf, readBuf), /simulated WebGL overlay failure/);
       assert.equal(scene.background, bg, 'ViewmodelPass restores scene.background on throw');
       assert.equal(throwing.renderer.autoClear, true, 'ViewmodelPass restores autoClear on throw');
-      assert.equal(throwing.renderer.getRenderTarget(), prevTarget, 'ViewmodelPass restores prior renderTarget on throw');
+      assert.equal(
+        throwing.renderer.getRenderTarget(),
+        prevTarget,
+        'ViewmodelPass restores prior renderTarget on throw',
+      );
       assert.equal(throwing.renderer.getClearAlpha(), 0.75, 'ViewmodelPass restores clearAlpha on throw');
       assert.equal(throwing.renderer.shadowMap.enabled, true, 'ViewmodelPass restores shadowMap.enabled on throw');
       const cAfter = new THREE.Color();

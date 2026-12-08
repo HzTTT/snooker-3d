@@ -8,14 +8,7 @@ import {
   isCueTipId,
   isRestStyleId,
 } from '../equipment.ts';
-import type {
-  BreakCueId,
-  ChalkBrandId,
-  ClothStyleId,
-  CueBagSpec,
-  CueTipId,
-  RestStyleId,
-} from '../equipment.ts';
+import type { BreakCueId, ChalkBrandId, ClothStyleId, CueBagSpec, CueTipId, RestStyleId } from '../equipment.ts';
 import {
   ACHIEVEMENTS,
   BREAK_CUE_UNLOCKS,
@@ -32,12 +25,7 @@ import {
   isHandGestureId,
 } from './catalog.ts';
 import { cloneEconomy, cloneRatingBook } from './rating.ts';
-import {
-  ACHIEVEMENT_TIER_RANK,
-  DEFAULT_LOADOUT,
-  PROFILE_SCHEMA_VERSION,
-  SHOP_PRICES,
-} from './types.ts';
+import { ACHIEVEMENT_TIER_RANK, DEFAULT_LOADOUT, PROFILE_SCHEMA_VERSION, SHOP_PRICES } from './types.ts';
 import type {
   AchievementDef,
   AchievementId,
@@ -126,7 +114,8 @@ export function computeUnlockSnapshot(profile: UserProfile): UnlockSnapshot {
     const computedTier = evaluateAchievementTier(def, profile.stats, profile.economy);
     const recordedAt = profile.unlockedAchievements[def.id];
     const persisted = typeof recordedAt === 'number';
-    const recordedTier = profile.achievementTiers[def.id] ?? (persisted ? (def.singleTier ? 'gold' : 'bronze') : 'none');
+    const recordedTier =
+      profile.achievementTiers[def.id] ?? (persisted ? (def.singleTier ? 'gold' : 'bronze') : 'none');
     const tier = maxTier(computedTier, recordedTier);
     const unlocked = tier !== 'none';
 
@@ -182,30 +171,10 @@ export function computeUnlockSnapshot(profile: UserProfile): UnlockSnapshot {
     unlockedAchievementCount,
     profile.economy,
   );
-  const tips = evaluateEquipmentUnlocks(
-    CUE_TIP_UNLOCKS,
-    profile.stats,
-    unlockedAchievementCount,
-    profile.economy,
-  );
-  const chalks = evaluateEquipmentUnlocks(
-    CHALK_UNLOCKS,
-    profile.stats,
-    unlockedAchievementCount,
-    profile.economy,
-  );
-  const rests = evaluateEquipmentUnlocks(
-    REST_UNLOCKS,
-    profile.stats,
-    unlockedAchievementCount,
-    profile.economy,
-  );
-  const cloths = evaluateEquipmentUnlocks(
-    CLOTH_UNLOCKS,
-    profile.stats,
-    unlockedAchievementCount,
-    profile.economy,
-  );
+  const tips = evaluateEquipmentUnlocks(CUE_TIP_UNLOCKS, profile.stats, unlockedAchievementCount, profile.economy);
+  const chalks = evaluateEquipmentUnlocks(CHALK_UNLOCKS, profile.stats, unlockedAchievementCount, profile.economy);
+  const rests = evaluateEquipmentUnlocks(REST_UNLOCKS, profile.stats, unlockedAchievementCount, profile.economy);
+  const cloths = evaluateEquipmentUnlocks(CLOTH_UNLOCKS, profile.stats, unlockedAchievementCount, profile.economy);
 
   const gestures: UnlockItemStatus<HandGestureId>[] = HAND_GESTURES.map((def) => {
     const progress = def.unlock.evaluate(profile.stats, unlockedAchievementCount, profile.economy);
@@ -284,7 +253,7 @@ export function isAccessoryUnlocked(snapshot: UnlockSnapshot, id: HandAccessoryI
   return snapshot.accessories.some((item) => item.id === id && item.unlocked);
 }
 
-export function isCigaretteUnlocked(snapshot: UnlockSnapshot, id: CigaretteBrandId): boolean {
+function isCigaretteUnlocked(snapshot: UnlockSnapshot, id: CigaretteBrandId): boolean {
   return snapshot.cigarettes.some((item) => item.id === id && item.unlocked);
 }
 
@@ -391,8 +360,7 @@ export function sanitizeLoadoutWithUnlocks(profile: UserProfile, unlocks: Unlock
         ? profile.loadout.handGesture
         : DEFAULT_LOADOUT.handGesture,
     cigaretteId:
-      isCigaretteBrandId(profile.loadout.cigaretteId) &&
-      isCigaretteUnlocked(unlocks, profile.loadout.cigaretteId)
+      isCigaretteBrandId(profile.loadout.cigaretteId) && isCigaretteUnlocked(unlocks, profile.loadout.cigaretteId)
         ? profile.loadout.cigaretteId
         : DEFAULT_LOADOUT.cigaretteId,
   };
@@ -407,10 +375,7 @@ export function sanitizeLoadout(profile: UserProfile): UserLoadout {
  * Unregistered/guest players only get starter DEFAULT_CUE_BAG; locked items
  * requested by registered players safely fall back to their authorized loadout.
  */
-export function sanitizeCueBagForProfile(
-  profile: UserProfile | null,
-  requested: CueBagSpec,
-): CueBagSpec {
+export function sanitizeCueBagForProfile(profile: UserProfile | null, requested: CueBagSpec): CueBagSpec {
   if (!profile) return { ...DEFAULT_CUE_BAG };
   const unlocks = computeUnlockSnapshot(profile);
   const safeLoadout = sanitizeLoadoutWithUnlocks(profile, unlocks);
@@ -424,9 +389,7 @@ export function sanitizeCueBagForProfile(
         ? requested.breakCue
         : safeLoadout.breakCue,
     tipId:
-      isCueTipId(requested.tipId) && isCueTipUnlocked(unlocks, requested.tipId)
-        ? requested.tipId
-        : safeLoadout.tipId,
+      isCueTipId(requested.tipId) && isCueTipUnlocked(unlocks, requested.tipId) ? requested.tipId : safeLoadout.tipId,
     chalkId:
       isChalkBrandId(requested.chalkId) && isChalkUnlocked(unlocks, requested.chalkId)
         ? requested.chalkId
@@ -491,9 +454,7 @@ export function sanitizeSeatLoadoutForProfile(
         ? rawBag.breakCue
         : safeLoadout.breakCue,
     tipId:
-      rawBag && isCueTipId(rawBag.tipId) && isCueTipUnlocked(unlocks, rawBag.tipId)
-        ? rawBag.tipId
-        : safeLoadout.tipId,
+      rawBag && isCueTipId(rawBag.tipId) && isCueTipUnlocked(unlocks, rawBag.tipId) ? rawBag.tipId : safeLoadout.tipId,
     chalkId:
       rawBag && isChalkBrandId(rawBag.chalkId) && isChalkUnlocked(unlocks, rawBag.chalkId)
         ? rawBag.chalkId

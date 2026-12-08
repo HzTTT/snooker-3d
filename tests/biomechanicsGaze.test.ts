@@ -5,10 +5,7 @@ import * as THREE from 'three';
 import { TABLE_SPECS } from '../shared/variants.ts';
 import type { ResolvedSeatMotion } from '../src/game/avatarMotion.ts';
 import { StrokeMotion } from '../src/game/stroke.ts';
-import {
-  AVATAR_DIMENSIONS,
-  solveAvatarKinematics,
-} from '../src/render/avatarKinematics.ts';
+import { AVATAR_DIMENSIONS, solveAvatarKinematics } from '../src/render/avatarKinematics.ts';
 import { SaccadicGazeController } from '../src/render/facialGaze.ts';
 
 function makeAimMotion(overrides: Partial<ResolvedSeatMotion> = {}): ResolvedSeatMotion {
@@ -80,7 +77,7 @@ test('StrokeMotion implements apex pause, dynamic Moving Hold, Quiet-Eye lock, a
 
 test('Right-arm fixed-axis pendulum solver keeps elbow in vertical cue plane with zero hip/foot slide across full stroke', () => {
   const spec = TABLE_SPECS.snooker12;
-  const pulls = [0.34, 0.20, 0.08, 0, -0.08, -0.18];
+  const pulls = [0.34, 0.2, 0.08, 0, -0.08, -0.18];
   const basePose = solveAvatarKinematics(makeAimMotion({ activity: 'stroking', pull: 0 }), spec);
   const baseElbowZ = basePose.boneWorldPos.rightLowerArm.z;
 
@@ -126,15 +123,17 @@ test('SaccadicGazeController alternates cueBall <-> objectBall saccades with eye
     });
     seenModes.add(out.fixationMode);
     if (out.expressions.blink > 0.2) sawBlinkInAim = true;
-    const activeTarget = out.fixationMode === 'objectBall'
-      ? new THREE.Vector3(...objBall)
-      : new THREE.Vector3(...cueBall);
+    const activeTarget =
+      out.fixationMode === 'objectBall' ? new THREE.Vector3(...objBall) : new THREE.Vector3(...cueBall);
     if (out.eyeTarget.distanceTo(activeTarget) + 0.08 < out.headTarget.distanceTo(activeTarget)) {
       sawEyeLeadingHead = true;
     }
   }
 
-  assert.ok(seenModes.has('cueBall') && seenModes.has('objectBall'), `expected cueBall & objectBall saccades, got ${[...seenModes]}`);
+  assert.ok(
+    seenModes.has('cueBall') && seenModes.has('objectBall'),
+    `expected cueBall & objectBall saccades, got ${[...seenModes]}`,
+  );
   assert.equal(sawEyeLeadingHead, true, 'eyes must snap ahead of head during saccades');
   assert.equal(sawBlinkInAim, true, 'spontaneous blinking must occur during extended aiming');
 

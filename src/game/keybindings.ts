@@ -1,6 +1,6 @@
 import type { InputContextKind } from './inputContexts.ts';
 
-export type KeybindingSection = 'navigation' | 'aiming' | 'stroke' | 'camera' | 'social' | 'equipment' | 'utility';
+type KeybindingSection = 'navigation' | 'aiming' | 'stroke' | 'camera' | 'social' | 'equipment' | 'utility';
 
 export interface KeybindingHelpRow {
   readonly kbdLabel: string;
@@ -416,9 +416,7 @@ export interface KeybindingCollision {
   readonly secondId: string;
 }
 
-export function findKeybindingCollisions(
-  entries: readonly KeybindingEntry[],
-): KeybindingCollision[] {
+export function findKeybindingCollisions(entries: readonly KeybindingEntry[]): KeybindingCollision[] {
   const seen = new Map<string, string>();
   const collisions: KeybindingCollision[] = [];
   for (const entry of entries) {

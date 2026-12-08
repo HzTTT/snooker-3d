@@ -3,14 +3,7 @@ import { MIN_CUE_SPEED } from '../../shared/match.ts';
 
 export type StrokeStage = 'backswing' | 'deliver' | 'followThrough' | 'recover' | 'done';
 
-export type StrokeSubPhase =
-  | 'draw'
-  | 'apexPause'
-  | 'deliver'
-  | 'followDrive'
-  | 'movingHold'
-  | 'staggerStandUp'
-  | 'done';
+type StrokeSubPhase = 'draw' | 'apexPause' | 'deliver' | 'followDrive' | 'movingHold' | 'staggerStandUp' | 'done';
 
 export interface StrokeConfig {
   speed: number;
@@ -66,9 +59,9 @@ const FEATHER_MIN_PULL = 0.015;
 const FEATHER_MAX_PULL = 0.135;
 const FEATHER_REST_PULL = 0.02;
 
-export const SHIFT_PULL_CANCEL_FRAC = 0.06;
+const SHIFT_PULL_CANCEL_FRAC = 0.06;
 export const SHIFT_PULL_REST_PULL = 0.02;
-export const SHIFT_PULL_MAX_EXTRA = 0.36;
+const SHIFT_PULL_MAX_EXTRA = 0.36;
 
 export interface ShiftPullFrame {
   active: boolean;
@@ -136,11 +129,7 @@ export class StrokeMotion {
       config.maxCueSpeed !== undefined && Number.isFinite(config.maxCueSpeed) && config.maxCueSpeed > MIN_CUE_SPEED
         ? config.maxCueSpeed
         : PHYS.maxCueSpeed;
-    const speedNorm = clamp(
-      (config.speed - MIN_CUE_SPEED) / (maxCueSpeed - MIN_CUE_SPEED),
-      0,
-      1,
-    );
+    const speedNorm = clamp((config.speed - MIN_CUE_SPEED) / (maxCueSpeed - MIN_CUE_SPEED), 0, 1);
     this.startPull = Number.isFinite(config.startPull) ? Math.max(0, config.startPull) : FEATHER_REST_PULL;
     this.alreadyDrawn = config.alreadyDrawn;
 

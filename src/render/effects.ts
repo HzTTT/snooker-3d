@@ -154,8 +154,13 @@ export class TableEffects {
     this.dZone = new THREE.Mesh(
       dZoneGeometry(table.dRadius),
       new THREE.MeshBasicMaterial({
-        color: 0xe6c87a, transparent: true, opacity: 0.085, depthWrite: false,
-        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+        color: 0xe6c87a,
+        transparent: true,
+        opacity: 0.085,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
       }),
     );
     this.dZone.position.set(table.lineX, LIFT, 0);
@@ -165,16 +170,33 @@ export class TableEffects {
     this.kitchenFill = new THREE.Mesh(
       rectFillGeometry(-table.hl + ZONE_INSET, table.lineX, -table.hw + ZONE_INSET, table.hw - ZONE_INSET),
       new THREE.MeshBasicMaterial({
-        color: 0xe6c87a, transparent: true, opacity: 0.065, depthWrite: false,
-        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+        color: 0xe6c87a,
+        transparent: true,
+        opacity: 0.065,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
       }),
     );
     this.kitchenFill.renderOrder = 1;
     this.kitchenBorder = new THREE.Mesh(
-      rectFrameGeometry(-table.hl + ZONE_INSET, table.lineX, -table.hw + ZONE_INSET, table.hw - ZONE_INSET, ZONE_BORDER_W),
+      rectFrameGeometry(
+        -table.hl + ZONE_INSET,
+        table.lineX,
+        -table.hw + ZONE_INSET,
+        table.hw - ZONE_INSET,
+        ZONE_BORDER_W,
+      ),
       new THREE.MeshBasicMaterial({
-        color: 0xe8c97a, transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide,
-        polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
+        color: 0xe8c97a,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
       }),
     );
     this.kitchenBorder.renderOrder = 2;
@@ -184,11 +206,21 @@ export class TableEffects {
 
     this.anywhereZone = new THREE.Mesh(
       rectFrameGeometry(
-        -table.hl + ZONE_INSET, table.hl - ZONE_INSET, -table.hw + ZONE_INSET, table.hw - ZONE_INSET, ZONE_BORDER_W,
+        -table.hl + ZONE_INSET,
+        table.hl - ZONE_INSET,
+        -table.hw + ZONE_INSET,
+        table.hw - ZONE_INSET,
+        ZONE_BORDER_W,
       ),
       new THREE.MeshBasicMaterial({
-        color: 0x7ce6b0, transparent: true, opacity: 0.36, depthWrite: false, side: THREE.DoubleSide,
-        polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
+        color: 0x7ce6b0,
+        transparent: true,
+        opacity: 0.36,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
       }),
     );
     this.anywhereZone.position.set(0, LIFT, 0);
@@ -196,13 +228,21 @@ export class TableEffects {
     this.anywhereZone.renderOrder = 2;
 
     this.placeBallMat = new THREE.MeshPhongMaterial({
-      color: 0xf4efe1, specular: 0xe6e0d4, shininess: 120, transparent: true, opacity: 0.82,
+      color: 0xf4efe1,
+      specular: 0xe6e0d4,
+      shininess: 120,
+      transparent: true,
+      opacity: 0.82,
     });
     this.placeBall = new THREE.Mesh(new THREE.SphereGeometry(table.ballR, 28, 18), this.placeBallMat);
     this.placeBall.visible = false;
 
     this.placeRingMat = new THREE.MeshBasicMaterial({
-      color: 0x62e69a, transparent: true, opacity: 0.8, depthWrite: false, side: THREE.DoubleSide,
+      color: 0x62e69a,
+      transparent: true,
+      opacity: 0.8,
+      depthWrite: false,
+      side: THREE.DoubleSide,
     });
     this.placeRing = new THREE.Mesh(
       new THREE.RingGeometry(table.ballR * 1.15, table.ballR * 1.48, 48).rotateX(-Math.PI / 2),
@@ -255,7 +295,7 @@ export class TableEffects {
       polygonOffsetUnits: -4,
     });
     const targetZoneInner = new THREE.Mesh(
-      new THREE.RingGeometry(0.30, 0.35, 48).rotateX(-Math.PI / 2),
+      new THREE.RingGeometry(0.3, 0.35, 48).rotateX(-Math.PI / 2),
       this.targetZoneInnerMat,
     );
     targetZoneInner.renderOrder = 3;
@@ -286,7 +326,11 @@ export class TableEffects {
     this.pocketTimers = new Float32Array(geo.pockets.length);
     for (const p of geo.pockets) {
       const mat = new THREE.MeshBasicMaterial({
-        color: 0xf0d284, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide,
+        color: 0xf0d284,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        side: THREE.DoubleSide,
       });
       const ring = new THREE.Mesh(pocketGeo, mat);
       ring.position.set(p.cx, LIFT, p.cz);
@@ -352,7 +396,11 @@ export class TableEffects {
     this.targetMats = [];
     for (let i = 0; i < count; i++) {
       const mat = new THREE.MeshBasicMaterial({
-        color: 0xe8c97a, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide,
+        color: 0xe8c97a,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        side: THREE.DoubleSide,
       });
       const ring = new THREE.Mesh(this.targetRingGeo, mat);
       ring.visible = false;
@@ -375,17 +423,28 @@ export class TableEffects {
 
     this.kitchenFill.geometry.dispose();
     this.kitchenFill.geometry = rectFillGeometry(
-      -table.hl + ZONE_INSET, table.lineX, -table.hw + ZONE_INSET, table.hw - ZONE_INSET,
+      -table.hl + ZONE_INSET,
+      table.lineX,
+      -table.hw + ZONE_INSET,
+      table.hw - ZONE_INSET,
     );
     this.kitchenBorder.geometry.dispose();
     this.kitchenBorder.geometry = rectFrameGeometry(
-      -table.hl + ZONE_INSET, table.lineX, -table.hw + ZONE_INSET, table.hw - ZONE_INSET, ZONE_BORDER_W,
+      -table.hl + ZONE_INSET,
+      table.lineX,
+      -table.hw + ZONE_INSET,
+      table.hw - ZONE_INSET,
+      ZONE_BORDER_W,
     );
     this.kitchenZone.visible = false;
 
     this.anywhereZone.geometry.dispose();
     this.anywhereZone.geometry = rectFrameGeometry(
-      -table.hl + ZONE_INSET, table.hl - ZONE_INSET, -table.hw + ZONE_INSET, table.hw - ZONE_INSET, ZONE_BORDER_W,
+      -table.hl + ZONE_INSET,
+      table.hl - ZONE_INSET,
+      -table.hw + ZONE_INSET,
+      table.hw - ZONE_INSET,
+      ZONE_BORDER_W,
     );
     this.anywhereZone.visible = false;
 
@@ -540,16 +599,7 @@ export class TableEffects {
     this.chalkSizeAttr.needsUpdate = true;
   }
 
-  emitChalkRub(
-    x: number,
-    y: number,
-    z: number,
-    vx: number,
-    vy: number,
-    vz: number,
-    colorHex: number,
-    count = 5,
-  ): void {
+  emitChalkRub(x: number, y: number, z: number, vx: number, vy: number, vz: number, colorHex: number, count = 5): void {
     const n = Math.max(0, Math.floor(count));
     if (n === 0) return;
     this.setPowderTint(colorHex);

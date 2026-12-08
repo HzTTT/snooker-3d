@@ -7,24 +7,25 @@ import type { HandGestureId } from './progression/ids.ts';
 
 export interface Pose {
   m: number;
-  ex: number; ey: number; ez: number;
-  cx: number; cz: number;
-  dx: number; dz: number; el: number; oa: number; ob: number; pull: number;
+  ex: number;
+  ey: number;
+  ez: number;
+  cx: number;
+  cz: number;
+  dx: number;
+  dz: number;
+  el: number;
+  oa: number;
+  ob: number;
+  pull: number;
   ch?: number;
 }
 
 export type EmoteId = 'hurry' | 'taunt' | 'applaud' | 'shrug' | 'apologize';
 
-export type AvatarActivity =
-  | 'seated'
-  | 'standing'
-  | 'walking'
-  | 'aiming'
-  | 'chalking'
-  | 'feathering'
-  | 'stroking';
+export type AvatarActivity = 'seated' | 'standing' | 'walking' | 'aiming' | 'chalking' | 'feathering' | 'stroking';
 
-export type EmoteGazeTarget = 'shooter' | 'ball' | 'opponent';
+type EmoteGazeTarget = 'shooter' | 'ball' | 'opponent';
 
 export interface EmoteDef {
   readonly id: EmoteId;

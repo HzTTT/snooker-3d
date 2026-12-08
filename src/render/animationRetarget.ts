@@ -5,7 +5,7 @@ import { HUMANOID_BONES, HUMANOID_PARENTS } from './humanoidSkeleton.ts';
 import type { HumanoidBoneName } from './humanoidSkeleton.ts';
 import { createNodeSafeGltfLoader } from './vrmHumanoidAsset.ts';
 
-export const HUMANOID_CLIPS_URL = '/models/animations/humanoid-clips.vrma';
+const HUMANOID_CLIPS_URL = '/models/animations/humanoid-clips.vrma';
 
 export type HumanoidClipName =
   | 'walk_male'
@@ -37,12 +37,12 @@ export interface ClipMeta {
   readonly staggerOrder?: readonly string[];
 }
 
-export interface ClipTrackQuat {
+interface ClipTrackQuat {
   readonly times: Float32Array;
   readonly values: Float32Array;
 }
 
-export interface ClipTrackVec3 {
+interface ClipTrackVec3 {
   readonly times: Float32Array;
   readonly values: Float32Array;
 }
@@ -166,9 +166,7 @@ export class HumanoidClipLibrary {
     const data = this.clips.get(name);
     if (!data) return false;
     const dur = Math.max(1e-4, data.duration);
-    const wrapped = data.meta.looping
-      ? (((timeSec % dur) + dur) % dur)
-      : Math.max(0, Math.min(dur, timeSec));
+    const wrapped = data.meta.looping ? ((timeSec % dur) + dur) % dur : Math.max(0, Math.min(dur, timeSec));
     const u = wrapped / dur;
     out.normalizedTime = u;
 
@@ -228,7 +226,10 @@ export class HumanoidClipLibrary {
   }
 }
 
-function buildSourceRigFromVrmaScene(scene: THREE.Object3D, boneMap: ReadonlyMap<string, HumanoidBoneName>): {
+function buildSourceRigFromVrmaScene(
+  scene: THREE.Object3D,
+  boneMap: ReadonlyMap<string, HumanoidBoneName>,
+): {
   root: THREE.Group;
   skeleton: THREE.Skeleton;
   restHipsPos: THREE.Vector3;
@@ -273,7 +274,7 @@ function buildSourceRigFromVrmaScene(scene: THREE.Object3D, boneMap: ReadonlyMap
   return { root, skeleton, restHipsPos };
 }
 
-export function parseHumanoidClipLibraryFromGltf(gltf: any): HumanoidClipLibrary {
+function parseHumanoidClipLibraryFromGltf(gltf: any): HumanoidClipLibrary {
   const json = gltf.parser?.json ?? {};
   const vrmaBones = json?.extensions?.VRMC_vrm_animation?.humanoid?.humanBones ?? {};
   const rawNodes: any[] = Array.isArray(json?.nodes) ? json.nodes : [];
@@ -316,7 +317,13 @@ export function parseHumanoidClipLibraryFromGltf(gltf: any): HumanoidClipLibrary
     const m = rawMeta[name] ?? {};
     const meta: ClipMeta = {
       duration: m.duration ?? animClip.duration,
-      looping: m.looping ?? (name.startsWith('walk') || name.startsWith('idle') || name.startsWith('strafe') || name === 'chalk_cue' || name === 'feather_stroke'),
+      looping:
+        m.looping ??
+        (name.startsWith('walk') ||
+          name.startsWith('idle') ||
+          name.startsWith('strafe') ||
+          name === 'chalk_cue' ||
+          name === 'feather_stroke'),
       source: m.source ?? 'vrma',
       rootTravelMeters: m.rootTravelMeters ?? 0,
       avgSpeedMps: m.avgSpeedMps ?? 0,

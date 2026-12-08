@@ -16,7 +16,7 @@ import type { Stage } from '../../render/stage.ts';
 import type { Hud, HudState } from '../../ui/hud.ts';
 import type { ViewportProfile } from '../../ui/viewport.ts';
 import type { AccountManager } from '../account.ts';
-import type { BridgePosture, RestPreference } from '../bridge.ts';
+import type { BridgePosture, RestPreference } from '../../../shared/bridge.ts';
 import type { CameraRig } from '../camera.ts';
 import type { DisruptionController } from '../disruptionController.ts';
 import type { FlukeApologyController } from '../flukeApology.ts';
@@ -69,17 +69,11 @@ export function announceCalls(
     }
     if (c.k === 'frame') {
       sound.playApplause('century');
-      hud.showCallout(
-        { title: 'FRAME WON', subtitle: `${pName(c.winner)} 赢得本局`, tone: 'win' },
-        2800,
-      );
+      hud.showCallout({ title: 'FRAME WON', subtitle: `${pName(c.winner)} 赢得本局`, tone: 'win' }, 2800);
       return true;
     }
     if (c.k === 'respot') {
-      hud.showCallout(
-        { title: 'RE-SPOTTED BLACK', subtitle: '比分打平 · 争黑球加赛', tone: 'gold' },
-        2600,
-      );
+      hud.showCallout({ title: 'RE-SPOTTED BLACK', subtitle: '比分打平 · 争黑球加赛', tone: 'gold' }, 2600);
       return true;
     }
     if (c.k === 'foul') {
@@ -94,18 +88,8 @@ export function announceCalls(
             ? '对手获 D 区自由球'
             : '对手获全台自由球'
         : '';
-      const title =
-        c.pts > 0
-          ? miss
-            ? `FOUL & A MISS · ${c.pts}`
-            : `FOUL · ${c.pts} POINTS`
-          : 'FOUL · 犯规';
-      const extra = [
-        FOUL_TEXT_ZH[c.reason],
-        free ? '自由球' : '',
-        inHandText,
-        warn ? '警告：连续两次空杆' : '',
-      ]
+      const title = c.pts > 0 ? (miss ? `FOUL & A MISS · ${c.pts}` : `FOUL · ${c.pts} POINTS`) : 'FOUL · 犯规';
+      const extra = [FOUL_TEXT_ZH[c.reason], free ? '自由球' : '', inHandText, warn ? '警告：连续两次空杆' : '']
         .filter(Boolean)
         .join(' · ');
       hud.showCallout({ title, subtitle: extra, tone: 'foul' }, 2600);
@@ -149,7 +133,10 @@ export function announceCalls(
           return true;
         } else if (state.breakPts >= 50 && state.breakPts - c.pts < 50) {
           sound.playApplause('polite');
-          hud.showCallout({ title: `HALF-CENTURY · ${state.breakPts}`, subtitle: '精彩 50+ 单杆！', tone: 'break' }, 2000);
+          hud.showCallout(
+            { title: `HALF-CENTURY · ${state.breakPts}`, subtitle: '精彩 50+ 单杆！', tone: 'break' },
+            2000,
+          );
           return true;
         } else if (state.breakPts >= 25 && state.breakPts % 25 < c.pts) {
           sound.playApplause('polite');
@@ -158,7 +145,10 @@ export function announceCalls(
         }
       } else if (state.breakPts >= 3) {
         sound.playApplause('polite');
-        hud.showCallout({ title: `RUN OF ${state.breakPts}`, subtitle: `连续进球 ${state.breakPts} 颗！`, tone: 'break' }, 1500);
+        hud.showCallout(
+          { title: `RUN OF ${state.breakPts}`, subtitle: `连续进球 ${state.breakPts} 颗！`, tone: 'break' },
+          1500,
+        );
         return true;
       }
     }

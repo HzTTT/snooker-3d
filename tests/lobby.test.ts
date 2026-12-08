@@ -81,7 +81,11 @@ function breakOff(s: GameState): ShotCmd {
   const xz = s.xz.slice();
   [xz[0], xz[1]] = cue;
   const el = minElevation(xz, s.on, 1, -0.07, 0, 0);
-  return { shot: { dx: 1, dz: -0.07, ec: Math.cos(el), es: Math.sin(el), oa: 0, ob: 0, speed: 2.5 }, nominated: -1, cue };
+  return {
+    shot: { dx: 1, dz: -0.07, ec: Math.cos(el), es: Math.sin(el), oa: 0, ob: 0, speed: 2.5 },
+    nominated: -1,
+    cue,
+  };
 }
 
 test('creating and joining a room seats two players and starts the match', () => {
@@ -93,14 +97,20 @@ test('creating and joining a room seats two players and starts the match', () =>
   assert.equal(made.seat, 0);
   assert.equal(made.bestOf, 5);
   assert.equal(made.state, null);
-  assert.deepEqual(made.players, [{ name: 'Ann', online: true, ready: false }, { name: '', online: false, ready: false }]);
+  assert.deepEqual(made.players, [
+    { name: 'Ann', online: true, ready: false },
+    { name: '', online: false, ready: false },
+  ]);
 
   const b = new Peer();
   say(lobby, b, { t: 'join', v: PROTOCOL, name: '', code: ` ${made.code.toLowerCase()} ` });
   const joined = b.take('room');
   assert.equal(joined.seat, 1);
   assert.notEqual(joined.token, made.token);
-  assert.deepEqual(joined.players.map((p) => p.name), ['Ann', 'Player 2']);
+  assert.deepEqual(
+    joined.players.map((p) => p.name),
+    ['Ann', 'Player 2'],
+  );
   assert.ok(joined.state?.inHand);
   assert.deepEqual(a.take('room').state, joined.state);
 
@@ -118,7 +128,8 @@ test('creating and joining a room seats two players and starts the match', () =>
 test('junk does no harm', () => {
   const { lobby, a, state } = table();
   const stranger = new Peer();
-  for (const raw of ['', 'null', '[1,2]', '{"t":"shoot"}', '{"t":7}', '{"t":"pose","p":{"m":1}}']) lobby.handle(stranger, raw);
+  for (const raw of ['', 'null', '[1,2]', '{"t":"shoot"}', '{"t":7}', '{"t":"pose","p":{"m":1}}'])
+    lobby.handle(stranger, raw);
   assert.ok(stranger.inbox.every((m) => m.t === 'error'));
   for (const raw of ['{"t":"shoot","cmd":{"shot":{}}}', '{"t":"decide","what":"cheat"}', '{"t":"next"}']) {
     lobby.handle(a, raw);
@@ -157,7 +168,20 @@ test('a stroke is sent to both players with its result, and the room then waits 
 
 test('poses are relayed to the opponent only, and only when well formed', () => {
   const { lobby, a, b } = table();
-  const p: Pose = { m: 1, ex: 0, ey: 1.6, ez: 2, cx: -1, cz: 0.1, dx: 1, dz: 0, el: 0.05, oa: 0.1, ob: -0.2, pull: 0.08 };
+  const p: Pose = {
+    m: 1,
+    ex: 0,
+    ey: 1.6,
+    ez: 2,
+    cx: -1,
+    cz: 0.1,
+    dx: 1,
+    dz: 0,
+    el: 0.05,
+    oa: 0.1,
+    ob: -0.2,
+    pull: 0.08,
+  };
   say(lobby, a, { t: 'pose', p });
   assert.deepEqual(b.take('pose'), { t: 'pose', seat: 0, p });
   assert.equal(a.inbox.length, 0);
@@ -171,7 +195,10 @@ test('poses are relayed to the opponent only, and only when well formed', () => 
 test('a player who drops out keeps the seat and comes back to the game as it stands', () => {
   const { lobby, a, b, code, state, tokens } = table();
   lobby.drop(b);
-  assert.deepEqual(a.take('players').players.map((p) => p.online), [true, false]);
+  assert.deepEqual(
+    a.take('players').players.map((p) => p.online),
+    [true, false],
+  );
 
   const thief = new Peer();
   say(lobby, thief, { t: 'rejoin', v: PROTOCOL, code, token: tokens[0].replace(/.$/, 'x') });
@@ -182,7 +209,10 @@ test('a player who drops out keeps the seat and comes back to the game as it sta
   const back = b2.take('room');
   assert.equal(back.seat, 1);
   assert.deepEqual(back.state, state);
-  assert.deepEqual(a.take('players').players.map((p) => p.online), [true, true]);
+  assert.deepEqual(
+    a.take('players').players.map((p) => p.online),
+    [true, true],
+  );
 
   // The same seat opened in a second tab takes over from the first.
   const b3 = new Peer();
@@ -190,7 +220,11 @@ test('a player who drops out keeps the seat and comes back to the game as it sta
   assert.ok(b2.closed);
   assert.equal(b3.take('room').seat, 1);
   lobby.drop(b2);
-  assert.deepEqual(a.take('players').players.map((p) => p.online), [true, true], 'the stale connection closing changes nothing');
+  assert.deepEqual(
+    a.take('players').players.map((p) => p.online),
+    [true, true],
+    'the stale connection closing changes nothing',
+  );
   assert.equal(a.inbox.length, 0);
 });
 
@@ -204,13 +238,19 @@ test('conceding ends the frame; the next one starts when both players ask for it
   assert.deepEqual(over.state.frames, [0, 1]);
 
   say(lobby, b, { t: 'next' });
-  assert.deepEqual(a.take('players').players.map((p) => p.ready), [false, true]);
+  assert.deepEqual(
+    a.take('players').players.map((p) => p.ready),
+    [false, true],
+  );
   assert.ok(!a.inbox.some((m) => m.t === 'frame'));
   say(lobby, a, { t: 'next' });
   const frame = a.take('frame');
   assert.equal(frame.state.frameNo, 2);
   assert.deepEqual(frame.state.frames, [0, 1]);
-  assert.deepEqual(a.take('players').players.map((p) => p.ready), [false, false]);
+  assert.deepEqual(
+    a.take('players').players.map((p) => p.ready),
+    [false, false],
+  );
   assert.deepEqual(b.take('frame'), frame);
 });
 
@@ -464,10 +504,7 @@ test('Lobby emits authoritative shot telemetry, TPA, tableTier, handicap raceTar
   const snMatch = matchEvents[matchEvents.length - 1];
   assert.equal(snMatch.tableTier, 'pro');
   const strikerMatchSeat = snMatch.seats.find((s) => s.name === strikerName)!;
-  assert.equal(
-    strikerMatchSeat.matchTpa,
-    Math.round(computeTpa(shotEv.tpaMade, shotEv.tpaErrors) * 1000),
-  );
+  assert.equal(strikerMatchSeat.matchTpa, Math.round(computeTpa(shotEv.tpaMade, shotEv.tpaErrors) * 1000));
   assert.equal(strikerMatchSeat.tableTier, 'pro');
 
   // 3) Chase 9-Ball emits non-zero zero-sum chaseDelta on frame & match
@@ -486,9 +523,15 @@ test('Lobby emits authoritative shot telemetry, TPA, tableTier, handicap raceTar
   const chMatch = matchEvents[matchEvents.length - 1];
   assert.equal(chFrame.variant, 'chase9');
   assert.ok(chFrame.seats.some((s) => s.chaseDelta > 0));
-  assert.equal(chFrame.seats.reduce((sum, s) => sum + s.chaseDelta, 0), 0);
+  assert.equal(
+    chFrame.seats.reduce((sum, s) => sum + s.chaseDelta, 0),
+    0,
+  );
   assert.ok(chMatch.seats.some((s) => s.chaseDelta > 0));
-  assert.equal(chMatch.seats.reduce((sum, s) => sum + s.chaseDelta, 0), 0);
+  assert.equal(
+    chMatch.seats.reduce((sum, s) => sum + s.chaseDelta, 0),
+    0,
+  );
 });
 
 test('Lobby enforces resolveAuthorizedSeatLoadout authorization hook and propagates seatMaintenance deterministically', () => {
@@ -694,17 +737,35 @@ test('spectators receive mid-match state, poses, chalk, shots, updates, frames, 
   assert.deepEqual(s2.take('shot'), shotA);
 
   lobby.drop(b);
-  assert.deepEqual(a.take('players').players.map((pl) => pl.online), [true, false]);
-  assert.deepEqual(s1.take('players').players.map((pl) => pl.online), [true, false]);
-  assert.deepEqual(s2.take('players').players.map((pl) => pl.online), [true, false]);
+  assert.deepEqual(
+    a.take('players').players.map((pl) => pl.online),
+    [true, false],
+  );
+  assert.deepEqual(
+    s1.take('players').players.map((pl) => pl.online),
+    [true, false],
+  );
+  assert.deepEqual(
+    s2.take('players').players.map((pl) => pl.online),
+    [true, false],
+  );
 
   const b2 = new Peer();
   say(lobby, b2, { t: 'rejoin', v: PROTOCOL, code, token: tokens[1] });
   const b2Room = b2.take('room');
   assert.deepEqual(b2Room.spectators, [{ name: 'Spectator 1' }, { name: 'Camera' }]);
-  assert.deepEqual(a.take('players').players.map((pl) => pl.online), [true, true]);
-  assert.deepEqual(s1.take('players').players.map((pl) => pl.online), [true, true]);
-  assert.deepEqual(s2.take('players').players.map((pl) => pl.online), [true, true]);
+  assert.deepEqual(
+    a.take('players').players.map((pl) => pl.online),
+    [true, true],
+  );
+  assert.deepEqual(
+    s1.take('players').players.map((pl) => pl.online),
+    [true, true],
+  );
+  assert.deepEqual(
+    s2.take('players').players.map((pl) => pl.online),
+    [true, true],
+  );
 
   clock.now += shotA.result.duration * 1000;
   say(lobby, a, { t: 'concede' });
@@ -719,7 +780,10 @@ test('spectators receive mid-match state, poses, chalk, shots, updates, frames, 
   say(lobby, a, { t: 'next' });
   a.take('players');
   b2.take('players');
-  assert.deepEqual(s1.take('players').players.map((pl) => pl.ready), [true, false]);
+  assert.deepEqual(
+    s1.take('players').players.map((pl) => pl.ready),
+    [true, false],
+  );
   s2.take('players');
 
   say(lobby, b2, { t: 'next' });
@@ -814,7 +878,13 @@ test('spectators receive initial and live presence/emote/loadout relays while be
   say(lobby, a, { t: 'emote', emote: 'applaud' });
   a.take('emote');
   b.take('emote');
-  assert.deepEqual(spectator.take('emote'), { t: 'emote', seat: 0, emote: 'applaud', ts: clock.now, serverNow: clock.now });
+  assert.deepEqual(spectator.take('emote'), {
+    t: 'emote',
+    seat: 0,
+    emote: 'applaud',
+    ts: clock.now,
+    serverNow: clock.now,
+  });
 
   say(lobby, b, { t: 'loadout', cueStyle: 'carbon' });
   a.take('players');
@@ -937,7 +1007,11 @@ test('Lobby lifecycle resets clear busyUntil/activeActions/activeEmotes on conce
   const nextStriker = frame2.state.turn === 0 ? t2.a : t2.b;
   say(t2.lobby, nextStriker, { t: 'shoot', cmd: breakOff(frame2.state) });
   const breakShot2 = nextStriker.take('shot');
-  assert.equal(breakShot2.result.state.shotNo, 1, 'next frame opening shot succeeds immediately without stale busyUntil');
+  assert.equal(
+    breakShot2.result.state.shotNo,
+    1,
+    'next frame opening shot succeeds immediately without stale busyUntil',
+  );
 
   // 3. Exhaustive CLIENT_MSG_ROLE_POLICY check
   assert.equal(CLIENT_MSG_ROLE_POLICY.ping, 'any');

@@ -64,7 +64,15 @@ class Peer implements Conn {
 }
 
 const say = (lobby: Lobby, peer: Peer, msg: ClientMsg): void => lobby.handle(peer, JSON.stringify(msg));
-const level = (dx: number, dz: number, speed: number, oa = 0, ob = 0): Shot => ({ dx, dz, ec: 1, es: 0, oa, ob, speed });
+const level = (dx: number, dz: number, speed: number, oa = 0, ob = 0): Shot => ({
+  dx,
+  dz,
+  ec: 1,
+  es: 0,
+  oa,
+  ob,
+  speed,
+});
 const hasEvent = (w: World, kind: number): boolean => w.events.some((e) => e.kind === kind);
 
 function makeShotCmd(
@@ -323,7 +331,20 @@ test('Lobby validates chalk messages, broadcasts updates without interrupting tu
   const rej = a.take('reject');
   assert.equal(rej.state?.phase, 'over');
 
-  const basePose: Pose = { m: 1, ex: 0, ey: 1.5, ez: 2, cx: -1, cz: 0, dx: 1, dz: 0, el: 0.04, oa: 0, ob: 0, pull: 0.05 };
+  const basePose: Pose = {
+    m: 1,
+    ex: 0,
+    ey: 1.5,
+    ez: 2,
+    cx: -1,
+    cz: 0,
+    dx: 1,
+    dz: 0,
+    el: 0.04,
+    oa: 0,
+    ob: 0,
+    pull: 0.05,
+  };
   say(lobby, a, { t: 'pose', p: basePose });
   const plainPose = b.take('pose');
   assert.deepEqual(plainPose, { t: 'pose', seat: 0, p: basePose });

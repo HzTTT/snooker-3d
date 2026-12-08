@@ -105,7 +105,11 @@ test('End-to-end RefereeController + Full-Body IK + RefereeView + BallsView exec
     potPocketByBall,
   });
   assert.ok(respotTask && respotTask.kind === 'respot');
-  assert.equal(respotTask.moves.every((m) => m.ball === BLACK), true, 'only potted BLACK enters respot moves');
+  assert.equal(
+    respotTask.moves.every((m) => m.ball === BLACK),
+    true,
+    'only potted BLACK enters respot moves',
+  );
   assert.equal(potPocketByBall.has(RED_FIRST), false);
   assert.equal(potPocketByBall.has(BLUE), false);
   assert.equal(potPocketByBall.has(BROWN), false);

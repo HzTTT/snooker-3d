@@ -1,15 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  BLACK,
-  CUE,
-  PINK,
-  RED_FIRST,
-  ROOM_HX,
-  ROOM_HZ,
-  YELLOW,
-} from '../shared/constants.ts';
+import { BLACK, CUE, PINK, RED_FIRST, ROOM_HX, ROOM_HZ, YELLOW } from '../shared/constants.ts';
 import { ST_GONE, ST_POTTED, ST_REST } from '../shared/physics.ts';
 import { applyShot, newFrame, replaceBalls, respot, respotPool } from '../shared/rules.ts';
 import type { Call, GameState } from '../shared/rules.ts';
@@ -18,11 +10,7 @@ import { GAME_VARIANTS, TABLE_SPECS, getVariant } from '../shared/variants.ts';
 import type { GameVariant, TableSpec } from '../shared/variants.ts';
 import { RefereeController } from '../src/game/refereeController.ts';
 import type { RefereeMotionState, RefereePhase } from '../src/game/refereeController.ts';
-import {
-  buildPostShotTask,
-  buildReplaceTask,
-  buildRerackTask,
-} from '../src/game/refereeQueue.ts';
+import { buildPostShotTask, buildReplaceTask, buildRerackTask } from '../src/game/refereeQueue.ts';
 import type { TriangleStyle } from '../src/game/refereeQueue.ts';
 import {
   applyLocalAvoidance,
@@ -44,14 +32,7 @@ import type { SightlineQuery } from '../shared/smartZones.ts';
 
 const NO_SIGHT: SightlineQuery = { cueX: 0, cueZ: 0, dirX: 1, dirZ: 0, active: false };
 
-function segmentIntersectsBox(
-  x0: number,
-  z0: number,
-  x1: number,
-  z1: number,
-  hx: number,
-  hz: number,
-): boolean {
+function segmentIntersectsBox(x0: number, z0: number, x1: number, z1: number, hx: number, hz: number): boolean {
   const dx = x1 - x0;
   const dz = z1 - z0;
   let tMin = 0;
@@ -79,14 +60,7 @@ function segmentIntersectsBox(
   return tMax >= tMin && tMax > 1e-6 && tMin < 1 - 1e-6;
 }
 
-function segmentCircleMinDist(
-  ax: number,
-  az: number,
-  bx: number,
-  bz: number,
-  cx: number,
-  cz: number,
-): number {
+function segmentCircleMinDist(ax: number, az: number, bx: number, bz: number, cx: number, cz: number): number {
   const dx = bx - ax;
   const dz = bz - az;
   const l2 = dx * dx + dz * dz;
@@ -140,10 +114,7 @@ test('buildRefereeSmartObjects generates valid pockets, spots, rackZone, and sta
       const [sx, sz] = obj.standPos;
       assert.ok(Math.abs(sx) <= ROOM_HX - 0.36 + 1e-6, `${obj.id} X inside room`);
       assert.ok(Math.abs(sz) <= ROOM_HZ - 0.36 + 1e-6, `${obj.id} Z inside room`);
-      assert.ok(
-        Math.abs(sx) >= keepX - 1e-6 || Math.abs(sz) >= keepZ - 1e-6,
-        `${obj.id} outside table footprint`,
-      );
+      assert.ok(Math.abs(sx) >= keepX - 1e-6 || Math.abs(sz) >= keepZ - 1e-6, `${obj.id} outside table footprint`);
       assert.ok(
         Math.hypot(sx - TROPHY_TABLE_X, sz - TROPHY_TABLE_Z) >= trophyClear - 1e-6,
         `${obj.id} clear of trophy table`,
@@ -198,7 +169,8 @@ test('selectStandbySmartObject penalizes sightline cones and close players while
   const awayFromPlayer = selectStandbySmartObject(spec, sight, [playerAtEvicted], evicted.id);
   assert.notEqual(awayFromPlayer.id, evicted.id);
   assert.ok(
-    Math.hypot(awayFromPlayer.standPos[0] - playerAtEvicted[0], awayFromPlayer.standPos[1] - playerAtEvicted[1]) >= 0.78,
+    Math.hypot(awayFromPlayer.standPos[0] - playerAtEvicted[0], awayFromPlayer.standPos[1] - playerAtEvicted[1]) >=
+      0.78,
   );
 });
 
@@ -252,7 +224,9 @@ test('applyLocalAvoidance separates smoothly from players and clamps outside tab
   const obs: readonly [number, number] = [0, -1.6];
   const [ax, az] = applyLocalAvoidance(0.1, -1.55, 1, 0, spec, [obs]);
   assert.ok(Math.hypot(ax - obs[0], az - obs[1]) >= 0.72 - 1e-6);
-  assert.ok(Math.abs(ax) >= spec.hl + spec.tableOut + 0.22 - 1e-6 || Math.abs(az) >= spec.hw + spec.tableOut + 0.22 - 1e-6);
+  assert.ok(
+    Math.abs(ax) >= spec.hl + spec.tableOut + 0.22 - 1e-6 || Math.abs(az) >= spec.hw + spec.tableOut + 0.22 - 1e-6,
+  );
 });
 
 test('buildRerackTask supports all 6 game variants with exact triangle styles and counts', () => {
@@ -413,7 +387,14 @@ test('RefereeController waits when ballsMoving, warps within <5mm, and sequences
   const pockets = buildTableGeometry(spec).pockets;
   const pocketObj = buildRefereeSmartObjects(spec).find((o) => o.id === 'pocket-1')!;
   const targetPos: readonly [number, number] = [spec.spots[PINK - YELLOW][0], spec.spots[PINK - YELLOW][1]];
-  const targetObj = resolveTargetSmartObject(targetPos[0], targetPos[1], spec, [], 'pink-spot', pocketObj.hand === 'left' ? 'left' : 'right');
+  const targetObj = resolveTargetSmartObject(
+    targetPos[0],
+    targetPos[1],
+    spec,
+    [],
+    'pink-spot',
+    pocketObj.hand === 'left' ? 'left' : 'right',
+  );
 
   ctrl.enqueue({
     kind: 'respot',
@@ -456,11 +437,15 @@ test('RefereeController waits when ballsMoving, warps within <5mm, and sequences
 
     if (prevPhase === 'walkToSource' && st.phase === 'reachAndPick') {
       walkToSourceTerminalErr = Math.hypot(st.x - pocketObj.standPos[0], st.z - pocketObj.standPos[1]);
-      walkToSourceYawErr = Math.abs(Math.atan2(Math.sin(st.yaw - pocketObj.standYaw), Math.cos(st.yaw - pocketObj.standYaw)));
+      walkToSourceYawErr = Math.abs(
+        Math.atan2(Math.sin(st.yaw - pocketObj.standYaw), Math.cos(st.yaw - pocketObj.standYaw)),
+      );
     }
     if (prevPhase === 'carryToTarget' && st.phase === 'reachAndPlace') {
       carryToTargetTerminalErr = Math.hypot(st.x - targetObj.standPos[0], st.z - targetObj.standPos[1]);
-      carryToTargetYawErr = Math.abs(Math.atan2(Math.sin(st.yaw - targetObj.standYaw), Math.cos(st.yaw - targetObj.standYaw)));
+      carryToTargetYawErr = Math.abs(
+        Math.atan2(Math.sin(st.yaw - targetObj.standYaw), Math.cos(st.yaw - targetObj.standYaw)),
+      );
     }
 
     if (st.phase === 'reachAndPick' && ov) {
@@ -525,7 +510,17 @@ test('RefereeController executes full snooker rerack including triangle prop and
     if (st.phase === 'standby' && !ctrl.isBusy() && i > 10) break;
   }
 
-  for (const p of ['walkToSource', 'rackLower', 'rackSettle', 'rackLift', 'reachAndPick', 'carryToTarget', 'reachAndPlace', 'retreat', 'standby'] as const) {
+  for (const p of [
+    'walkToSource',
+    'rackLower',
+    'rackSettle',
+    'rackLift',
+    'reachAndPick',
+    'carryToTarget',
+    'reachAndPlace',
+    'retreat',
+    'standby',
+  ] as const) {
     assert.ok(seenPhases.has(p), `rerack visited phase ${p}`);
   }
   assert.equal(sawTriangleVisible, true);
@@ -619,9 +614,7 @@ test('standby sightline eviction moves referee out of activeSight cone without o
   let settled = stepMotion(ctrl, spec, 1 / 60, { sight });
   for (let i = 0; i < 600; i++) {
     settled = stepMotion(ctrl, spec, 1 / 60, { sight });
-    assert.ok(
-      Math.hypot(settled.x - TROPHY_TABLE_X, settled.z - TROPHY_TABLE_Z) >= TROPHY_TABLE_R + 0.22 - 1e-3,
-    );
+    assert.ok(Math.hypot(settled.x - TROPHY_TABLE_X, settled.z - TROPHY_TABLE_Z) >= TROPHY_TABLE_R + 0.22 - 1e-3);
     if (settled.phase === 'standby' && !isPointInSightlineCone(settled.x, settled.z, sight)) break;
   }
 
@@ -657,7 +650,14 @@ test('walk stall / pocket-obstacle recovery prevents deadlock and releases all v
 
   ctrl.enqueue({
     kind: 'respot',
-    moves: [{ ball: BLACK, from: [pockets[0].cx, 0, pockets[0].cz], fromPocketId: pockets[0].id, to: [spec.spots[5][0], spec.spots[5][1]] }],
+    moves: [
+      {
+        ball: BLACK,
+        from: [pockets[0].cx, 0, pockets[0].cz],
+        fromPocketId: pockets[0].id,
+        to: [spec.spots[5][0], spec.spots[5][1]],
+      },
+    ],
   });
 
   const blockers: readonly (readonly [number, number])[] = [pocketObj.standPos, spotObj.standPos];

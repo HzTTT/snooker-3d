@@ -60,15 +60,7 @@ import {
   LocalSession,
 } from '../src/game/session.ts';
 
-function strokeFor(
-  s: GameState,
-  dx: number,
-  dz: number,
-  speed: number,
-  oa = 0,
-  ob = 0,
-  nominated = -1,
-): ShotCmd {
+function strokeFor(s: GameState, dx: number, dz: number, speed: number, oa = 0, ob = 0, nominated = -1): ShotCmd {
   const spec = getVariant(s.variant).table;
   const el = minElevation(s.xz, s.on, dx, dz, oa, ob, spec);
   return { shot: { dx, dz, ec: Math.cos(el), es: Math.sin(el), oa, ob, speed }, nominated, cue: null };
@@ -225,11 +217,11 @@ test('real physics SDT: deliberate straight, thin cut, 1-rail bank, 1-step plant
   assert.equal(rThin.telemetry.legalPots, 1);
   assert.equal(rThin.telemetry.fluke, null);
 
-  const bankX = 0.20;
+  const bankX = 0.2;
   const bankZ = -0.45;
   const bounceZ = -(HW - BALL_R * 0.916);
   const mirrorZ = 2 * bounceZ - HW;
-  const bdx = -0.10 - bankX;
+  const bdx = -0.1 - bankX;
   const bdz = mirrorZ - bankZ;
   const blen = Math.hypot(bdx, bdz);
   const bux = bdx / blen;
@@ -245,7 +237,7 @@ test('real physics SDT: deliberate straight, thin cut, 1-rail bank, 1-step plant
   assert.equal(rBank.telemetry.fluke, null);
 
   const plantState = sparseSnooker([
-    [CUE, 0, 0.30],
+    [CUE, 0, 0.3],
     [1, 0, 0.67],
     [2, 0, 0.76],
     [BLACK, SPOTS[BLACK - YELLOW][0], SPOTS[BLACK - YELLOW][1]],
@@ -361,7 +353,7 @@ test('real physics fluke classifier catches miscue pots, wrong-pocket rebounds, 
   assert.equal(miscueRes.telemetry.fluke?.reason, 'miscue_pot');
 
   const wrongPocketState = sparseSnooker([
-    [CUE, -0.35, 0.30],
+    [CUE, -0.35, 0.3],
     [1, 0.25, 0.55],
     [BLACK, -0.8, -0.5],
   ]);
@@ -391,7 +383,7 @@ test('real physics fluke classifier catches miscue pots, wrong-pocket rebounds, 
       pottedPlantBalls: [],
       ballCushionCount: { 1: 2 },
       cuePreX: -0.35,
-      cuePreZ: 0.30,
+      cuePreZ: 0.3,
     },
     tableGeo: World.forVariant('snooker').geo,
   });
@@ -536,10 +528,7 @@ test('ProfileStore persists etiquette outcomes and forwards hadFlukeSnub on onli
     assert.equal(snub2.sanctionLevel, 2);
     assert.equal(snub2.srDelta, -6);
 
-    assert.equal(
-      store.recordEtiquetteOutcome('Player 2', 'snooker', 'rec:guest', 'snubbed', 'miscue_pot'),
-      undefined,
-    );
+    assert.equal(store.recordEtiquetteOutcome('Player 2', 'snooker', 'rec:guest', 'snubbed', 'miscue_pot'), undefined);
 
     store.recordOnlineMatch(
       [
@@ -731,19 +720,27 @@ test('LocalSession VS AI mirrors AI apologize via real scheduleAiTurn and clears
   initial.chalk = [0, 0];
   initial.turn = 0;
 
-  const session = new LocalSession('ai', 'Alice', 1, 'club', 'lineup', {
-    onRoom: () => {},
-    onPlayers: () => {},
-    onFrame: () => {},
-    onShot: () => {},
-    onUpdate: () => {},
-    onPose: () => {},
-    onEmote: (ev) => emotes.push(ev),
-    onFlukePending: (p) => pendingList.push(p),
-    onEtiquette: (e) => resolutions.push(e),
-    onReject: () => {},
-    onError: () => {},
-  }, { initialState: initial, aiRand: () => 0.25 });
+  const session = new LocalSession(
+    'ai',
+    'Alice',
+    1,
+    'club',
+    'lineup',
+    {
+      onRoom: () => {},
+      onPlayers: () => {},
+      onFrame: () => {},
+      onShot: () => {},
+      onUpdate: () => {},
+      onPose: () => {},
+      onEmote: (ev) => emotes.push(ev),
+      onFlukePending: (p) => pendingList.push(p),
+      onEtiquette: (e) => resolutions.push(e),
+      onReject: () => {},
+      onError: () => {},
+    },
+    { initialState: initial, aiRand: () => 0.25 },
+  );
 
   try {
     session.sendEmote('applaud');
@@ -786,29 +783,37 @@ test('LocalSession VS AI mirrors AI apologize via real scheduleAiTurn and clears
     let aiShotFired = false;
     let playbackDoneAt = 0;
 
-    const aiSession = new LocalSession('ai', 'Alice', 1, 'pro', 'lineup', {
-      onRoom: () => {},
-      onPlayers: () => {},
-      onFrame: () => {},
-      onShot: (seat, _cmd, res) => {
-        if (seat === 1) {
-          aiShotReason = res.telemetry.fluke?.reason ?? null;
-          aiShotFired = true;
-          playbackDoneAt = Date.now();
-          aiSession.onShotPlaybackDone();
-        }
+    const aiSession = new LocalSession(
+      'ai',
+      'Alice',
+      1,
+      'pro',
+      'lineup',
+      {
+        onRoom: () => {},
+        onPlayers: () => {},
+        onFrame: () => {},
+        onShot: (seat, _cmd, res) => {
+          if (seat === 1) {
+            aiShotReason = res.telemetry.fluke?.reason ?? null;
+            aiShotFired = true;
+            playbackDoneAt = Date.now();
+            aiSession.onShotPlaybackDone();
+          }
+        },
+        onUpdate: () => {},
+        onPose: () => {},
+        onPresence: (seat: number, p: SeatPresence) => {
+          if (seat === 1 && playbackDoneAt > 0 && (p.m === 'feathering' || p.m === 'aiming')) {
+            aiAimTimes.push(Date.now() - playbackDoneAt);
+          }
+        },
+        onEmote: (ev) => aiEmotes.push(ev),
+        onReject: () => {},
+        onError: () => {},
       },
-      onUpdate: () => {},
-      onPose: () => {},
-      onPresence: (seat: number, p: SeatPresence) => {
-        if (seat === 1 && playbackDoneAt > 0 && (p.m === 'feathering' || p.m === 'aiming')) {
-          aiAimTimes.push(Date.now() - playbackDoneAt);
-        }
-      },
-      onEmote: (ev) => aiEmotes.push(ev),
-      onReject: () => {},
-      onError: () => {},
-    }, { initialState: aiTurnState, aiRand: () => 0.25 });
+      { initialState: aiTurnState, aiRand: () => 0.25 },
+    );
 
     try {
       aiSession.decide('putBack');
@@ -820,7 +825,10 @@ test('LocalSession VS AI mirrors AI apologize via real scheduleAiTurn and clears
       assert.equal(aiShotFired, true, 'AI must execute scheduled shot under mock timers');
       assert.equal(aiShotReason, 'unintended_ball');
       t.mock.timers.tick(700);
-      assert.ok(aiEmotes.some((e) => e.seat === 1 && e.emote === 'apologize'), 'AI auto-waves apologize on real AI shot');
+      assert.ok(
+        aiEmotes.some((e) => e.seat === 1 && e.emote === 'apologize'),
+        'AI auto-waves apologize on real AI shot',
+      );
       assert.equal(aiAimTimes.length, 0, 'next AI aiming does not overwrite apologize wave immediately');
     } finally {
       aiSession.dispose();
@@ -1135,19 +1143,27 @@ test('LocalSession.flushPendingFluke avoids ghost onFrame and Tour final fluke f
 
     let frameEvents = 0;
     const settledEvents: EtiquetteResolutionEvent[] = [];
-    const session = new LocalSession('ai', 'TourChamp', 1, 'club', 'lineup', {
-      onRoom: () => {},
-      onPlayers: () => {},
-      onFrame: () => {
-        frameEvents += 1;
+    const session = new LocalSession(
+      'ai',
+      'TourChamp',
+      1,
+      'club',
+      'lineup',
+      {
+        onRoom: () => {},
+        onPlayers: () => {},
+        onFrame: () => {
+          frameEvents += 1;
+        },
+        onShot: () => {},
+        onUpdate: () => {},
+        onPose: () => {},
+        onEtiquette: (e) => settledEvents.push(e),
+        onReject: () => {},
+        onError: () => {},
       },
-      onShot: () => {},
-      onUpdate: () => {},
-      onPose: () => {},
-      onEtiquette: (e) => settledEvents.push(e),
-      onReject: () => {},
-      onError: () => {},
-    }, { initialState: finalState, aiRand: makeSeededRng(601) });
+      { initialState: finalState, aiRand: makeSeededRng(601) },
+    );
 
     try {
       session.shoot(strokeFor(finalState, 0, 1, 2.0, 0, -0.45));

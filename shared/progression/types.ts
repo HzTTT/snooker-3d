@@ -14,22 +14,9 @@ import type { EtiquetteResolutionKind, FlukeReason, SportsmanshipState } from '.
 import type { ExamGrade, ExamId, GhostId, TourEventId, TrophyId } from '../modes.ts';
 import type { ShotTag } from '../telemetry.ts';
 import type { GameVariant } from '../variants.ts';
-import type {
-  CueStyleId,
-  CueVisualPattern,
-  HandAccessoryId,
-  HandGestureId,
-  HandicapPlan,
-} from './ids.ts';
+import type { CueStyleId, CueVisualPattern, HandAccessoryId, HandGestureId, HandicapPlan } from './ids.ts';
 
-export type {
-  CueStyleId,
-  CueVisualPattern,
-  HandAccessoryId,
-  HandGestureId,
-  HandicapPlan,
-  UserKey,
-};
+export type { CueStyleId, HandAccessoryId, HandGestureId, HandicapPlan, UserKey };
 
 export interface NormalizedUser {
   readonly username: string;
@@ -86,9 +73,9 @@ export type AchievementId =
 
 export type AiTier = 'club' | 'county' | 'pro';
 export type MatchKind = 'ai' | 'online';
-export type ClientMatchKind = Exclude<MatchKind, 'online'>;
+type ClientMatchKind = Exclude<MatchKind, 'online'>;
 export type ProgressMode = 'practice' | 'exam' | 'ghost' | 'daily' | 'ai' | 'tour' | 'online';
-export type ClientProgressMode = Exclude<ProgressMode, 'online'>;
+type ClientProgressMode = Exclude<ProgressMode, 'online'>;
 export type LeaderboardScope = 'all' | 'online' | 'ai';
 export type LeaderboardVariant = GameVariant | 'all';
 
@@ -117,12 +104,7 @@ const SHOP_PRICE_TABLE = {
 
 export type ShopItemKey = keyof typeof SHOP_PRICE_TABLE;
 
-export const SHOP_PRICES: Readonly<Record<ShopItemKey, number>> & Readonly<Record<string, number>> =
-  SHOP_PRICE_TABLE;
-
-export function isShopItemKey(value: unknown): value is ShopItemKey {
-  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(SHOP_PRICE_TABLE, value);
-}
+export const SHOP_PRICES: Readonly<Record<ShopItemKey, number>> & Readonly<Record<string, number>> = SHOP_PRICE_TABLE;
 
 export interface DisciplineRating {
   rating: number;
@@ -274,7 +256,7 @@ export interface UnlockCondition {
   readonly evaluate: (stats: UserStats, achievementCount: number, economy?: UserEconomy) => UnlockProgress;
 }
 
-export interface CueShaftFinish {
+interface CueShaftFinish {
   readonly roughness: number;
   readonly clearcoat: number;
   readonly clearcoatRoughness: number;
@@ -283,14 +265,14 @@ export interface CueShaftFinish {
   readonly fiberSheenColor: number;
 }
 
-export interface CueButtFinish {
+interface CueButtFinish {
   readonly roughness: number;
   readonly clearcoat: number;
   readonly clearcoatRoughness: number;
   readonly anisotropy: number;
 }
 
-export interface CueInlayMetal {
+interface CueInlayMetal {
   readonly color: [number, number, number];
   readonly roughness: number;
   readonly metalness: number;
@@ -419,12 +401,7 @@ export interface NewlyUnlocked {
   chipsDelta: number;
 }
 
-export type EconomyTxAction =
-  | 'buy_item'
-  | 'tour_buy_in'
-  | 'chalk_refill'
-  | 'tip_reshape'
-  | 'club_stipend';
+export type EconomyTxAction = 'buy_item' | 'tour_buy_in' | 'chalk_refill' | 'tip_reshape' | 'club_stipend';
 
 export type ProgressEvent =
   | {
@@ -588,7 +565,7 @@ export interface ProgressApplyResult {
   duplicate: boolean;
 }
 
-export type ProgressRejectReason =
+type ProgressRejectReason =
   | 'invalid_amount'
   | 'invalid_reward'
   | 'invalid_progress_event'
@@ -598,16 +575,14 @@ export type ProgressRejectReason =
   | 'tour_not_entered'
   | 'invalid_tour_round';
 
-export interface ProgressValidationFailure {
+interface ProgressValidationFailure {
   readonly ok: false;
   readonly status: 400 | 403 | 409;
   readonly error: ProgressRejectReason;
   readonly message: string;
 }
 
-export type ProgressValidationResult =
-  | { readonly ok: true }
-  | ProgressValidationFailure;
+export type ProgressValidationResult = { readonly ok: true } | ProgressValidationFailure;
 
 export type ProgressTryApplyResult =
   | { readonly ok: true; readonly result: ProgressApplyResult }

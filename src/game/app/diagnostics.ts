@@ -13,7 +13,7 @@ import type { Stage } from '../../render/stage.ts';
 import type { ViewportProfile } from '../../ui/viewport.ts';
 import type { AccountManager } from '../account.ts';
 import type { ResolvedSeatMotion } from '../avatarMotion.ts';
-import type { BridgePosture, RestPreference } from '../bridge.ts';
+import type { BridgePosture, RestPreference } from '../../../shared/bridge.ts';
 import type { CameraRig } from '../camera.ts';
 import type { ChalkMotion } from '../chalkMotion.ts';
 import type { DisruptionController } from '../disruptionController.ts';
@@ -129,9 +129,7 @@ export class DesyncDiagnosticsTracker {
     const rawRoom = typeof input.roomCode === 'string' ? input.roomCode.trim().slice(0, 16) : '';
     const shotNo = Number.isFinite(input.shotNo) ? Math.max(0, Math.trunc(input.shotNo)) : 0;
     const clientTs =
-      typeof input.clientTs === 'number' && Number.isFinite(input.clientTs)
-        ? input.clientTs
-        : this.nowFn();
+      typeof input.clientTs === 'number' && Number.isFinite(input.clientTs) ? input.clientTs : this.nowFn();
     const wirePayload: DesyncWirePayload = {
       variant: input.variant,
       mode: input.mode,

@@ -1,5 +1,12 @@
 import {
-  EV_BALL, EV_BOUNCE, EV_CUSHION, EV_MISCUE, EV_OFF, EV_POCKET, EV_POT, EV_STRIKE,
+  EV_BALL,
+  EV_BOUNCE,
+  EV_CUSHION,
+  EV_MISCUE,
+  EV_OFF,
+  EV_POCKET,
+  EV_POT,
+  EV_STRIKE,
 } from '../../shared/physics.ts';
 import type { SimEvent } from '../../shared/physics.ts';
 import {
@@ -96,8 +103,7 @@ export class SoundEngine {
     if (typeof window === 'undefined') return;
     if (!this.ctx) {
       const AudioCtor =
-        window.AudioContext ??
-        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtor) return;
       try {
         const ctx = new AudioCtor();
@@ -108,10 +114,7 @@ export class SoundEngine {
         this.liveCtx = null;
       }
     }
-    if (
-      this.liveCtx &&
-      (this.liveCtx.state === 'suspended' || (this.liveCtx.state as string) === 'interrupted')
-    ) {
+    if (this.liveCtx && (this.liveCtx.state === 'suspended' || (this.liveCtx.state as string) === 'interrupted')) {
       this.liveCtx.resume().catch(() => {});
     }
   }
@@ -159,8 +162,7 @@ export class SoundEngine {
     this.stopContinuousLoops();
     this.ctx = ctx;
     this.offlineMode =
-      options.offline ??
-      (typeof OfflineAudioContext !== 'undefined' && ctx instanceof OfflineAudioContext);
+      options.offline ?? (typeof OfflineAudioContext !== 'undefined' && ctx instanceof OfflineAudioContext);
     this.rng = options.rng ?? Math.random;
     if (options.volume !== undefined) {
       this.volume = clamp(options.volume, 0, 1);
@@ -218,10 +220,7 @@ export class SoundEngine {
       if (this.liveCtx.state === 'running') {
         this.liveCtx.suspend().catch(() => {});
       }
-    } else if (
-      this.liveCtx.state === 'suspended' ||
-      (this.liveCtx.state as string) === 'interrupted'
-    ) {
+    } else if (this.liveCtx.state === 'suspended' || (this.liveCtx.state as string) === 'interrupted') {
       this.liveCtx.resume().catch(() => {});
     }
   }
@@ -249,12 +248,7 @@ export class SoundEngine {
     this.rollFilter.frequency.setTargetAtTime(clamp(190 + speed * 62, 190, 580), now, 0.055);
   }
 
-  playEvent(
-    ev: SimEvent,
-    pan = 0,
-    ctxOrChalk: number | AudioEventContext = 1,
-    startTimeOffset = 0,
-  ): void {
+  playEvent(ev: SimEvent, pan = 0, ctxOrChalk: number | AudioEventContext = 1, startTimeOffset = 0): void {
     if (!this.isReady() || !Number.isFinite(ev.speed)) return;
     const p = clamp(pan, -0.85, 0.85);
     const baseCtx = normalizeContext(ctxOrChalk, this.tableStyle);
@@ -298,11 +292,7 @@ export class SoundEngine {
           }
         }
         this.recentPocketImpact.delete(ev.a);
-        this.schedulePlan(
-          planPotDrop(ev.speed, { ...mergedCtx, pocketImpactSpeed }, this.rng()),
-          p,
-          baseTime,
-        );
+        this.schedulePlan(planPotDrop(ev.speed, { ...mergedCtx, pocketImpactSpeed }, this.rng()), p, baseTime);
         break;
       }
       case EV_BOUNCE:
@@ -312,12 +302,7 @@ export class SoundEngine {
     }
   }
 
-  playStrike(
-    speed: number,
-    pan = 0,
-    ctxOrChalk: number | AudioEventContext = 1,
-    startTimeOffset = 0,
-  ): void {
+  playStrike(speed: number, pan = 0, ctxOrChalk: number | AudioEventContext = 1, startTimeOffset = 0): void {
     if (!this.isReady() || !Number.isFinite(speed)) return;
     const p = clamp(pan, -0.85, 0.85);
     const ctx = normalizeContext(ctxOrChalk, this.tableStyle);
@@ -576,13 +561,7 @@ export class SoundEngine {
     return this.ctx !== null && (this.offlineMode || this.ctx.state === 'running');
   }
 
-  private playBallClack(
-    speed: number,
-    pan: number,
-    ctx: AudioEventContext,
-    tanSpeed: number,
-    baseTime: number,
-  ): void {
+  private playBallClack(speed: number, pan: number, ctx: AudioEventContext, tanSpeed: number, baseTime: number): void {
     const windowSec = 0.036;
     this.recentClacks = this.recentClacks.filter(
       (entry) => baseTime - entry.at <= windowSec && entry.at <= baseTime + 0.05,
@@ -847,7 +826,7 @@ export class SoundEngine {
     bp.type = 'bandpass';
     bp.Q.value = 1.05;
     bp.frequency.setValueAtTime(520, now);
-    bp.frequency.exponentialRampToValueAtTime(1320, now + 0.20);
+    bp.frequency.exponentialRampToValueAtTime(1320, now + 0.2);
     bp.frequency.exponentialRampToValueAtTime(320, now + 0.74);
 
     const g = ctx.createGain();
@@ -858,7 +837,7 @@ export class SoundEngine {
     src.connect(bp);
     bp.connect(g);
     g.connect(out);
-    src.start(now, this.rng() * 1.1, 0.80);
+    src.start(now, this.rng() * 1.1, 0.8);
   }
 
   playChalkDustKnock(pan = 0): void {

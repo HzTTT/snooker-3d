@@ -1,3 +1,4 @@
+import { stripAsciiControlChars } from '../../shared/branded.ts';
 import {
   FULL_CUE_MAINTENANCE,
   getBreakCue,
@@ -23,10 +24,7 @@ import type {
 } from '../../shared/equipment.ts';
 import { getTourEvent, getTrophyDef, isTrophyId } from '../../shared/modes.ts';
 import type { TourEventId, TrophyId } from '../../shared/modes.ts';
-import {
-  getCigaretteBrand,
-  isCigaretteBrandId,
-} from '../../shared/cigarettes.ts';
+import { getCigaretteBrand, isCigaretteBrandId } from '../../shared/cigarettes.ts';
 import type { CigaretteBrandId } from '../../shared/cigarettes.ts';
 import {
   DEFAULT_LOADOUT,
@@ -116,9 +114,7 @@ export type AuthState =
       readonly online: boolean;
     };
 
-export type LoginResult =
-  | { ok: true; view: UserProfileView }
-  | { ok: false; error: string };
+export type LoginResult = { ok: true; view: UserProfileView } | { ok: false; error: string };
 
 export type UpdateLoadoutResult =
   | { ok: true; view: UserProfileView }
@@ -143,9 +139,7 @@ export interface AccountManagerOptions {
   onUnlocks?: (newly: NewlyUnlocked) => void;
 }
 
-const STARTER_UNLOCKS: UnlockSnapshot = computeUnlockSnapshot(
-  createDefaultProfile(normalizeUsername('Starter')!, 0),
-);
+const STARTER_UNLOCKS: UnlockSnapshot = computeUnlockSnapshot(createDefaultProfile(normalizeUsername('Starter')!, 0));
 
 export function hasNewlyUnlocked(newly: NewlyUnlocked): boolean {
   return (
@@ -286,9 +280,7 @@ function parseProgressApplyResponse(raw: unknown): ProgressApplyResult | null {
           : {}),
         trophies: parseTypedIdArray<TrophyId>(newlyRaw.trophies, isTrophyId),
         chipsDelta:
-          typeof newlyRaw.chipsDelta === 'number' && Number.isFinite(newlyRaw.chipsDelta)
-            ? newlyRaw.chipsDelta
-            : 0,
+          typeof newlyRaw.chipsDelta === 'number' && Number.isFinite(newlyRaw.chipsDelta) ? newlyRaw.chipsDelta : 0,
       }
     : emptyNewlyUnlocked();
   const ratingDelta = typeof raw.ratingDelta === 'number' && Number.isFinite(raw.ratingDelta) ? raw.ratingDelta : 0;
@@ -332,7 +324,8 @@ function parseLeaderboardEntry(raw: unknown): LeaderboardEntry | null {
     losses: raw.losses,
     winRate: raw.winRate,
     tpa: typeof raw.tpa === 'number' && Number.isFinite(raw.tpa) ? raw.tpa : 0,
-    robustness: typeof raw.robustness === 'number' && Number.isFinite(raw.robustness) ? raw.robustness : raw.matchesPlayed,
+    robustness:
+      typeof raw.robustness === 'number' && Number.isFinite(raw.robustness) ? raw.robustness : raw.matchesPlayed,
     established: raw.established === true,
     orderOfMerit: typeof raw.orderOfMerit === 'number' && Number.isFinite(raw.orderOfMerit) ? raw.orderOfMerit : 0,
     trophyCount: typeof raw.trophyCount === 'number' && Number.isFinite(raw.trophyCount) ? raw.trophyCount : 0,
@@ -386,7 +379,7 @@ function resolveDefaultFetch(): FetchLike | null {
 }
 
 function describeUsernameError(rawUsername: string): string {
-  const cleaned = rawUsername.replace(/[\u0000-\u001f\u007f]/g, '').trim().replace(/\s+/g, ' ');
+  const cleaned = stripAsciiControlChars(rawUsername).trim().replace(/\s+/g, ' ');
   const len = Array.from(cleaned).length;
   if (len === 0) return '请输入用户名';
   if (len > NAME_MAX) return `用户名不能超过 ${NAME_MAX} 个字符`;
@@ -965,10 +958,7 @@ export class AccountManager {
     });
   }
 
-  async fetchLeaderboard(
-    scope: LeaderboardScope,
-    variant: LeaderboardVariant = 'all',
-  ): Promise<LeaderboardResponse> {
+  async fetchLeaderboard(scope: LeaderboardScope, variant: LeaderboardVariant = 'all'): Promise<LeaderboardResponse> {
     const epoch = this.sessionEpoch;
     const viewerProfile = this.authState.status === 'authenticated' ? this.authState.profile : null;
     const params = new URLSearchParams({ scope, variant });

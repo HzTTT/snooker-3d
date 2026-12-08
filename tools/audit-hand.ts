@@ -24,22 +24,102 @@ interface AuditCase {
 }
 
 const CASES: readonly AuditCase[] = [
-  { label: 'open-low', posture: 'open', archHeight: 0.018, railSide: 0, sideRailDist: Infinity, gesture: 'classic-open' },
-  { label: 'open-mid', posture: 'open', archHeight: 0.026, railSide: 0, sideRailDist: Infinity, gesture: 'classic-open' },
-  { label: 'closed-loop', posture: 'open', archHeight: 0.026, railSide: 0, sideRailDist: Infinity, gesture: 'closed-loop' },
-  { label: 'master-arch', posture: 'open', archHeight: 0.026, railSide: 0, sideRailDist: Infinity, gesture: 'master-arch' },
-  { label: 'elevated-72', posture: 'elevated', archHeight: 0.072, railSide: 0, sideRailDist: Infinity, gesture: 'classic-open' },
-  { label: 'elevated-81', posture: 'elevated', archHeight: 0.081, railSide: 0, sideRailDist: Infinity, gesture: 'classic-open' },
-  { label: 'rail-over', posture: 'rail-over', archHeight: 0.020, railSide: 0, sideRailDist: Infinity, gesture: 'classic-open' },
-  { label: 'rail-frozen', posture: 'rail-frozen', archHeight: 0.022, railSide: 0, sideRailDist: Infinity, gesture: 'classic-open' },
-  { label: 'rail-frz-53', posture: 'rail-frozen', archHeight: 0.053, railSide: 0, sideRailDist: Infinity, gesture: 'classic-open' },
-  { label: 'rail-side-L', posture: 'rail-side', archHeight: 0.026, railSide: -1, sideRailDist: 0.045, gesture: 'classic-open' },
-  { label: 'rail-side-R', posture: 'rail-side', archHeight: 0.026, railSide: 1, sideRailDist: 0.038, gesture: 'classic-open' },
+  {
+    label: 'open-low',
+    posture: 'open',
+    archHeight: 0.018,
+    railSide: 0,
+    sideRailDist: Infinity,
+    gesture: 'classic-open',
+  },
+  {
+    label: 'open-mid',
+    posture: 'open',
+    archHeight: 0.026,
+    railSide: 0,
+    sideRailDist: Infinity,
+    gesture: 'classic-open',
+  },
+  {
+    label: 'closed-loop',
+    posture: 'open',
+    archHeight: 0.026,
+    railSide: 0,
+    sideRailDist: Infinity,
+    gesture: 'closed-loop',
+  },
+  {
+    label: 'master-arch',
+    posture: 'open',
+    archHeight: 0.026,
+    railSide: 0,
+    sideRailDist: Infinity,
+    gesture: 'master-arch',
+  },
+  {
+    label: 'elevated-72',
+    posture: 'elevated',
+    archHeight: 0.072,
+    railSide: 0,
+    sideRailDist: Infinity,
+    gesture: 'classic-open',
+  },
+  {
+    label: 'elevated-81',
+    posture: 'elevated',
+    archHeight: 0.081,
+    railSide: 0,
+    sideRailDist: Infinity,
+    gesture: 'classic-open',
+  },
+  {
+    label: 'rail-over',
+    posture: 'rail-over',
+    archHeight: 0.02,
+    railSide: 0,
+    sideRailDist: Infinity,
+    gesture: 'classic-open',
+  },
+  {
+    label: 'rail-frozen',
+    posture: 'rail-frozen',
+    archHeight: 0.022,
+    railSide: 0,
+    sideRailDist: Infinity,
+    gesture: 'classic-open',
+  },
+  {
+    label: 'rail-frz-53',
+    posture: 'rail-frozen',
+    archHeight: 0.053,
+    railSide: 0,
+    sideRailDist: Infinity,
+    gesture: 'classic-open',
+  },
+  {
+    label: 'rail-side-L',
+    posture: 'rail-side',
+    archHeight: 0.026,
+    railSide: -1,
+    sideRailDist: 0.045,
+    gesture: 'classic-open',
+  },
+  {
+    label: 'rail-side-R',
+    posture: 'rail-side',
+    archHeight: 0.026,
+    railSide: 1,
+    sideRailDist: 0.038,
+    gesture: 'classic-open',
+  },
 ];
 
 const FINGERS = ['index', 'middle', 'ring', 'pinky'] as const;
 
-function relativeDeltaEuler(solved: SolvedHandPose, joint: HandJointName): { flex: number; splay: number; roll: number } {
+function relativeDeltaEuler(
+  solved: SolvedHandPose,
+  joint: HandJointName,
+): { flex: number; splay: number; roll: number } {
   const parent = HAND_JOINT_PARENTS[joint];
   if (!parent) return { flex: 0, splay: 0, roll: 0 };
   const expected = solved.quaternions[parent].clone().multiply(DEFAULT_LEFT_HAND_REST_RIG.localQuats[joint]);
@@ -239,18 +319,63 @@ function auditCase(cfg: AuditCase): CaseMetrics {
   const closedLoopTipDistMm = Math.min(indexPad.distanceTo(thumbPad), idxTip.distanceTo(thTip)) * 1000;
 
   const caps: readonly { finger: string; a: THREE.Vector3; b: THREE.Vector3; r: number }[] = [
-    { finger: 'index', a: idxProx, b: idxInt, r: 0.0080 },
+    { finger: 'index', a: idxProx, b: idxInt, r: 0.008 },
     { finger: 'index', a: idxInt, b: idxDist, r: 0.0068 },
-    { finger: 'index', a: idxDist, b: idxTip, r: 0.0060 },
-    { finger: 'middle', a: solved.positions['middle-finger-phalanx-proximal'], b: solved.positions['middle-finger-phalanx-intermediate'], r: 0.0082 },
-    { finger: 'middle', a: solved.positions['middle-finger-phalanx-intermediate'], b: solved.positions['middle-finger-phalanx-distal'], r: 0.0070 },
-    { finger: 'middle', a: solved.positions['middle-finger-phalanx-distal'], b: solved.positions['middle-finger-tip'], r: 0.0062 },
-    { finger: 'ring', a: solved.positions['ring-finger-phalanx-proximal'], b: solved.positions['ring-finger-phalanx-intermediate'], r: 0.0076 },
-    { finger: 'ring', a: solved.positions['ring-finger-phalanx-intermediate'], b: solved.positions['ring-finger-phalanx-distal'], r: 0.0065 },
-    { finger: 'ring', a: solved.positions['ring-finger-phalanx-distal'], b: solved.positions['ring-finger-tip'], r: 0.0058 },
-    { finger: 'pinky', a: solved.positions['pinky-finger-phalanx-proximal'], b: solved.positions['pinky-finger-phalanx-intermediate'], r: 0.0068 },
-    { finger: 'pinky', a: solved.positions['pinky-finger-phalanx-intermediate'], b: solved.positions['pinky-finger-phalanx-distal'], r: 0.0058 },
-    { finger: 'pinky', a: solved.positions['pinky-finger-phalanx-distal'], b: solved.positions['pinky-finger-tip'], r: 0.0052 },
+    { finger: 'index', a: idxDist, b: idxTip, r: 0.006 },
+    {
+      finger: 'middle',
+      a: solved.positions['middle-finger-phalanx-proximal'],
+      b: solved.positions['middle-finger-phalanx-intermediate'],
+      r: 0.0082,
+    },
+    {
+      finger: 'middle',
+      a: solved.positions['middle-finger-phalanx-intermediate'],
+      b: solved.positions['middle-finger-phalanx-distal'],
+      r: 0.007,
+    },
+    {
+      finger: 'middle',
+      a: solved.positions['middle-finger-phalanx-distal'],
+      b: solved.positions['middle-finger-tip'],
+      r: 0.0062,
+    },
+    {
+      finger: 'ring',
+      a: solved.positions['ring-finger-phalanx-proximal'],
+      b: solved.positions['ring-finger-phalanx-intermediate'],
+      r: 0.0076,
+    },
+    {
+      finger: 'ring',
+      a: solved.positions['ring-finger-phalanx-intermediate'],
+      b: solved.positions['ring-finger-phalanx-distal'],
+      r: 0.0065,
+    },
+    {
+      finger: 'ring',
+      a: solved.positions['ring-finger-phalanx-distal'],
+      b: solved.positions['ring-finger-tip'],
+      r: 0.0058,
+    },
+    {
+      finger: 'pinky',
+      a: solved.positions['pinky-finger-phalanx-proximal'],
+      b: solved.positions['pinky-finger-phalanx-intermediate'],
+      r: 0.0068,
+    },
+    {
+      finger: 'pinky',
+      a: solved.positions['pinky-finger-phalanx-intermediate'],
+      b: solved.positions['pinky-finger-phalanx-distal'],
+      r: 0.0058,
+    },
+    {
+      finger: 'pinky',
+      a: solved.positions['pinky-finger-phalanx-distal'],
+      b: solved.positions['pinky-finger-tip'],
+      r: 0.0052,
+    },
   ];
 
   let minInterFingerClearMm = Infinity;
@@ -339,7 +464,15 @@ function measureTapPeakMcpDeg(): { maxMcpDeg: number; middleFollowRatio: number;
   const m = new FingerTapMotion();
   const base = solveHandSkeleton(
     DEFAULT_LEFT_HAND_REST_RIG,
-    { posture: 'open', archHeight: 0.026, shaftRadius: 0.0053, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'rhythm-tap' },
+    {
+      posture: 'open',
+      archHeight: 0.026,
+      shaftRadius: 0.0053,
+      railSide: 0,
+      sideRailDist: Infinity,
+      tension: 0,
+      gesture: 'rhythm-tap',
+    },
     EMPTY_FINGER_TAP_SAMPLE,
   );
   let maxMcpDeg = -Infinity;
@@ -350,7 +483,15 @@ function measureTapPeakMcpDeg(): { maxMcpDeg: number; middleFollowRatio: number;
     const sp = m.step(1 / 60, { active: true, posture: 'open', accessory: 'none', tension: 0, gesture: 'rhythm-tap' });
     const s = solveHandSkeleton(
       DEFAULT_LEFT_HAND_REST_RIG,
-      { posture: 'open', archHeight: 0.026, shaftRadius: 0.0053, railSide: 0, sideRailDist: Infinity, tension: 0, gesture: 'rhythm-tap' },
+      {
+        posture: 'open',
+        archHeight: 0.026,
+        shaftRadius: 0.0053,
+        railSide: 0,
+        sideRailDist: Infinity,
+        tension: 0,
+        gesture: 'rhythm-tap',
+      },
       sp,
     );
     nanViolations += countPoseNaNs(s);
@@ -384,36 +525,46 @@ for (const r of results) {
   totalRomViolations += r.romViolations.length;
   totalNanViolations += r.nanViolations;
   console.log(
-    `${r.label.padEnd(12)} | ROM_viol=${String(r.romViolations.length).padStart(2)} | `
-      + `PIP-DIP_err=${r.maxPipDipMismatchDeg.toFixed(1).padStart(4)}° | `
-      + `V_idx=${r.vGrooveIndexGapMm.toFixed(1).padStart(5)}mm V_th=${r.vGrooveThumbGapMm.toFixed(1).padStart(5)}mm | `
-      + (isLoop ? `loopGap=${r.closedLoopTipDistMm.toFixed(1).padStart(5)}mm | ` : '              | ')
-      + `fingerClear=${r.minInterFingerClearMm.toFixed(1).padStart(5)}mm | `
-      + `shaftClear=${r.minShaftClearMm.toFixed(1).padStart(5)}mm | `
-      + `palmClear=${r.palmShaftClearMm.toFixed(1).padStart(5)}mm | `
-      + `tipY=${r.maxTripodTipYmm.toFixed(1).padStart(4)}mm`,
+    `${r.label.padEnd(12)} | ROM_viol=${String(r.romViolations.length).padStart(2)} | ` +
+      `PIP-DIP_err=${r.maxPipDipMismatchDeg.toFixed(1).padStart(4)}° | ` +
+      `V_idx=${r.vGrooveIndexGapMm.toFixed(1).padStart(5)}mm V_th=${r.vGrooveThumbGapMm.toFixed(1).padStart(5)}mm | ` +
+      (isLoop ? `loopGap=${r.closedLoopTipDistMm.toFixed(1).padStart(5)}mm | ` : '              | ') +
+      `fingerClear=${r.minInterFingerClearMm.toFixed(1).padStart(5)}mm | ` +
+      `shaftClear=${r.minShaftClearMm.toFixed(1).padStart(5)}mm | ` +
+      `palmClear=${r.palmShaftClearMm.toFixed(1).padStart(5)}mm | ` +
+      `tipY=${r.maxTripodTipYmm.toFixed(1).padStart(4)}mm`,
   );
   if (r.romViolations.length > MAX_ROM_VIOLATIONS) {
     console.log(`   -> violations: ${r.romViolations.join(', ')}`);
     failures.push(`${r.label}: ROM_viol=${r.romViolations.length} (req: ${MAX_ROM_VIOLATIONS})`);
   }
   if (!Number.isFinite(r.maxPipDipMismatchDeg) || r.maxPipDipMismatchDeg > MAX_PIP_DIP_ERR_DEG) {
-    failures.push(`${r.label}: PIP-DIP_err=${r.maxPipDipMismatchDeg.toFixed(1)}° (req: <= ${MAX_PIP_DIP_ERR_DEG.toFixed(1)}°)`);
+    failures.push(
+      `${r.label}: PIP-DIP_err=${r.maxPipDipMismatchDeg.toFixed(1)}° (req: <= ${MAX_PIP_DIP_ERR_DEG.toFixed(1)}°)`,
+    );
   }
   if (isLoop && (!Number.isFinite(r.closedLoopTipDistMm) || r.closedLoopTipDistMm >= MAX_CLOSED_LOOP_GAP_MM)) {
-    failures.push(`${r.label}: loopGap=${r.closedLoopTipDistMm.toFixed(1)}mm (req: < ${MAX_CLOSED_LOOP_GAP_MM.toFixed(1)}mm)`);
+    failures.push(
+      `${r.label}: loopGap=${r.closedLoopTipDistMm.toFixed(1)}mm (req: < ${MAX_CLOSED_LOOP_GAP_MM.toFixed(1)}mm)`,
+    );
   }
   if (!Number.isFinite(r.minInterFingerClearMm) || r.minInterFingerClearMm < MIN_INTER_FINGER_CLEAR_MM) {
-    failures.push(`${r.label}: fingerClear=${r.minInterFingerClearMm.toFixed(1)}mm (req: >= ${MIN_INTER_FINGER_CLEAR_MM.toFixed(1)}mm)`);
+    failures.push(
+      `${r.label}: fingerClear=${r.minInterFingerClearMm.toFixed(1)}mm (req: >= ${MIN_INTER_FINGER_CLEAR_MM.toFixed(1)}mm)`,
+    );
   }
 }
 
-console.log(`rail-side-L max 1mm-step tip Y jump: ${railStats.maxJumpMm.toFixed(2)}mm (req: < ${MAX_RAIL_SIDE_JUMP_MM.toFixed(1)}mm)`);
 console.log(
-  `tap peak MCP ext: ${tapStats.maxMcpDeg.toFixed(1)}° (req: < ${MAX_TAP_PEAK_MCP_EXT_DEG.toFixed(1)}°) | `
-    + `middle enslaving ratio: ${(tapStats.middleFollowRatio * 100).toFixed(1)}% (req: >= ${(MIN_MIDDLE_ENSLAVING_RATIO * 100).toFixed(0)}%)`,
+  `rail-side-L max 1mm-step tip Y jump: ${railStats.maxJumpMm.toFixed(2)}mm (req: < ${MAX_RAIL_SIDE_JUMP_MM.toFixed(1)}mm)`,
 );
-console.log(`total ROM_viol=${totalRomViolations}, NaN_viol=${totalNanViolations}, avg solveHandSkeleton time: ${solveMs.toFixed(3)}ms/pose`);
+console.log(
+  `tap peak MCP ext: ${tapStats.maxMcpDeg.toFixed(1)}° (req: < ${MAX_TAP_PEAK_MCP_EXT_DEG.toFixed(1)}°) | ` +
+    `middle enslaving ratio: ${(tapStats.middleFollowRatio * 100).toFixed(1)}% (req: >= ${(MIN_MIDDLE_ENSLAVING_RATIO * 100).toFixed(0)}%)`,
+);
+console.log(
+  `total ROM_viol=${totalRomViolations}, NaN_viol=${totalNanViolations}, avg solveHandSkeleton time: ${solveMs.toFixed(3)}ms/pose`,
+);
 
 if (totalNanViolations > 0) {
   failures.push(`nanViolations=${totalNanViolations} (req: 0)`);

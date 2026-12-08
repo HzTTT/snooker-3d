@@ -21,13 +21,13 @@ import type { GameVariant } from '../../../shared/variants.ts';
 import { QUALITY, detectRecommendedQuality } from '../../render/engine.ts';
 import type { QualityName } from '../../render/engine.ts';
 import { mergeNewlyUnlocked } from '../account.ts';
-import { BRIDGE_POSTURES, parseBridgeAccessory } from '../bridge.ts';
-import type { BridgePosture } from '../bridge.ts';
+import { BRIDGE_POSTURES, parseBridgeAccessory } from '../../../shared/bridge.ts';
+import type { BridgePosture } from '../../../shared/bridge.ts';
 import type { PointerSample } from '../touchInput.ts';
 import { DEFAULT_SETTINGS, isAiDisruptionLevel } from '../types.ts';
 import type { MatchEndSummary, Settings } from '../types.ts';
 
-export const SETTINGS_KEY = 'snooker_settings_v1';
+const SETTINGS_KEY = 'snooker_settings_v1';
 
 export type OnlineStartRequest =
   | {

@@ -2,15 +2,11 @@ import * as THREE from 'three';
 
 import { BED_HEIGHT } from '../../shared/constants.ts';
 import type { TableSpec } from '../../shared/variants.ts';
-import type { RefereeMotionState, RefereePhase } from '../game/refereeController.ts';
-import type { TriangleStyle } from '../game/refereeQueue.ts';
+import type { RefereeMotionState, TriangleStyle } from '../../shared/renderTypes.ts';
 import { clampOutsideTable } from '../../shared/smartZones.ts';
 import { HUMANOID_BONES, HUMANOID_PARENTS } from './humanoidSkeleton.ts';
 import type { HumanoidBoneName } from './humanoidSkeleton.ts';
-import {
-  createEmptySampledClipPose,
-  getActiveHumanoidClipLibrary,
-} from './animationRetarget.ts';
+import { createEmptySampledClipPose, getActiveHumanoidClipLibrary } from './animationRetarget.ts';
 import type { SampledClipPose } from './animationRetarget.ts';
 import { evaluateStanceMotionWarp } from './humanoidAnimator.ts';
 import type { FootLockLocomotionSolver } from './humanoidAnimator.ts';
@@ -20,7 +16,8 @@ import type { RiggedRefereeAsset, SpringColliderDef } from './refereeAssets.ts';
 let _refVrmaSample: SampledClipPose | null = null;
 const _refVrmaEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 function getRefVrmaSample(): SampledClipPose {
-  return (_refVrmaSample ??= createEmptySampledClipPose());
+  if (!_refVrmaSample) _refVrmaSample = createEmptySampledClipPose();
+  return _refVrmaSample;
 }
 
 export const REFEREE_DIMENSIONS = {
@@ -38,7 +35,7 @@ export const REFEREE_DIMENSIONS = {
   shoulderHalfWidth: 0.172,
   clavicleLen: 0.172 - 0.038,
   shoulderChestY: 0.235 - 0.032,
-  upperArmLen: 0.320,
+  upperArmLen: 0.32,
   forearmLen: 0.295,
   handPalmOffset: 0.075,
 } as const;
@@ -222,16 +219,16 @@ function solveTorso(
   const headPos = new THREE.Vector3(0, REFEREE_DIMENSIONS.neckLen, 0).applyQuaternion(neckQuat).add(neckPos);
   const headQuat = neckQuat.clone();
 
-  const leftShoulderPos = new THREE.Vector3(
-    REFEREE_DIMENSIONS.clavicleRootX,
-    REFEREE_DIMENSIONS.shoulderChestY,
-    0.004,
-  ).applyQuaternion(chestQuat).add(chestPos);
+  const leftShoulderPos = new THREE.Vector3(REFEREE_DIMENSIONS.clavicleRootX, REFEREE_DIMENSIONS.shoulderChestY, 0.004)
+    .applyQuaternion(chestQuat)
+    .add(chestPos);
   const rightShoulderPos = new THREE.Vector3(
     -REFEREE_DIMENSIONS.clavicleRootX,
     REFEREE_DIMENSIONS.shoulderChestY,
     0.004,
-  ).applyQuaternion(chestQuat).add(chestPos);
+  )
+    .applyQuaternion(chestQuat)
+    .add(chestPos);
 
   return {
     spinePos,
@@ -301,9 +298,7 @@ function solveArm(
 
   const upperArmQuat = quatFromYAndHintX(upperDir, anatomicalHintX);
   const lowerArmQuat = quatFromYAndHintX(lowerDir, anatomicalHintX);
-  const handAxis = handFwdHint && handFwdHint.lengthSq() > 1e-6
-    ? handFwdHint.clone().normalize()
-    : lowerDir;
+  const handAxis = handFwdHint && handFwdHint.lengthSq() > 1e-6 ? handFwdHint.clone().normalize() : lowerDir;
   const handQuat = quatFromYAndHintX(handAxis, anatomicalHintX);
 
   return {
@@ -363,7 +358,10 @@ function solveLegClearOfTable(
     else nz = k.z >= 0 ? 1 : -1;
 
     const push = Math.max(0.05, Math.min(penX, penZ) + 0.04);
-    curPole = curPole.clone().add(new THREE.Vector3(nx * 1.4, 0, nz * 1.4)).normalize();
+    curPole = curPole
+      .clone()
+      .add(new THREE.Vector3(nx * 1.4, 0, nz * 1.4))
+      .normalize();
     curAnkle = clampReach(new THREE.Vector3(curAnkle.x + nx * push, curAnkle.y, curAnkle.z + nz * push));
     ik = solveTwoBoneIK(hipPos, curAnkle, REFEREE_DIMENSIONS.thighLen, REFEREE_DIMENSIONS.shinLen, curPole);
   }
@@ -414,15 +412,22 @@ function applyLookAt(
       const localEye = toEye.normalize().applyQuaternion(boneWorldQuat.head.clone().invert()).normalize();
       const eYaw = clamp(Math.atan2(localEye.x, localEye.z), -0.42, 0.42);
       const ePitch = clamp(Math.asin(clamp(-localEye.y, -1, 1)), -0.26, 0.26);
-      eyeQ = boneWorldQuat.head.clone().multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(ePitch, eYaw, 0, 'YXZ'))).normalize();
+      eyeQ = boneWorldQuat.head
+        .clone()
+        .multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(ePitch, eYaw, 0, 'YXZ')))
+        .normalize();
     } else {
       eyeQ = boneWorldQuat.head.clone().multiply(new THREE.Quaternion().setFromEuler(eyeEuler)).normalize();
     }
   } else {
     eyeQ = boneWorldQuat.head.clone().multiply(new THREE.Quaternion().setFromEuler(eyeEuler)).normalize();
   }
-  boneWorldPos.leftEye = new THREE.Vector3(0.029, 0.092, 0.078).applyQuaternion(boneWorldQuat.head).add(boneWorldPos.head);
-  boneWorldPos.rightEye = new THREE.Vector3(-0.029, 0.092, 0.078).applyQuaternion(boneWorldQuat.head).add(boneWorldPos.head);
+  boneWorldPos.leftEye = new THREE.Vector3(0.029, 0.092, 0.078)
+    .applyQuaternion(boneWorldQuat.head)
+    .add(boneWorldPos.head);
+  boneWorldPos.rightEye = new THREE.Vector3(-0.029, 0.092, 0.078)
+    .applyQuaternion(boneWorldQuat.head)
+    .add(boneWorldPos.head);
   boneWorldQuat.leftEye = eyeQ;
   boneWorldQuat.rightEye = eyeQ.clone();
   return { yaw, pitch };
@@ -460,38 +465,38 @@ export function solveRefereeFullBodyIK(
   if (walkAmt <= 0.02 && locomotionSolver) {
     locomotionSolver.reset();
   }
-  const footLock = walkAmt > 0.02 && locomotionSolver
-    ? locomotionSolver.step({
-        dt,
-        rootX: safeHx,
-        rootZ: safeHz,
-        yaw: state.yaw,
-        speed: state.speed,
-        walkPhase: state.walkPhase,
-        ankleY: ANKLE_Y,
-        stanceHalfWidth: REFEREE_DIMENSIONS.hipHalfWidth + 0.015,
-        strideScale: 0.24,
-        footLiftHeight: 0.065,
-        clipName: 'walk_female',
-        tableMargin: 0.10,
-        spec,
-      })
-    : null;
+  const footLock =
+    walkAmt > 0.02 && locomotionSolver
+      ? locomotionSolver.step({
+          dt,
+          rootX: safeHx,
+          rootZ: safeHz,
+          yaw: state.yaw,
+          speed: state.speed,
+          walkPhase: state.walkPhase,
+          ankleY: ANKLE_Y,
+          stanceHalfWidth: REFEREE_DIMENSIONS.hipHalfWidth + 0.015,
+          strideScale: 0.24,
+          footLiftHeight: 0.065,
+          clipName: 'walk_female',
+          tableMargin: 0.1,
+          spec,
+        })
+      : null;
 
   const clipLib = getActiveHumanoidClipLibrary();
   let vrmaRefPitchOverlay = 0;
   let vrmaRefHipOverlay = 0;
   if (clipLib && walkAmt <= 0.02) {
-    const refClip = state.phase === 'reachAndPlace' || state.phase === 'rackSettle'
-      ? 'referee_place_ball'
-      : state.phase === 'reachAndPick' || state.phase === 'rackLower'
-        ? 'referee_reach_spot'
-        : 'idle_female';
+    const refClip =
+      state.phase === 'reachAndPlace' || state.phase === 'rackSettle'
+        ? 'referee_place_ball'
+        : state.phase === 'reachAndPick' || state.phase === 'rackLower'
+          ? 'referee_reach_spot'
+          : 'idle_female';
     const refClipData = clipLib.get(refClip);
     if (refClipData) {
-      const tClip = refClip === 'idle_female'
-        ? state.idleClock
-        : clamp(reachBlend, 0, 1) * refClipData.duration;
+      const tClip = refClip === 'idle_female' ? state.idleClock : clamp(reachBlend, 0, 1) * refClipData.duration;
       const refSample = getRefVrmaSample();
       if (clipLib.sampleClip(refClip, tClip, refSample)) {
         _refVrmaEuler.setFromQuaternion(refSample.boneLocalQuat.chest, 'YXZ');
@@ -503,21 +508,25 @@ export function solveRefereeFullBodyIK(
 
   let hx = safeHx;
   let hz = safeHz;
-  let hipsY = BASE_HIP_Y + (footLock
-    ? footLock.hipBobY
-    : (walkAmt > 0.02 ? Math.abs(Math.sin(stride)) * 0.018 * walkAmt : Math.sin(state.idleClock * 1.4) * 0.003 + vrmaRefHipOverlay));
-  let spinePitch = 0.035 + 0.03 * walkAmt + (footLock ? Math.max(0, footLock.torsoPitchOverlay * 0.5) : vrmaRefPitchOverlay);
+  let hipsY =
+    BASE_HIP_Y +
+    (footLock
+      ? footLock.hipBobY
+      : walkAmt > 0.02
+        ? Math.abs(Math.sin(stride)) * 0.018 * walkAmt
+        : Math.sin(state.idleClock * 1.4) * 0.003 + vrmaRefHipOverlay);
+  let spinePitch =
+    0.035 + 0.03 * walkAmt + (footLock ? Math.max(0, footLock.torsoPitchOverlay * 0.5) : vrmaRefPitchOverlay);
   let torsoTurnYaw = footLock ? footLock.torsoYawOverlay * (1 - reachBlend) : 0;
-  let torsoRoll = 0;
+  const torsoRoll = 0;
   let leftProtract = 0.04;
   let rightProtract = 0.04;
-  let leftElev = -0.06;
-  let rightElev = -0.06;
+  const leftElev = -0.06;
+  const rightElev = -0.06;
 
   const hipsQuat = quatFromYAndHintZ(WORLD_UP, fwd);
 
-  const isRackReach =
-    state.phase === 'rackLower' || state.phase === 'rackSettle' || state.phase === 'rackLift';
+  const isRackReach = state.phase === 'rackLower' || state.phase === 'rackSettle' || state.phase === 'rackLift';
   const reachHand = state.reachHand;
 
   const reachHandDir = fwd.clone().multiplyScalar(0.68).addScaledVector(WORLD_UP, -0.73).normalize();
@@ -542,9 +551,10 @@ export function solveRefereeFullBodyIK(
   let rightClav = adjustClavicle(torso.chestQuat, torso.rightShoulderPos, false, rightElev, rightProtract);
 
   if (reachBlend > 0.01 && (leftTarget || rightTarget)) {
-    const activeTarget = leftTarget && rightTarget
-      ? leftTarget.clone().add(rightTarget).multiplyScalar(0.5)
-      : (leftTarget ?? rightTarget)!;
+    const activeTarget =
+      leftTarget && rightTarget
+        ? leftTarget.clone().add(rightTarget).multiplyScalar(0.5)
+        : (leftTarget ?? rightTarget)!;
     const horizDist = Math.hypot(activeTarget.x - hx, activeTarget.z - hz);
     spinePitch = clamp(0.16 + Math.max(0, horizDist - 0.34) * 1.15, 0.16, 1.05) * reachBlend;
     if (leftTarget && !rightTarget) torsoTurnYaw = 0.32 * reachBlend;
@@ -563,8 +573,8 @@ export function solveRefereeFullBodyIK(
       spinePitch = Math.min(1.42, spinePitch + 0.085);
       if (leftTarget && !rightTarget) torsoTurnYaw = clamp(torsoTurnYaw + 0.035, -0.52, 0.52);
       else if (rightTarget && !leftTarget) torsoTurnYaw = clamp(torsoTurnYaw - 0.035, -0.52, 0.52);
-      if (leftTarget) leftProtract = Math.min(0.50, leftProtract + 0.06);
-      if (rightTarget) rightProtract = Math.min(0.50, rightProtract + 0.06);
+      if (leftTarget) leftProtract = Math.min(0.5, leftProtract + 0.06);
+      if (rightTarget) rightProtract = Math.min(0.5, rightProtract + 0.06);
       hipsY = Math.max(BASE_HIP_Y - 0.09, hipsY - 0.015);
 
       const toX = activeTarget.x - hx;
@@ -620,11 +630,13 @@ export function solveRefereeFullBodyIK(
   const swingL = footLock ? -footLock.rightArmSwing * 1.15 : Math.sin(stride) * 0.18 * walkAmt;
   const swingR = footLock ? -footLock.leftArmSwing * 1.15 : -Math.sin(stride) * 0.18 * walkAmt;
 
-  const restLeftHand = leftClav.upperArmPos.clone()
+  const restLeftHand = leftClav.upperArmPos
+    .clone()
     .addScaledVector(WORLD_UP, -(REFEREE_DIMENSIONS.upperArmLen + REFEREE_DIMENSIONS.forearmLen - 0.035))
     .addScaledVector(left, 0.025)
     .addScaledVector(fwd, 0.045 + swingR);
-  const restRightHand = rightClav.upperArmPos.clone()
+  const restRightHand = rightClav.upperArmPos
+    .clone()
     .addScaledVector(WORLD_UP, -(REFEREE_DIMENSIONS.upperArmLen + REFEREE_DIMENSIONS.forearmLen - 0.035))
     .addScaledVector(right, 0.025)
     .addScaledVector(fwd, 0.045 + swingL);
@@ -632,18 +644,21 @@ export function solveRefereeFullBodyIK(
   const isBallCarryOrReach =
     state.phase === 'carryToTarget' || state.phase === 'reachAndPick' || state.phase === 'reachAndPlace';
   if (isBallCarryOrReach && reachHand !== 'none') {
-    const carryWaistY = state.phase === 'carryToTarget'
-      ? Math.max(hipsY + 0.03, spec.railTopH + 0.11)
-      : Math.max(leftClav.upperArmPos.y - 0.30, spec.railTopH + 0.14);
-    const carryFwd = state.phase === 'carryToTarget' ? 0.24 : 0.20;
+    const carryWaistY =
+      state.phase === 'carryToTarget'
+        ? Math.max(hipsY + 0.03, spec.railTopH + 0.11)
+        : Math.max(leftClav.upperArmPos.y - 0.3, spec.railTopH + 0.14);
+    const carryFwd = state.phase === 'carryToTarget' ? 0.24 : 0.2;
     if (reachHand === 'left' || reachHand === 'both') {
-      restLeftHand.copy(leftClav.upperArmPos)
+      restLeftHand
+        .copy(leftClav.upperArmPos)
         .addScaledVector(left, 0.03)
         .addScaledVector(fwd, carryFwd)
         .setY(carryWaistY);
     }
     if (reachHand === 'right' || reachHand === 'both') {
-      restRightHand.copy(rightClav.upperArmPos)
+      restRightHand
+        .copy(rightClav.upperArmPos)
         .addScaledVector(right, 0.03)
         .addScaledVector(fwd, carryFwd)
         .setY(carryWaistY);
@@ -652,25 +667,29 @@ export function solveRefereeFullBodyIK(
 
   if (state.triangleProp.visible && state.triangleProp.carryWeight > 0.05 && !isRackReach) {
     const cw = clamp(state.triangleProp.carryWeight, 0, 1);
-    const sideCarry = rightClav.upperArmPos.clone()
+    const sideCarry = rightClav.upperArmPos
+      .clone()
       .addScaledVector(WORLD_UP, -0.36)
       .addScaledVector(right, 0.09)
       .addScaledVector(fwd, 0.16);
     restRightHand.lerp(sideCarry, cw);
   }
 
-  const counterbalanceL = leftClav.upperArmPos.clone()
+  const counterbalanceL = leftClav.upperArmPos
+    .clone()
     .addScaledVector(WORLD_UP, -0.44)
     .addScaledVector(left, 0.08)
     .addScaledVector(fwd, -0.14);
-  const counterbalanceR = rightClav.upperArmPos.clone()
+  const counterbalanceR = rightClav.upperArmPos
+    .clone()
     .addScaledVector(WORLD_UP, -0.44)
     .addScaledVector(right, 0.08)
     .addScaledVector(fwd, -0.14);
 
-  const arcLift = (isBallCarryOrReach || isRackReach) && reachBlend > 0.05 && reachBlend < 0.96
-    ? Math.sin(Math.PI * reachBlend) * 0.12
-    : 0;
+  const arcLift =
+    (isBallCarryOrReach || isRackReach) && reachBlend > 0.05 && reachBlend < 0.96
+      ? Math.sin(Math.PI * reachBlend) * 0.12
+      : 0;
   const finalLeftHand = leftTarget
     ? restLeftHand.clone().lerp(leftTarget, reachBlend).addScaledVector(WORLD_UP, arcLift)
     : rightTarget
@@ -682,15 +701,27 @@ export function solveRefereeFullBodyIK(
       ? restRightHand.clone().lerp(counterbalanceR, reachBlend * 0.7)
       : restRightHand;
 
-  const elbowSide = reachBlend > 0.05 ? 0.50 : 0.30;
+  const elbowSide = reachBlend > 0.05 ? 0.5 : 0.3;
   const elbowUp = reachBlend > 0.05 ? -0.12 : -0.06;
-  const leftElbowPole = left.clone().multiplyScalar(elbowSide).addScaledVector(fwd, -0.78).addScaledVector(WORLD_UP, elbowUp);
-  const rightElbowPole = right.clone().multiplyScalar(elbowSide).addScaledVector(fwd, -0.78).addScaledVector(WORLD_UP, elbowUp);
+  const leftElbowPole = left
+    .clone()
+    .multiplyScalar(elbowSide)
+    .addScaledVector(fwd, -0.78)
+    .addScaledVector(WORLD_UP, elbowUp);
+  const rightElbowPole = right
+    .clone()
+    .multiplyScalar(elbowSide)
+    .addScaledVector(fwd, -0.78)
+    .addScaledVector(WORLD_UP, elbowUp);
   const leftHandHint = leftTarget
-    ? (isRackReach ? fwd.clone().multiplyScalar(0.32).addScaledVector(WORLD_UP, -0.95).normalize() : reachHandDir)
+    ? isRackReach
+      ? fwd.clone().multiplyScalar(0.32).addScaledVector(WORLD_UP, -0.95).normalize()
+      : reachHandDir
     : undefined;
   const rightHandHint = rightTarget
-    ? (isRackReach ? fwd.clone().multiplyScalar(0.32).addScaledVector(WORLD_UP, -0.95).normalize() : reachHandDir)
+    ? isRackReach
+      ? fwd.clone().multiplyScalar(0.32).addScaledVector(WORLD_UP, -0.95).normalize()
+      : reachHandDir
     : undefined;
 
   const leftArm = solveArm(leftClav.upperArmPos, finalLeftHand, leftElbowPole, left, true, spec, leftHandHint);
@@ -717,18 +748,22 @@ export function solveRefereeFullBodyIK(
   const liftL = Math.max(0, Math.sin(stride)) * 0.065 * walkAmt;
   const liftR = Math.max(0, -Math.sin(stride)) * 0.065 * walkAmt;
 
-  const leftAnkleTarget = footLock && reachBlend < 0.05
-    ? footLock.leftFootTarget.clone()
-    : leftHipPos.clone()
-        .setY(ANKLE_Y + liftL)
-        .addScaledVector(fwd, Math.sin(stride) * strideLen - 0.04 * reachBlend)
-        .addScaledVector(left, 0.015);
-  const rightAnkleTarget = footLock && reachBlend < 0.05
-    ? footLock.rightFootTarget.clone()
-    : rightHipPos.clone()
-        .setY(ANKLE_Y + liftR)
-        .addScaledVector(fwd, -Math.sin(stride) * strideLen - 0.04 * reachBlend)
-        .addScaledVector(right, 0.015);
+  const leftAnkleTarget =
+    footLock && reachBlend < 0.05
+      ? footLock.leftFootTarget.clone()
+      : leftHipPos
+          .clone()
+          .setY(ANKLE_Y + liftL)
+          .addScaledVector(fwd, Math.sin(stride) * strideLen - 0.04 * reachBlend)
+          .addScaledVector(left, 0.015);
+  const rightAnkleTarget =
+    footLock && reachBlend < 0.05
+      ? footLock.rightFootTarget.clone()
+      : rightHipPos
+          .clone()
+          .setY(ANKLE_Y + liftR)
+          .addScaledVector(fwd, -Math.sin(stride) * strideLen - 0.04 * reachBlend)
+          .addScaledVector(right, 0.015);
 
   const leftKneePole = fwd.clone().addScaledVector(left, 0.14).normalize();
   const rightKneePole = fwd.clone().addScaledVector(right, 0.14).normalize();
@@ -768,9 +803,9 @@ export function solveRefereeFullBodyIK(
   let triQuat = new THREE.Quaternion().setFromAxisAngle(WORLD_UP, state.triangleProp.yaw);
   if (state.triangleProp.visible && state.triangleProp.carryWeight > 0.02 && !isRackReach) {
     const handTriPos = rightHandSocketPos.clone().addScaledVector(WORLD_UP, -0.05);
-    const handTriQuat = new THREE.Quaternion().setFromAxisAngle(fwd, Math.PI * 0.42).premultiply(
-      new THREE.Quaternion().setFromAxisAngle(WORLD_UP, state.yaw),
-    );
+    const handTriQuat = new THREE.Quaternion()
+      .setFromAxisAngle(fwd, Math.PI * 0.42)
+      .premultiply(new THREE.Quaternion().setFromAxisAngle(WORLD_UP, state.yaw));
     const cw = clamp(state.triangleProp.carryWeight, 0, 1);
     triPos = triPos.lerp(handTriPos, cw);
     triQuat = triQuat.slerp(handTriQuat, cw);
@@ -836,12 +871,11 @@ export class SpringBoneSolver {
         const jd = chain.joints[i];
         const bone = asset.allBonesByName.get(jd.boneName);
         if (!bone || !bone.parent) continue;
-        const nextBone = i + 1 < chain.joints.length
-          ? asset.allBonesByName.get(chain.joints[i + 1].boneName)
-          : bone.children.find((ch) => ch instanceof THREE.Bone);
-        const restLocalDir = nextBone
-          ? nextBone.position.clone()
-          : new THREE.Vector3(0, -0.075, 0);
+        const nextBone =
+          i + 1 < chain.joints.length
+            ? asset.allBonesByName.get(chain.joints[i + 1].boneName)
+            : bone.children.find((ch) => ch instanceof THREE.Bone);
+        const restLocalDir = nextBone ? nextBone.position.clone() : new THREE.Vector3(0, -0.075, 0);
         const boneLength = Math.max(0.03, restLocalDir.length());
         restLocalDir.normalize();
 
@@ -926,7 +960,10 @@ export class SpringBoneSolver {
         j.parentBone.getWorldQuaternion(parentWorldQuat);
         j.bone.getWorldPosition(headPos);
 
-        const inertia = j.curTail.clone().sub(j.prevTail).multiplyScalar(1 - j.dragForce);
+        const inertia = j.curTail
+          .clone()
+          .sub(j.prevTail)
+          .multiplyScalar(1 - j.dragForce);
         restWorldDir.copy(j.restLocalDir).applyQuaternion(j.restLocalQuat).applyQuaternion(parentWorldQuat).normalize();
         const stiffnessForce = restWorldDir.clone().multiplyScalar(j.stiffness * safeDt);
         const gravityForce = j.gravityDir.clone().multiplyScalar(j.gravityPower * safeDt);
@@ -999,7 +1036,7 @@ export class SpringBoneSolver {
   }
 }
 
-export const REFEREE_LOCAL_OFFSETS: Readonly<Record<HumanoidBoneName, readonly [number, number, number]>> = {
+const REFEREE_LOCAL_OFFSETS: Readonly<Record<HumanoidBoneName, readonly [number, number, number]>> = {
   hips: [0, 0, 0],
   spine: [0, REFEREE_DIMENSIONS.spineToHip, 0],
   chest: [0, REFEREE_DIMENSIONS.spineLen, 0],
@@ -1151,5 +1188,3 @@ export class RefereePoseInertializer {
     };
   }
 }
-
-export type { RefereePhase };

@@ -220,7 +220,9 @@ function macroComponents(base, name, value) {
 }
 
 function morphBody(base, body) {
-  const c = Object.fromEntries(['gender', 'age', 'muscle', 'weight'].map((k) => [k, macroComponents(base, k, body[k])]));
+  const c = Object.fromEntries(
+    ['gender', 'age', 'muscle', 'weight'].map((k) => [k, macroComponents(base, k, body[k])]),
+  );
   const sum = Object.values(body.race).reduce((a, b) => a + b, 0) || 1;
   const stack = [];
   for (const [r, rw] of Object.entries(body.race)) {
@@ -272,7 +274,10 @@ function itemSkin(baseJoints, baseWeights, refs, refWeights) {
         acc.set(j, (acc.get(j) ?? 0) + bw * w);
       }
     }
-    const top = [...acc].filter(([, w]) => w > 0.001).sort((a, b) => b[1] - a[1]).slice(0, 4);
+    const top = [...acc]
+      .filter(([, w]) => w > 0.001)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4);
     const total = top.reduce((s, [, w]) => s + w, 0) || 1;
     top.forEach(([j, w], k) => {
       joints[v * 4 + k] = j;
@@ -298,10 +303,7 @@ function itemDeltas(baseDelta, refs, refWeights) {
 }
 
 async function loadMakeHumanItem(base, id) {
-  const [info, bin] = await Promise.all([
-    loadMakeHumanJson(`items/${id}.json`),
-    loadMakeHumanBin(`items/${id}.bin`),
-  ]);
+  const [info, bin] = await Promise.all([loadMakeHumanJson(`items/${id}.json`), loadMakeHumanBin(`items/${id}.bin`)]);
   const L = info.layout;
   unplane(bin, L);
   const item = {
@@ -533,15 +535,9 @@ function buildCanonicalRigAndWarp(baseRig, rawHeadsM, dims) {
   const mhEyeRIdx = mhByName.eye_r;
   const srcEyeMid = srcHeads[mhEyeLIdx].clone().add(srcHeads[mhEyeRIdx]).multiplyScalar(0.5);
   const tgtEyeMid = targetHeads.leftEye.clone().add(targetHeads.rightEye).multiplyScalar(0.5);
-  dstHeads[mhHeadIdx] = tgtEyeMid
-    .clone()
-    .sub(srcEyeMid.clone().sub(srcHeads[mhHeadIdx]).multiplyScalar(globalScale));
-  dstHeads[mhEyeLIdx] = tgtEyeMid
-    .clone()
-    .add(srcHeads[mhEyeLIdx].clone().sub(srcEyeMid).multiplyScalar(globalScale));
-  dstHeads[mhEyeRIdx] = tgtEyeMid
-    .clone()
-    .add(srcHeads[mhEyeRIdx].clone().sub(srcEyeMid).multiplyScalar(globalScale));
+  dstHeads[mhHeadIdx] = tgtEyeMid.clone().sub(srcEyeMid.clone().sub(srcHeads[mhHeadIdx]).multiplyScalar(globalScale));
+  dstHeads[mhEyeLIdx] = tgtEyeMid.clone().add(srcHeads[mhEyeLIdx].clone().sub(srcEyeMid).multiplyScalar(globalScale));
+  dstHeads[mhEyeRIdx] = tgtEyeMid.clone().add(srcHeads[mhEyeRIdx].clone().sub(srcEyeMid).multiplyScalar(globalScale));
   targetHeads.leftEye.copy(dstHeads[mhEyeLIdx]);
   targetHeads.rightEye.copy(dstHeads[mhEyeRIdx]);
 
@@ -1051,9 +1047,9 @@ function addRefereeSpringBones(exportBones, exportIndexByName, hairMesh, targetH
         outJ[i * 4 + 3] = 0;
         outW[i * 4 + 3] = 0;
       }
-    } else if (vz > headPos.z + 0.03 && vy < headPos.y + 0.10 && Math.abs(vx) > 0.045) {
-      const drop = Math.max(0, headPos.y + 0.10 - vy);
-      const swayBlend = Math.min(0.65, drop / 0.10);
+    } else if (vz > headPos.z + 0.03 && vy < headPos.y + 0.1 && Math.abs(vx) > 0.045) {
+      const drop = Math.max(0, headPos.y + 0.1 - vy);
+      const swayBlend = Math.min(0.65, drop / 0.1);
       if (swayBlend > 0.05) {
         const chain = vx > 0 ? leftBang : rightBang;
         outJ[i * 4] = headIdx;
@@ -1238,7 +1234,11 @@ function writeVrmGlb({ bones, meshes, expressions, meta, springBone = null }) {
     });
   });
   bones.forEach((b, i) => {
-    if (b.parent >= 0) (json.nodes[b.parent].children ??= []).push(i);
+    if (b.parent >= 0) {
+      const parentNode = json.nodes[b.parent];
+      if (!parentNode.children) parentNode.children = [];
+      parentNode.children.push(i);
+    }
   });
 
   const ibm = new Float32Array(bones.length * 16);
@@ -1335,7 +1335,8 @@ function writeVrmGlb({ bones, meshes, expressions, meta, springBone = null }) {
         idx.push(0);
         val.push(0, 0, 0);
       }
-      (primitive.targets ??= []).push({
+      if (!primitive.targets) primitive.targets = [];
+      primitive.targets.push({
         POSITION: glb.sparseVec3(n, new Uint32Array(idx), new Float32Array(val)),
       });
       m.targetNames.push(tName);
@@ -1422,7 +1423,12 @@ function writeVrmGlb({ bones, meshes, expressions, meta, springBone = null }) {
 function convertWebpToPng(srcPath, dstPath) {
   execFileSync(
     'python3',
-    ['-c', 'from PIL import Image; import sys; Image.open(sys.argv[1]).convert("RGBA").save(sys.argv[2], "PNG", optimize=True)', srcPath, dstPath],
+    [
+      '-c',
+      'from PIL import Image; import sys; Image.open(sys.argv[1]).convert("RGBA").save(sys.argv[2], "PNG", optimize=True)',
+      srcPath,
+      dstPath,
+    ],
     { stdio: 'pipe' },
   );
   return dstPath;
@@ -1544,7 +1550,8 @@ function extractRpmMocapClip(buf, clipName, isLocomotion) {
     const q1 = new THREE.Quaternion();
     if (t <= times[0]) return q0.set(values[0], values[1], values[2], values[3]).normalize();
     const last = times.length - 1;
-    if (t >= times[last]) return q0.set(values[last * 4], values[last * 4 + 1], values[last * 4 + 2], values[last * 4 + 3]).normalize();
+    if (t >= times[last])
+      return q0.set(values[last * 4], values[last * 4 + 1], values[last * 4 + 2], values[last * 4 + 3]).normalize();
     let hi = 1;
     while (hi < last && times[hi] < t) hi++;
     const lo = hi - 1;
@@ -1629,16 +1636,36 @@ function extractRpmMocapClip(buf, clipName, isLocomotion) {
   // Detect foot plant windows via simplified FK on left/right leg pitch
   const leftPlant = [];
   const rightPlant = [];
-  if (isLocomotion && boneTracks.leftUpperLeg && boneTracks.leftLowerLeg && boneTracks.rightUpperLeg && boneTracks.rightLowerLeg) {
+  if (
+    isLocomotion &&
+    boneTracks.leftUpperLeg &&
+    boneTracks.leftLowerLeg &&
+    boneTracks.rightUpperLeg &&
+    boneTracks.rightLowerLeg
+  ) {
     const computeFootY = (upperTrack, lowerTrack, idx) => {
-      const qU = new THREE.Quaternion(upperTrack[idx * 4], upperTrack[idx * 4 + 1], upperTrack[idx * 4 + 2], upperTrack[idx * 4 + 3]);
-      const qL = new THREE.Quaternion(lowerTrack[idx * 4], lowerTrack[idx * 4 + 1], lowerTrack[idx * 4 + 2], lowerTrack[idx * 4 + 3]);
+      const qU = new THREE.Quaternion(
+        upperTrack[idx * 4],
+        upperTrack[idx * 4 + 1],
+        upperTrack[idx * 4 + 2],
+        upperTrack[idx * 4 + 3],
+      );
+      const qL = new THREE.Quaternion(
+        lowerTrack[idx * 4],
+        lowerTrack[idx * 4 + 1],
+        lowerTrack[idx * 4 + 2],
+        lowerTrack[idx * 4 + 3],
+      );
       const thigh = new THREE.Vector3(0, -0.43, 0).applyQuaternion(qU);
       const shin = new THREE.Vector3(0, -0.42, 0).applyQuaternion(qU.clone().multiply(qL));
       return hipsPosOut[idx * 3 + 1] + thigh.y + shin.y;
     };
-    const lYs = Array.from({ length: sampleCount }, (_, i) => computeFootY(boneTracks.leftUpperLeg, boneTracks.leftLowerLeg, i));
-    const rYs = Array.from({ length: sampleCount }, (_, i) => computeFootY(boneTracks.rightUpperLeg, boneTracks.rightLowerLeg, i));
+    const lYs = Array.from({ length: sampleCount }, (_, i) =>
+      computeFootY(boneTracks.leftUpperLeg, boneTracks.leftLowerLeg, i),
+    );
+    const rYs = Array.from({ length: sampleCount }, (_, i) =>
+      computeFootY(boneTracks.rightUpperLeg, boneTracks.rightLowerLeg, i),
+    );
     const lMin = Math.min(...lYs);
     const rMin = Math.min(...rYs);
     const extractWindows = (ys, minVal) => {
@@ -1706,7 +1733,8 @@ function buildAuthoredVrmaClip(name, duration, looping, keyframeFn, metaExtra = 
     for (let i = 0; i < sampleCount; i++) {
       const q = samples[i].bones?.[b] ?? new THREE.Quaternion();
       if (i > 0) {
-        const dot = arr[(i - 1) * 4] * q.x + arr[(i - 1) * 4 + 1] * q.y + arr[(i - 1) * 4 + 2] * q.z + arr[(i - 1) * 4 + 3] * q.w;
+        const dot =
+          arr[(i - 1) * 4] * q.x + arr[(i - 1) * 4 + 1] * q.y + arr[(i - 1) * 4 + 2] * q.z + arr[(i - 1) * 4 + 3] * q.w;
         if (dot < 0) q.set(-q.x, -q.y, -q.z, -q.w);
       }
       arr[i * 4] = q.x;
@@ -1746,7 +1774,7 @@ function buildSnookerAuthoredClips() {
         hipsOffset: [0.025 * stepU, hipDrop, 0.08 * stepU],
         bones: {
           hips: eulerQ(0.08 * dropU, -0.22 * stepU, -0.04 * dropU),
-          spine: eulerQ(spinePitch * 0.42, 0.10 * dropU, 0),
+          spine: eulerQ(spinePitch * 0.42, 0.1 * dropU, 0),
           chest: eulerQ(spinePitch * 0.58, 0.14 * dropU, 0.04 * dropU),
           neck: eulerQ(-spinePitch * 0.62, -0.05 * dropU, 0),
           head: eulerQ(-spinePitch * 0.32 + 0.04 * settleU, 0, 0),
@@ -1776,7 +1804,7 @@ function buildSnookerAuthoredClips() {
         hipsOffset: [0, -0.095 + breath * 0.25, 0],
         bones: {
           spine: eulerQ(0.36 + breath, 0.09, 0),
-          chest: eulerQ(0.50 + breath * 1.4, 0.12, 0.03),
+          chest: eulerQ(0.5 + breath * 1.4, 0.12, 0.03),
           neck: eulerQ(-0.54 - breath, -0.04, 0),
           head: eulerQ(-0.28, 0, 0),
           rightShoulder: eulerQ(0, -0.04 * wave, 0.03 * wave),
@@ -1849,10 +1877,10 @@ function buildSnookerAuthoredClips() {
         hipsOffset: [0, -0.095 * (1 - hipLead), -0.04 * hipLead],
         bones: {
           hips: eulerQ(0.08 * (1 - hipLead), -0.22 * (1 - hipLead), 0),
-          spine: eulerQ(spinePitch * 0.44, 0.10 * (1 - chestLead), 0),
+          spine: eulerQ(spinePitch * 0.44, 0.1 * (1 - chestLead), 0),
           chest: eulerQ(spinePitch * 0.56, 0.14 * (1 - chestLead), 0),
           neck: eulerQ(-spinePitch * 0.52 + 0.12 * headLead * (1 - hipLead), 0, 0),
-          head: eulerQ(-spinePitch * 0.25 + 0.10 * headLead * (1 - hipLead), 0, 0),
+          head: eulerQ(-spinePitch * 0.25 + 0.1 * headLead * (1 - hipLead), 0, 0),
           leftUpperArm: eulerQ(0.15 * armLead, -0.78 * (1 - armLead), -0.25 * (1 - armLead) - 1.15 * armLead),
           rightUpperArm: eulerQ(0.24 * (1 - armLead), 0.42 * (1 - armLead), 0.48 * (1 - armLead) + 1.12 * armLead),
           rightLowerArm: eulerQ(-1.15 * (1 - armLead) - 0.35 * armLead, 0, 0),
@@ -1893,9 +1921,9 @@ function buildSnookerAuthoredClips() {
       return {
         hipsOffset: [0, -0.055 * w, 0.04 * w],
         bones: {
-          hips: eulerQ(0.06 * w, 0.10 * w, 0),
+          hips: eulerQ(0.06 * w, 0.1 * w, 0),
           spine: eulerQ(0.32 * w, 0.08 * w, 0),
-          chest: eulerQ(0.44 * w, 0.10 * w, 0),
+          chest: eulerQ(0.44 * w, 0.1 * w, 0),
           neck: eulerQ(-0.28 * w, -0.06 * w, 0),
           head: eulerQ(-0.18 * w, 0, 0),
           leftUpperArm: eulerQ(0.24 * w, -0.18 * w, -1.18 + 0.25 * w),
@@ -1919,10 +1947,10 @@ function buildSnookerAuthoredClips() {
         hipsOffset: [0, -0.055 - 0.025 * down, 0.04 + 0.02 * down],
         bones: {
           spine: eulerQ(0.32 + 0.12 * down, 0.08, 0),
-          chest: eulerQ(0.44 + 0.14 * down, 0.10, 0),
+          chest: eulerQ(0.44 + 0.14 * down, 0.1, 0),
           neck: eulerQ(-0.28 - 0.08 * down, -0.06, 0),
           rightUpperArm: eulerQ(0.65 + 0.24 * down, 0.28, 0.33 - 0.12 * down),
-          rightLowerArm: eulerQ(-0.42 + 0.20 * down, 0, 0),
+          rightLowerArm: eulerQ(-0.42 + 0.2 * down, 0, 0),
           rightHand: eulerQ(0.16 * down, 0, 0),
         },
       };
@@ -1992,7 +2020,11 @@ function writeVrmaGlb(clips) {
   });
   HUMANOID_BONES.forEach((b, i) => {
     const pName = parents[b];
-    if (pName) (json.nodes[nodeIdxByBone[pName]].children ??= []).push(i);
+    if (pName) {
+      const parentNode = json.nodes[nodeIdxByBone[pName]];
+      if (!parentNode.children) parentNode.children = [];
+      parentNode.children.push(i);
+    }
   });
 
   for (const clip of clips) {
@@ -2056,7 +2088,10 @@ async function buildCharacterGlb({
     buildCanonicalRigAndWarp(base.rig, rawHeadsM, dims);
 
   const combinedMats = base.rig.bones.map((_, i) =>
-    warpMatrices[i].clone().multiply(new THREE.Matrix4().makeScale(dmToM, dmToM, dmToM)).multiply(tPoseMats[i]),
+    warpMatrices[i]
+      .clone()
+      .multiply(new THREE.Matrix4().makeScale(dmToM, dmToM, dmToM))
+      .multiply(tPoseMats[i]),
   );
 
   // Build visible body (culling triangles hidden by suit)
@@ -2104,7 +2139,11 @@ async function buildCharacterGlb({
       const x = suitPos[i * 3];
       const y = suitPos[i * 3 + 1];
       const z = suitPos[i * 3 + 2];
-      if (Math.abs(x) < Math.abs(targetHeads.leftUpperArm.x) + 0.02 && y > targetHeads.hips.y - 0.06 && y < chestTopY + 0.12) {
+      if (
+        Math.abs(x) < Math.abs(targetHeads.leftUpperArm.x) + 0.02 &&
+        y > targetHeads.hips.y - 0.06 &&
+        y < chestTopY + 0.12
+      ) {
         const wy = (y - waistCenterY) / 0.16;
         const waistDart = Math.exp(-wy * wy);
         suitPos[i * 3] = x * (1 - 0.14 * waistDart);
@@ -2128,9 +2167,9 @@ async function buildCharacterGlb({
 
   const suitParts = splitMeshByTriangles(suitMeshBase, (cx, _cy, _cz, u, v) => {
     if (v > 0.465 && u < 0.745) return 'trousers';
-    if (u > 0.340 && u < 0.505 && v < 0.195 && Math.abs(cx) < 0.088) return 'collarTie';
-    if (u > 0.320 && u < 0.395 && v >= 0.105 && v < 0.462) return isReferee ? 'blouse' : 'shirt';
-    if ((u > 0.715 && v < 0.465) || (u > 0.745 && v > 0.700) || (u > 0.230 && u < 0.325 && v < 0.115)) {
+    if (u > 0.34 && u < 0.505 && v < 0.195 && Math.abs(cx) < 0.088) return 'collarTie';
+    if (u > 0.32 && u < 0.395 && v >= 0.105 && v < 0.462) return isReferee ? 'blouse' : 'shirt';
+    if ((u > 0.715 && v < 0.465) || (u > 0.745 && v > 0.7) || (u > 0.23 && u < 0.325 && v < 0.115)) {
       return isReferee ? 'waistcoat' : 'shirt';
     }
     return 'waistcoat';
@@ -2182,7 +2221,7 @@ async function buildCharacterGlb({
     doubleSided: true,
     textures: isReferee ? pbrMaps.refereeHair : pbrMaps.playerHair,
     normalScale: 0.35,
-    aoStrength: 0.70,
+    aoStrength: 0.7,
   };
 
   let springBone = null;
@@ -2231,20 +2270,21 @@ async function buildCharacterGlb({
         ['blouse', 'blouse', 'RefereeBlouseMesh', pbrMaps.shirt, 4.5, 0.52, [1, 1, 1, 1]],
         ['collarTie', 'collarTie', 'RefereeBowtieMesh', pbrMaps.refereeCollarTie, 1.0, 0.55, [1, 1, 1, 1]],
         ['trousers', 'trousers', 'RefereeTrousersMesh', pbrMaps.trousers, 4.5, 0.85, [1, 1, 1, 1]],
-        ['shoes', 'shoes', 'RefereeShoesMesh', pbrMaps.shoes, 1.0, 0.60, [1, 1, 1, 1]],
+        ['shoes', 'shoes', 'RefereeShoesMesh', pbrMaps.shoes, 1.0, 0.6, [1, 1, 1, 1]],
       ]
     : [
         ['waistcoat', 'waistcoat', 'PlayerWaistcoatMesh', pbrMaps.waistcoat, 4.5, 0.88, [1, 1, 1, 1]],
         ['shirt', 'shirt', 'PlayerShirtMesh', pbrMaps.shirt, 4.5, 0.55, [1, 1, 1, 1]],
         ['collarTie', 'collarTie', 'PlayerBowtieMesh', pbrMaps.playerCollarTie, 1.0, 0.55, [1, 1, 1, 1]],
         ['trousers', 'trousers', 'PlayerTrousersMesh', pbrMaps.trousers, 4.5, 0.85, [1, 1, 1, 1]],
-        ['shoes', 'shoes', 'PlayerShoesMesh', pbrMaps.shoes, 1.0, 0.60, [1, 1, 1, 1]],
+        ['shoes', 'shoes', 'PlayerShoesMesh', pbrMaps.shoes, 1.0, 0.6, [1, 1, 1, 1]],
       ];
 
   for (const [bucketKey, matName, meshName, texSet, uvRep, nScale, baseCol] of suitConfigs) {
     const part = suitParts.get(bucketKey);
     if (!part) continue;
-    const attachPsd = bucketKey === 'waistcoat' || bucketKey === 'shirt' || bucketKey === 'blouse' || bucketKey === 'trousers';
+    const attachPsd =
+      bucketKey === 'waistcoat' || bucketKey === 'shirt' || bucketKey === 'blouse' || bucketKey === 'trousers';
     meshes.push({
       name: meshName,
       materialName: matName,
@@ -2254,7 +2294,8 @@ async function buildCharacterGlb({
       normalScale: nScale,
       aoStrength: 0.8,
       baseColorFactor: baseCol,
-      doubleSided: bucketKey === 'waistcoat' || bucketKey === 'shirt' || bucketKey === 'blouse' || bucketKey === 'collarTie',
+      doubleSided:
+        bucketKey === 'waistcoat' || bucketKey === 'shirt' || bucketKey === 'blouse' || bucketKey === 'collarTie',
       morphs: attachPsd ? suitPsd : undefined,
       keepEmptyMorphs: attachPsd,
     });
@@ -2379,9 +2420,18 @@ async function main() {
   ];
   await Promise.all(texFiles.map(([src, dst]) => fetchCached(`${MAKEHUMAN_BASE_URL}${src}`, dst)));
 
-  const maleBrowPng = convertWebpToPng(path.join(CACHE_DIR, 'tex/eyebrow002.webp'), path.join(PBR_OUT_DIR, 'eyebrow002.png'));
-  const femaleBrowPng = convertWebpToPng(path.join(CACHE_DIR, 'tex/eyebrow004.webp'), path.join(PBR_OUT_DIR, 'eyebrow004.png'));
-  const eyelashPng = convertWebpToPng(path.join(CACHE_DIR, 'tex/eyelashes01.webp'), path.join(PBR_OUT_DIR, 'eyelashes01.png'));
+  const maleBrowPng = convertWebpToPng(
+    path.join(CACHE_DIR, 'tex/eyebrow002.webp'),
+    path.join(PBR_OUT_DIR, 'eyebrow002.png'),
+  );
+  const femaleBrowPng = convertWebpToPng(
+    path.join(CACHE_DIR, 'tex/eyebrow004.webp'),
+    path.join(PBR_OUT_DIR, 'eyebrow004.png'),
+  );
+  const eyelashPng = convertWebpToPng(
+    path.join(CACHE_DIR, 'tex/eyelashes01.webp'),
+    path.join(PBR_OUT_DIR, 'eyelashes01.png'),
+  );
 
   const pbrCfg = {
     outDir: PBR_OUT_DIR,
@@ -2464,7 +2514,9 @@ async function main() {
   const vrmaBuf = writeVrmaGlb(allClips);
   const vrmaPath = path.join(ANIMS_DIR, 'humanoid-clips.vrma');
   fs.writeFileSync(vrmaPath, vrmaBuf);
-  console.log(`Wrote ${path.relative(ROOT_DIR, vrmaPath)}: ${(vrmaBuf.length / 1024).toFixed(1)} KB, ${allClips.length} VRM 1.0 clips`);
+  console.log(
+    `Wrote ${path.relative(ROOT_DIR, vrmaPath)}: ${(vrmaBuf.length / 1024).toFixed(1)} KB, ${allClips.length} VRM 1.0 clips`,
+  );
 
   const licenseMd = `# Digital Human Assets Attribution
 

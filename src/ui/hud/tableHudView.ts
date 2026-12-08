@@ -7,17 +7,17 @@ import { ballsOn, pointsRemaining } from '../../../shared/rules.ts';
 import type { Suit } from '../../../shared/rules.ts';
 import { MAX_PLAYERS, getVariant } from '../../../shared/variants.ts';
 import type { VariantSpec } from '../../../shared/variants.ts';
-import { getBridgePostureMeta } from '../../game/bridge.ts';
+import { getBridgePostureMeta } from '../../../shared/bridge.ts';
 import { MODE_CAPABILITIES } from '../../game/types.ts';
 import { ICONS, describeTarget, formatSigned, hexCss } from './formatters.ts';
 import type { HudState } from './types.ts';
 
-export interface MiniBallSlot {
+interface MiniBallSlot {
   readonly el: HTMLElement;
   readonly num: HTMLElement;
 }
 
-export interface ChaseCellSlot {
+interface ChaseCellSlot {
   readonly root: HTMLElement;
   readonly name: HTMLElement;
   readonly wins: HTMLElement;
@@ -130,7 +130,7 @@ export interface HudNodes {
   readonly cardHand: HTMLElement;
 }
 
-export function updateSuitBadge(el: HTMLElement, suit: Suit | null): void {
+function updateSuitBadge(el: HTMLElement, suit: Suit | null): void {
   if (suit === null) {
     el.classList.add('hidden');
     return;
@@ -148,7 +148,7 @@ export function updateSuitBadge(el: HTMLElement, suit: Suit | null): void {
   }
 }
 
-export function updateMiniBall(
+function updateMiniBall(
   slot: MiniBallSlot,
   spec: VariantSpec,
   ballNum: number,
@@ -684,11 +684,7 @@ export function renderTableHudNodes(st: HudState, ctx: TableHudSyncContext): voi
   if (!bannerText && st.mode === 'tour' && st.activeTour && g.phase !== 'over') {
     const ev = getTourEvent(st.activeTour.run.eventId);
     const roundLabel =
-      st.activeTour.run.round === 0
-        ? '1/4 决赛'
-        : st.activeTour.run.round === 1
-          ? '半决赛'
-          : '冠军决赛';
+      st.activeTour.run.round === 0 ? '1/4 决赛' : st.activeTour.run.round === 1 ? '半决赛' : '冠军决赛';
     bannerText = `${ev.title} · ${roundLabel}`;
     bannerTone = 'gold';
   }
@@ -726,11 +722,7 @@ export function renderTableHudNodes(st: HudState, ctx: TableHudSyncContext): voi
 
   const isSoloMode = modeCaps.isSolo;
   const showEmoteBar =
-    !isSoloMode &&
-    !isSpectator &&
-    st.phase.kind !== 'frameOver' &&
-    st.phase.kind !== 'decide' &&
-    !st.sightFocus;
+    !isSoloMode && !isSpectator && st.phase.kind !== 'frameOver' && st.phase.kind !== 'decide' && !st.sightFocus;
   n.emoteBar.classList.toggle('hidden', !showEmoteBar);
   if (showEmoteBar) {
     const onCooldown = performance.now() < st.emoteCooldownUntil;
@@ -783,13 +775,11 @@ export function renderTableHudNodes(st: HudState, ctx: TableHudSyncContext): voi
   n.btnRerack.classList.toggle('hidden', !showPracticeUtils);
   n.btnRetryChallenge.classList.toggle('hidden', !isChallengeMode);
 
-  const showAimControls =
-    st.phase.kind === 'aim' && (st.phase.stance === 'down' || st.phase.stance === 'overhead');
+  const showAimControls = st.phase.kind === 'aim' && (st.phase.stance === 'down' || st.phase.stance === 'overhead');
   n.btnRest.classList.toggle('hidden', !showAimControls);
   if (showAimControls) {
     const postureMeta = getBridgePostureMeta(st.bridgePosture);
-    const lockSuffix =
-      st.restPreference === 'auto' ? '' : st.restPreference === 'rest' ? ' · 架杆' : ' · 徒手';
+    const lockSuffix = st.restPreference === 'auto' ? '' : st.restPreference === 'rest' ? ' · 架杆' : ' · 徒手';
     n.restLabel.textContent = `${postureMeta.label}${lockSuffix}`;
     n.btnRest.classList.toggle('is-active', st.usingRest);
   }
@@ -852,11 +842,7 @@ export function renderTableHudNodes(st: HudState, ctx: TableHudSyncContext): voi
     n.btnConfirmPlace.disabled = !phase.valid;
     const zone = g.inHandZone ?? (spec.table.marking === 'baulkD' ? 'd' : 'kitchen');
     n.autoPlaceLabel.textContent =
-      g.shotNo === 0 && zone !== 'anywhere'
-        ? '标准开球位'
-        : zone === 'kitchen'
-          ? '线后摆球'
-          : '智能摆球';
+      g.shotNo === 0 && zone !== 'anywhere' ? '标准开球位' : zone === 'kitchen' ? '线后摆球' : '智能摆球';
   }
   n.btnAutoPlace.classList.toggle('hidden', !isPlace);
 

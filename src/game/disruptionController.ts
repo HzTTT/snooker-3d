@@ -1,9 +1,5 @@
 import { disruptionEventToSeatAction } from '../../shared/avatar.ts';
-import {
-  DEFAULT_CIGARETTE_ID,
-  getCigaretteBrand,
-  resolveEffectiveCigaretteSpec,
-} from '../../shared/cigarettes.ts';
+import { DEFAULT_CIGARETTE_ID, getCigaretteBrand, resolveEffectiveCigaretteSpec } from '../../shared/cigarettes.ts';
 import type { CigaretteBrandId } from '../../shared/cigarettes.ts';
 import {
   CHALK_STOCK_INITIAL,
@@ -186,8 +182,7 @@ export class DisruptionController {
     stage.disruption.clearPlumes();
     stage.disruption.clearAshtrayButts();
     stage.disruption.setSmokeReticle(null);
-    const fallbackCig =
-      localSeat !== null ? (cigaretteIds[localSeat] ?? DEFAULT_CIGARETTE_ID) : DEFAULT_CIGARETTE_ID;
+    const fallbackCig = localSeat !== null ? (cigaretteIds[localSeat] ?? DEFAULT_CIGARETTE_ID) : DEFAULT_CIGARETTE_ID;
     this.syncStageCigarettes(stage, localSeat, fallbackCig);
   }
 
@@ -212,12 +207,7 @@ export class DisruptionController {
     );
   }
 
-  onLoadoutCigaretteChanged(
-    seat: number,
-    cigaretteId: CigaretteBrandId,
-    stage: Stage,
-    localSeat: number | null,
-  ): void {
+  onLoadoutCigaretteChanged(seat: number, cigaretteId: CigaretteBrandId, stage: Stage, localSeat: number | null): void {
     if (seat < 0 || seat >= this.seatStates.length) return;
     const cur = this.seatStates[seat];
     if (!cur || (!cur.stubbedOut && cur.puffsRemaining === cur.puffsTotal)) {
@@ -247,8 +237,7 @@ export class DisruptionController {
     equippedCigaretteId: CigaretteBrandId,
     setupMode: SetupMode = this.setupMode,
   ): LocalCigaretteViewState {
-    const seatState =
-      seat !== null && seat >= 0 && seat < this.seatStates.length ? this.seatStates[seat] : null;
+    const seatState = seat !== null && seat >= 0 && seat < this.seatStates.length ? this.seatStates[seat] : null;
     const brandId = seatState?.cigaretteId ?? equippedCigaretteId;
     const effSpec = resolveEffectiveCigaretteSpec(brandId, setupMode);
     const total = Math.max(1, seatState?.puffsTotal ?? effSpec.puffsPerFrame);
@@ -261,19 +250,13 @@ export class DisruptionController {
     };
   }
 
-  startPredictedSmoke(
-    seat: number,
-    nowSec: number,
-    avatarMotion: AvatarMotionController,
-    aim: SmokeAimTarget,
-  ): void {
+  startPredictedSmoke(seat: number, nowSec: number, avatarMotion: AvatarMotionController, aim: SmokeAimTarget): void {
     this.predictedSmoke = {
       seat,
       startedAtSec: nowSec,
       inhaledFired: false,
     };
-    const seatState =
-      seat >= 0 && seat < this.seatStates.length ? this.seatStates[seat] : null;
+    const seatState = seat >= 0 && seat < this.seatStates.length ? this.seatStates[seat] : null;
     const yaw = Math.atan2(aim.dirZ, aim.dirX);
     avatarMotion.triggerAction(
       seat,
@@ -493,9 +476,7 @@ export class DisruptionController {
 
     const nowMs = Date.now();
     const localState =
-      localSeat !== null && localSeat >= 0 && localSeat < this.seatStates.length
-        ? this.seatStates[localSeat]
-        : null;
+      localSeat !== null && localSeat >= 0 && localSeat < this.seatStates.length ? this.seatStates[localSeat] : null;
     const isBusyLocal = localState !== null && nowMs < localState.busyUntil;
     if (this.wasBusyLocal && !isBusyLocal) {
       this.wasBusyLocal = false;
@@ -530,8 +511,7 @@ export class DisruptionController {
       if (item.isAiAutoWalk && !item.animStarted) {
         const avatar = resolvedAvatars?.find((r) => r.seat === ev.seat);
         const arrived =
-          avatar !== undefined &&
-          Math.hypot(avatar.x - ev.standX, avatar.z - ev.standZ) <= AVATAR_ARRIVAL_DIST;
+          avatar !== undefined && Math.hypot(avatar.x - ev.standX, avatar.z - ev.standZ) <= AVATAR_ARRIVAL_DIST;
         if (arrived || nowSec >= item.maxArrivalSec) {
           avatarMotion?.triggerAction(ev.seat, disruptionEventToSeatAction(ev), 0, false);
           item.animStarted = true;
@@ -669,10 +649,7 @@ export class DisruptionController {
       smokeAiming = false,
     } = params;
     const modeCaps = MODE_CAPABILITIES[mode];
-    const seatState =
-      seat !== null && seat >= 0 && seat < this.seatStates.length
-        ? this.seatStates[seat]
-        : null;
+    const seatState = seat !== null && seat >= 0 && seat < this.seatStates.length ? this.seatStates[seat] : null;
     const cigId = seatState?.cigaretteId ?? equippedCigaretteId;
     const brand = getCigaretteBrand(cigId);
     const effSpec = resolveEffectiveCigaretteSpec(brand.id, setupMode);
@@ -680,9 +657,7 @@ export class DisruptionController {
     const puffsRemaining = seatState?.puffsRemaining ?? puffsTotal;
     const stubbedOut = seatState?.stubbedOut ?? puffsRemaining <= 0;
     const chalkStock =
-      seat !== null && game?.chalkStock?.[seat] !== undefined
-        ? game.chalkStock[seat]
-        : CHALK_STOCK_INITIAL;
+      seat !== null && game?.chalkStock?.[seat] !== undefined ? game.chalkStock[seat] : CHALK_STOCK_INITIAL;
     const busy = seatState !== null && nowMs < seatState.busyUntil;
     const visible =
       modeCaps.allowsDisruption &&
@@ -694,11 +669,7 @@ export class DisruptionController {
       phaseKind !== 'decide';
     const isShooterTurn = game !== null && seat !== null && game.turn === seat;
     const turnAllowed = mode === 'practice' || !isShooterTurn;
-    const canAction =
-      visible &&
-      !busy &&
-      phaseKind !== 'stroke' &&
-      turnAllowed;
+    const canAction = visible && !busy && phaseKind !== 'stroke' && turnAllowed;
 
     return {
       visible,

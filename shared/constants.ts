@@ -28,15 +28,11 @@ export const NOSE_COS = Math.sqrt(1 - NOSE_SIN * NOSE_SIN);
 /** Horizontal width of the cloth-covered cushion, nose to wooden rail. */
 export const CUSHION_W = 0.048;
 /** Width of the wooden rail outside the cushion. */
-export const RAIL_W = 0.12;
+const RAIL_W = 0.12;
 /** Nose line to outer edge of the table. */
 export const TABLE_OUT = CUSHION_W + RAIL_W;
 /** Height of the top of the wooden rail above the bed (rendering only). */
 export const RAIL_TOP_H = 0.0425;
-/** Height above the bed of the lower edge of the padded leather at the back of a pocket. */
-export const LEATHER_H = 0.04;
-/** How far that leather overhangs the wall of the pocket underneath it. */
-export const LEATHER_LIP = 0.012;
 /** Bed height above the floor. */
 export const BED_HEIGHT = 0.86;
 /** Canonical room floor Y coordinate relative to the bed plane (`y = 0`). */
@@ -50,8 +46,8 @@ export const ROOM_HZ = 3.9;
 export const ROOM_H = 3.1;
 
 /** Wall sconce light world positions `[x, y, z]` shared between room lighting and analytic wall shaders. */
-export const WALL_SCONCE_Y = 1.02;
-export const WALL_SCONCE_Z_INSET = 0.22;
+const WALL_SCONCE_Y = 1.02;
+const WALL_SCONCE_Z_INSET = 0.22;
 export const WALL_SCONCE_SPOTS: readonly (readonly [number, number, number])[] = [
   [-1.35, WALL_SCONCE_Y, -(ROOM_HZ - WALL_SCONCE_Z_INSET)],
   [1.35, WALL_SCONCE_Y, -(ROOM_HZ - WALL_SCONCE_Z_INSET)],
@@ -77,14 +73,7 @@ export const NUM_BALLS = 22;
 /** Maximum display-name length in Unicode code points shared across protocol and progression. */
 export const NAME_MAX = 16;
 
-export const BALL_VALUE: readonly number[] = [
-  0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5, 6, 7,
-];
-
-export const BALL_NAME: readonly string[] = [
-  'cue', 'red', 'red', 'red', 'red', 'red', 'red', 'red', 'red', 'red', 'red', 'red', 'red', 'red', 'red', 'red',
-  'yellow', 'green', 'brown', 'blue', 'pink', 'black',
-];
+export const BALL_VALUE: readonly number[] = [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5, 6, 7];
 
 export const isRed = (i: number): boolean => i >= RED_FIRST && i <= RED_LAST;
 export const isColour = (i: number): boolean => i >= YELLOW && i <= BLACK;
@@ -103,7 +92,12 @@ export const SPOTS: readonly (readonly [number, number])[] = [
 export const BALL_COLOR: readonly number[] = [
   0xf4efe1,
   ...new Array<number>(15).fill(0xb30f17),
-  0xf0c419, 0x0b6e3c, 0x62351b, 0x1443a8, 0xee8fa9, 0x0b0b0d,
+  0xf0c419,
+  0x0b6e3c,
+  0x62351b,
+  0x1443a8,
+  0xee8fa9,
+  0x0b0b0d,
 ];
 
 // --- Physics parameters -------------------------------------------------------------------------

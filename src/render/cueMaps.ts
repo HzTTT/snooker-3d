@@ -71,7 +71,7 @@ for (let i = 0; i < 256; i++) {
 }
 for (let i = 0; i <= LIN_LUT_MAX; i++) {
   const v = i / LIN_LUT_MAX;
-  const s = v <= 0.0031308 ? 12.92 * v : 1.055 * (v ** (1 / 2.4)) - 0.055;
+  const s = v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055;
   LIN_TO_SRGB[i] = Math.round(Math.max(0, Math.min(1, s)) * 255);
 }
 for (let i = 0; i < SIN_LUT_SIZE; i++) {
@@ -94,11 +94,7 @@ function rgbToLin(rgb: readonly [number, number, number]): [number, number, numb
 }
 
 function hexToLin(hex: number): [number, number, number] {
-  return [
-    SRGB_TO_LIN[(hex >> 16) & 255],
-    SRGB_TO_LIN[(hex >> 8) & 255],
-    SRGB_TO_LIN[hex & 255],
-  ];
+  return [SRGB_TO_LIN[(hex >> 16) & 255], SRGB_TO_LIN[(hex >> 8) & 255], SRGB_TO_LIN[hex & 255]];
 }
 
 function linToByte(v: number): number {
@@ -110,9 +106,7 @@ function byte01(v: number): number {
 }
 
 function packRgba(r: number, g: number, b: number): number {
-  return IS_LITTLE_ENDIAN
-    ? (0xff000000 | (b << 16) | (g << 8) | r)
-    : ((r << 24) | (g << 16) | (b << 8) | 0xff);
+  return IS_LITTLE_ENDIAN ? 0xff000000 | (b << 16) | (g << 8) | r : (r << 24) | (g << 16) | (b << 8) | 0xff;
 }
 
 const LIN_TO_BYTE_SCALE = LIN_LUT_MAX;
@@ -133,14 +127,7 @@ function makeNoise3D(seed: number): Float32Array {
   return table;
 }
 
-function sampleNoise3DRow(
-  t: Float32Array,
-  x: number,
-  y: number,
-  z0: number,
-  z1: number,
-  sz: number,
-): number {
+function sampleNoise3DRow(t: Float32Array, x: number, y: number, z0: number, z1: number, sz: number): number {
   const fx = x + 1024;
   const fy = y + 1024;
   const ix = fx | 0;
@@ -191,27 +178,29 @@ function prepWarpRow3D(
   const z0 = (iz & 15) << 8;
   const z1 = ((iz + 1) & 15) << 8;
 
-  const first = sampleNoise3DRow(
-    noise3D,
-    (r * cosPhi[0] + offX) * scaleXY + biasX,
-    (r * sinPhi[0] + offY) * scaleXY + biasY,
-    z0,
-    z1,
-    sz,
-  ) - 0.5;
+  const first =
+    sampleNoise3DRow(
+      noise3D,
+      (r * cosPhi[0] + offX) * scaleXY + biasX,
+      (r * sinPhi[0] + offY) * scaleXY + biasY,
+      z0,
+      z1,
+      sz,
+    ) - 0.5;
   let prev = first;
   for (let x = 0; x < w; x += 4) {
     const nx = x + 4;
-    const next = nx < w
-      ? sampleNoise3DRow(
-        noise3D,
-        (r * cosPhi[nx] + offX) * scaleXY + biasX,
-        (r * sinPhi[nx] + offY) * scaleXY + biasY,
-        z0,
-        z1,
-        sz,
-      ) - 0.5
-      : first;
+    const next =
+      nx < w
+        ? sampleNoise3DRow(
+            noise3D,
+            (r * cosPhi[nx] + offX) * scaleXY + biasX,
+            (r * sinPhi[nx] + offY) * scaleXY + biasY,
+            z0,
+            z1,
+            sz,
+          ) - 0.5
+        : first;
     const step = (next - prev) * 0.25;
     out[x] = prev;
     out[x + 1] = prev + step;
@@ -404,12 +393,7 @@ function heightToNormal(
   return out;
 }
 
-function rowHeightToNormal(
-  rowHeight: Float32Array,
-  w: number,
-  h: number,
-  strengthV: number,
-): Uint8ClampedArray {
+function rowHeightToNormal(rowHeight: Float32Array, w: number, h: number, strengthV: number): Uint8ClampedArray {
   const out = new Uint8ClampedArray(w * h * 4);
   const out32 = new Int32Array(out.buffer);
   const flatPacked = packRgba(128, 128, 255);
@@ -420,11 +404,7 @@ function rowHeightToNormal(
     let packed = flatPacked;
     if (ny !== 0) {
       const inv = 1 / Math.sqrt(ny * ny + 1);
-      packed = packRgba(
-        128,
-        (127.5 - 127.5 * ny * inv + 0.5) | 0,
-        (127.5 + 127.5 * inv + 0.5) | 0,
-      );
+      packed = packRgba(128, (127.5 - 127.5 * ny * inv + 0.5) | 0, (127.5 + 127.5 * inv + 0.5) | 0);
     }
     const start = y * w;
     out32.fill(packed, start, start + w);
@@ -461,7 +441,7 @@ function getPatternLayout(pattern: CueVisualPattern, visual: CueVisualSpec): Pat
   switch (pattern) {
     case 'ash4':
       return {
-        jointRings: [{ v0: 0.490, v1: 0.500 }],
+        jointRings: [{ v0: 0.49, v1: 0.5 }],
         buttMetalRings: [],
         buttBands: [],
         nPoints: 4,
@@ -470,20 +450,20 @@ function getPatternLayout(pattern: CueVisualPattern, visual: CueVisualSpec): Pat
       };
     case 'maple4':
       return {
-        jointRings: [{ v0: 0.490, v1: 0.500 }],
+        jointRings: [{ v0: 0.49, v1: 0.5 }],
         buttMetalRings: [
           { v0: 0.846, v1: 0.854 },
-          { v0: 0.880, v1: 0.888 },
+          { v0: 0.88, v1: 0.888 },
           { v0: 0.952, v1: 0.964 },
         ],
-        buttBands: [{ v0: 0.854, v1: 0.880, color: COBALT_LIN }],
+        buttBands: [{ v0: 0.854, v1: 0.88, color: COBALT_LIN }],
         nPoints: 4,
         splice: 0.512,
-        points: 0.200,
+        points: 0.2,
       };
     case 'rosewood4':
       return {
-        jointRings: [{ v0: 0.490, v1: 0.500 }],
+        jointRings: [{ v0: 0.49, v1: 0.5 }],
         buttMetalRings: [
           { v0: 0.842, v1: 0.852 },
           { v0: 0.864, v1: 0.874 },
@@ -492,7 +472,7 @@ function getPatternLayout(pattern: CueVisualPattern, visual: CueVisualSpec): Pat
         ],
         buttBands: [],
         nPoints: 4,
-        splice: 0.510,
+        splice: 0.51,
         points: 0.205,
       };
     case 'carbon':
@@ -502,7 +482,7 @@ function getPatternLayout(pattern: CueVisualPattern, visual: CueVisualSpec): Pat
           { v0: 0.512, v1: 0.518 },
         ],
         buttMetalRings: [
-          { v0: 0.880, v1: 0.896 },
+          { v0: 0.88, v1: 0.896 },
           { v0: 0.948, v1: 0.962 },
         ],
         buttBands: [],
@@ -513,14 +493,14 @@ function getPatternLayout(pattern: CueVisualPattern, visual: CueVisualSpec): Pat
     case 'ivory6': {
       const ivoryLin = rgbToLin(visual.veneer);
       return {
-        jointRings: [{ v0: 0.490, v1: 0.500 }],
+        jointRings: [{ v0: 0.49, v1: 0.5 }],
         buttMetalRings: [
           { v0: 0.848, v1: 0.855 },
           { v0: 0.878, v1: 0.885 },
           { v0: 0.944, v1: 0.951 },
         ],
         buttBands: [
-          { v0: 0.500, v1: 0.507, color: ivoryLin },
+          { v0: 0.5, v1: 0.507, color: ivoryLin },
           { v0: 0.855, v1: 0.878, color: ivoryLin },
           { v0: 0.951, v1: 0.971, color: ivoryLin },
         ],
@@ -531,7 +511,7 @@ function getPatternLayout(pattern: CueVisualPattern, visual: CueVisualSpec): Pat
     }
     case 'imperial6':
       return {
-        jointRings: [{ v0: 0.490, v1: 0.500 }],
+        jointRings: [{ v0: 0.49, v1: 0.5 }],
         buttMetalRings: [
           { v0: 0.834, v1: 0.844 },
           { v0: 0.856, v1: 0.866 },
@@ -558,22 +538,14 @@ function seamPulse(dist: number, width: number): number {
 }
 
 function encodeAnisoUnit(ux: number, uy: number, mag: number): number {
-  return packRgba(
-    (127.5 + 127.5 * ux + 0.5) | 0,
-    (127.5 + 127.5 * uy + 0.5) | 0,
-    byte01(mag),
-  );
+  return packRgba((127.5 + 127.5 * ux + 0.5) | 0, (127.5 + 127.5 * uy + 0.5) | 0, byte01(mag));
 }
 
 function encodeAnisoNorm(ax: number, ay: number, mag: number): number {
   const len = Math.sqrt(ax * ax + ay * ay);
   if (len > 1e-4) {
     const inv = 1 / len;
-    return packRgba(
-      (127.5 + 127.5 * ax * inv + 0.5) | 0,
-      (127.5 + 127.5 * ay * inv + 0.5) | 0,
-      byte01(mag),
-    );
+    return packRgba((127.5 + 127.5 * ax * inv + 0.5) | 0, (127.5 + 127.5 * ay * inv + 0.5) | 0, byte01(mag));
   }
   return packRgba(128, 255, byte01(mag));
 }
@@ -711,13 +683,7 @@ interface ShaftContext {
   readonly aniso32: Int32Array | null;
 }
 
-function fillPureBandRow(
-  ctx: ShaftContext,
-  rowOff: number,
-  bandR: number,
-  bandG: number,
-  bandB: number,
-): void {
+function fillPureBandRow(ctx: ShaftContext, rowOff: number, bandR: number, bandG: number, bandB: number): void {
   const { w, fineRow, visual, albedo32, orm32, height, cc32, aniso32 } = ctx;
   const buttFin = visual.buttFinish;
   const roughByte = byte01(buttFin.roughness + 0.01);
@@ -727,7 +693,7 @@ function fillPureBandRow(
   orm32.fill(ormPacked, rowOff, rowOff + w);
   height.fill(0, rowOff, rowOff + w);
   for (let x = 0; x < w; x++) {
-    const tone = 0.94 + 0.10 * fineRow[x];
+    const tone = 0.94 + 0.1 * fineRow[x];
     const r = bandR * tone;
     const g = bandG * tone;
     const b = bandB * tone;
@@ -796,20 +762,27 @@ function fillPureGripRow(ctx: ShaftContext, rowOff: number, v: number): void {
     const tGrip = clamp01(0.35 * fineRow[x] + 0.45 * knurl + 0.2 * micro) * 0.65;
     const idx = rowOff + x;
     albedo32[idx] = packRgba(linToByte(bR + dR * tGrip), linToByte(bG + dG * tGrip), linToByte(bB + dB * tGrip));
-    orm32[idx] = packRgba(byte01(0.74 + 0.26 * knurl), byte01(0.78 + 0.10 * (1 - knurl)), 0);
+    orm32[idx] = packRgba(byte01(0.74 + 0.26 * knurl), byte01(0.78 + 0.1 * (1 - knurl)), 0);
     height[idx] = (knurl - 0.5) * 0.34 + (micro - 0.5) * 0.06;
   }
 }
 
-function fillPureCarbonShaftRow(
-  ctx: ShaftContext,
-  rowOff: number,
-  v: number,
-  shoulderChalkBase: number,
-): void {
+function fillPureCarbonShaftRow(ctx: ShaftContext, rowOff: number, v: number, shoulderChalkBase: number): void {
   const {
-    w, twillV, aaTv, twillCols, fineRow, shaftBaseLin, shaftGrainLin, chalkLin,
-    visual, albedo32, orm32, height, cc32, aniso32,
+    w,
+    twillV,
+    aaTv,
+    twillCols,
+    fineRow,
+    shaftBaseLin,
+    shaftGrainLin,
+    chalkLin,
+    visual,
+    albedo32,
+    orm32,
+    height,
+    cc32,
+    aniso32,
   } = ctx;
   const tv = v * twillV;
   const ivTwill = Math.floor(tv);
@@ -833,7 +806,12 @@ function fillPureCarbonShaftRow(
   const edgeV1 = smoothstep(0, aaTv * 1.5, 1 - Math.abs(fvTwill));
 
   const { iu, domeU, filU, edgeMaskU, archU0, archU1, edgeU0, edgeU1 } = twillCols;
-  const { roughness: baseRough, clearcoat: baseCc, clearcoatRoughness: baseCcRough, anisotropy: baseAniso } = visual.shaftFinish;
+  const {
+    roughness: baseRough,
+    clearcoat: baseCc,
+    clearcoatRoughness: baseCcRough,
+    anisotropy: baseAniso,
+  } = visual.shaftFinish;
   const hasChalk = shoulderChalkBase > 0.001;
 
   for (let x = 0; x < w; x++) {
@@ -877,7 +855,7 @@ function fillPureCarbonShaftRow(
       linR += (cR - linR) * dust;
       linG += (cG - linG) * dust;
       linB += (cB - linB) * dust;
-      rough += (0.90 - rough) * dust;
+      rough += (0.9 - rough) * dust;
       cc *= 1 - dust;
     }
 
@@ -902,8 +880,22 @@ function fillPureAshShaftRow(
   shoulderChalkBase: number,
 ): void {
   const {
-    w, cosPhi, sinPhi, noise3D, poreRow, fineRow, shaftWarpRow,
-    shaftBaseLin, shaftGrainLin, chalkLin, visual, albedo32, orm32, height, cc32, aniso32,
+    w,
+    cosPhi,
+    sinPhi,
+    noise3D,
+    poreRow,
+    fineRow,
+    shaftWarpRow,
+    shaftBaseLin,
+    shaftGrainLin,
+    chalkLin,
+    visual,
+    albedo32,
+    orm32,
+    height,
+    cc32,
+    aniso32,
   } = ctx;
   const offX = 0.036 + 0.016 * z;
   const offY = 0.006 + 0.003 * z;
@@ -950,29 +942,29 @@ function fillPureAshShaftRow(
     const latewood = 0.5 + 0.5 * SIN_LUT[((ringPhase * SIN_LUT_SIZE) | 0) & SIN_LUT_MASK];
     let openPore = 0;
     if (ew > 0) {
-      const p = (poreRow[x] - 0.40) * 2.5;
+      const p = (poreRow[x] - 0.4) * 2.5;
       if (p > 0) {
         openPore = p >= 1 ? ew : ew * p * p * (3 - 2 * p);
       }
     }
 
-    let grainT = 0.14 * (1 - latewood) + 0.52 * ew + 0.42 * openPore + 0.10 * fine;
+    let grainT = 0.14 * (1 - latewood) + 0.52 * ew + 0.42 * openPore + 0.1 * fine;
     if (grainT > 1) grainT = 1;
     const factor = (1 - 0.22 * openPore) * burnish;
     let linR = (sR + dR * grainT) * factor;
     let linG = (sG + dG * grainT) * factor;
     let linB = (sB + dB * grainT) * factor;
-    const ao = 1 - 0.20 * openPore - 0.05 * ew;
+    const ao = 1 - 0.2 * openPore - 0.05 * ew;
     let rough = roughBase + 0.07 * openPore + (fine - 0.5) * 0.03;
     let cc = ccBase - 0.04 * openPore;
     const ccRough = ccRoughBase + 0.04 * openPore + (fine - 0.5) * 0.03;
 
     if (hasChalk) {
-      const dust = shoulderChalkBase * (0.40 + 0.60 * (0.55 * openPore + 0.45 * fine));
+      const dust = shoulderChalkBase * (0.4 + 0.6 * (0.55 * openPore + 0.45 * fine));
       linR += (cR - linR) * dust;
       linG += (cG - linG) * dust;
       linB += (cB - linB) * dust;
-      rough += (0.90 - rough) * dust;
+      rough += (0.9 - rough) * dust;
       cc *= 1 - dust;
     }
 
@@ -983,26 +975,14 @@ function fillPureAshShaftRow(
       LIN_TO_SRGB[(linG * LIN_TO_BYTE_SCALE) | 0],
       LIN_TO_SRGB[(linB * LIN_TO_BYTE_SCALE) | 0],
     );
-    orm32[idx] = packRgba(
-      (ao * 255 + 0.5) | 0,
-      (rough * 255 + 0.5) | 0,
-      0,
-    );
+    orm32[idx] = packRgba((ao * 255 + 0.5) | 0, (rough * 255 + 0.5) | 0, 0);
     if (cc32 && aniso32) {
-      cc32[idx] = packRgba(
-        cc <= 0 ? 0 : (cc * 255 + 0.5) | 0,
-        (ccRough * 255 + 0.5) | 0,
-        255,
-      );
+      cc32[idx] = packRgba(cc <= 0 ? 0 : (cc * 255 + 0.5) | 0, (ccRough * 255 + 0.5) | 0, 255);
       let d = 0.14 * sinPhi[x] * (0.4 + ew) + 0.09 * warp;
       if (d < -0.34) d = -0.34;
       else if (d > 0.34) d = 0.34;
       const d2 = d * d;
-      aniso32[idx] = packRgba(
-        (128 + 127.5 * d * (1 - d2 * 0.1667)) | 0,
-        (128 + 127.5 * (1 - d2 * 0.5)) | 0,
-        anisoByte,
-      );
+      aniso32[idx] = packRgba((128 + 127.5 * d * (1 - d2 * 0.1667)) | 0, (128 + 127.5 * (1 - d2 * 0.5)) | 0, anisoByte);
     }
   }
 }
@@ -1017,8 +997,24 @@ function fillPureMapleShaftRow(
   shoulderChalkBase: number,
 ): void {
   const {
-    w, uArr, cosPhi, sinPhi, noise3D, poreRow, fineRow, shaftWarpRow, birdseye,
-    shaftBaseLin, shaftGrainLin, chalkLin, visual, albedo32, orm32, height, cc32, aniso32,
+    w,
+    uArr,
+    cosPhi,
+    sinPhi,
+    noise3D,
+    poreRow,
+    fineRow,
+    shaftWarpRow,
+    birdseye,
+    shaftBaseLin,
+    shaftGrainLin,
+    chalkLin,
+    visual,
+    albedo32,
+    orm32,
+    height,
+    cc32,
+    aniso32,
   } = ctx;
   const offX = 0.036 + 0.016 * z;
   const offY = 0.006 + 0.003 * z;
@@ -1055,14 +1051,15 @@ function fillPureMapleShaftRow(
     const ivEye = Math.min(birdseye.nv - 1, Math.floor(gv));
     eyeRowIdx = ivEye * eyeNu;
     eyeFv = gv - ivEye;
-    eyeStagger = (ivEye & 1) ? 0.5 : 0;
+    eyeStagger = ivEye & 1 ? 0.5 : 0;
   }
 
   for (let x = 0; x < w; x++) {
     const dist = Math.sqrt(c0 + cx * cosPhi[x] + cy * sinPhi[x]);
     const fine = fineRow[x];
     const warp = shaftWarpRow[x];
-    const ring = 0.5 + 0.5 * SIN_LUT[(((dist * 430 + warp * 0.9 + (fine - 0.5) * 0.18) * SIN_LUT_SIZE) | 0) & SIN_LUT_MASK];
+    const ring =
+      0.5 + 0.5 * SIN_LUT[(((dist * 430 + warp * 0.9 + (fine - 0.5) * 0.18) * SIN_LUT_SIZE) | 0) & SIN_LUT_MASK];
     const curl = SIN_LUT[(((curlBase + warp * 0.82 + sinPhi[x] * 0.12) * SIN_LUT_SIZE) | 0) & SIN_LUT_MASK];
 
     let eyeHalo = 0;
@@ -1108,11 +1105,11 @@ function fillPureMapleShaftRow(
     const ccRough = ccRoughBase + (fine - 0.5) * 0.025;
 
     if (hasChalk) {
-      const dust = shoulderChalkBase * (0.40 + 0.60 * (0.55 * tightPore + 0.45 * fine));
+      const dust = shoulderChalkBase * (0.4 + 0.6 * (0.55 * tightPore + 0.45 * fine));
       linR += (cR - linR) * dust;
       linG += (cG - linG) * dust;
       linB += (cB - linB) * dust;
-      rough += (0.90 - rough) * dust;
+      rough += (0.9 - rough) * dust;
       cc *= 1 - dust;
     }
 
@@ -1123,34 +1120,37 @@ function fillPureMapleShaftRow(
       LIN_TO_SRGB[linG >= 1 ? LIN_LUT_MAX : (linG * LIN_TO_BYTE_SCALE) | 0],
       LIN_TO_SRGB[linB >= 1 ? LIN_LUT_MAX : (linB * LIN_TO_BYTE_SCALE) | 0],
     );
-    orm32[idx] = packRgba(
-      (ao * 255 + 0.5) | 0,
-      (rough * 255 + 0.5) | 0,
-      0,
-    );
+    orm32[idx] = packRgba((ao * 255 + 0.5) | 0, (rough * 255 + 0.5) | 0, 0);
     if (cc32 && aniso32) {
-      cc32[idx] = packRgba(
-        cc <= 0 ? 0 : (cc * 255 + 0.5) | 0,
-        (ccRough * 255 + 0.5) | 0,
-        255,
-      );
+      cc32[idx] = packRgba(cc <= 0 ? 0 : (cc * 255 + 0.5) | 0, (ccRough * 255 + 0.5) | 0, 255);
       let d = 0.16 * curl + 0.08 * warp + eyeDeflect;
       if (d < -0.38) d = -0.38;
       else if (d > 0.38) d = 0.38;
       const d2 = d * d;
-      aniso32[idx] = packRgba(
-        (128 + 127.5 * d * (1 - d2 * 0.1667)) | 0,
-        (128 + 127.5 * (1 - d2 * 0.5)) | 0,
-        anisoByte,
-      );
+      aniso32[idx] = packRgba((128 + 127.5 * d * (1 - d2 * 0.1667)) | 0, (128 + 127.5 * (1 - d2 * 0.5)) | 0, anisoByte);
     }
   }
 }
 
 function fillPureWoodButtRow(ctx: ShaftContext, rowOff: number, r: number, z: number): void {
   const {
-    w, buttKind, uArr, cosPhi, sinPhi, noise3D, poreRow, fineRow, buttWarpRow,
-    buttBaseLin, buttGrainLin, visual, albedo32, orm32, height, cc32, aniso32,
+    w,
+    buttKind,
+    uArr,
+    cosPhi,
+    sinPhi,
+    noise3D,
+    poreRow,
+    fineRow,
+    buttWarpRow,
+    buttBaseLin,
+    buttGrainLin,
+    visual,
+    albedo32,
+    orm32,
+    height,
+    cc32,
+    aniso32,
   } = ctx;
   const offX = -0.028 + 0.011 * z;
   const offY = 0.014 - 0.004 * z;
@@ -1186,12 +1186,13 @@ function fillPureWoodButtRow(ctx: ShaftContext, rowOff: number, r: number, z: nu
     let d: number;
 
     if (buttKind === 2) {
-      const streak = 0.5 + 0.5 * SIN_LUT[(((dist * 290 + bwarp * 2.1 + uArr[x] * 3) * SIN_LUT_SIZE) | 0) & SIN_LUT_MASK];
-      const ms = (streak - 0.10) * 5.5556;
+      const streak =
+        0.5 + 0.5 * SIN_LUT[(((dist * 290 + bwarp * 2.1 + uArr[x] * 3) * SIN_LUT_SIZE) | 0) & SIN_LUT_MASK];
+      const ms = (streak - 0.1) * 5.5556;
       const mineral = ms <= 0 ? 1 : ms >= 1 ? 0 : 1 - ms * ms * (3 - 2 * ms);
       const op = (pore - 0.54) * 3.125;
       const openPore = op <= 0 ? 0 : op >= 1 ? 1 : op * op * (3 - 2 * op);
-      tButt = 0.30 * bRing + 0.50 * streak + 0.20 * fine;
+      tButt = 0.3 * bRing + 0.5 * streak + 0.2 * fine;
       dark = 1 - 0.42 * mineral - 0.14 * openPore;
       ao = 1 - 0.16 * openPore;
       rough = roughBase + 0.03 * openPore + (fine - 0.5) * 0.02;
@@ -1202,7 +1203,7 @@ function fillPureWoodButtRow(ctx: ShaftContext, rowOff: number, r: number, z: nu
     } else if (buttKind === 1) {
       const op = (pore - 0.58) * 3.3333;
       const openPore = op <= 0 ? 0 : op >= 1 ? 1 : op * op * (3 - 2 * op);
-      tButt = 0.45 * bRing + 0.35 * fine + 0.20 * pore;
+      tButt = 0.45 * bRing + 0.35 * fine + 0.2 * pore;
       dark = 1 - 0.16 * openPore;
       ao = 1 - 0.14 * openPore;
       rough = roughBase + 0.025 * openPore + (fine - 0.5) * 0.02;
@@ -1213,12 +1214,12 @@ function fillPureWoodButtRow(ctx: ShaftContext, rowOff: number, r: number, z: nu
     } else {
       const op = (pore - 0.64) * 3.846;
       const tightPore = op <= 0 ? 0 : op >= 1 ? 1 : op * op * (3 - 2 * op);
-      tButt = 0.42 * bRing + 0.38 * fine + 0.20 * pore;
-      dark = 1 - 0.10 * tightPore;
-      ao = 1 - 0.10 * tightPore;
+      tButt = 0.42 * bRing + 0.38 * fine + 0.2 * pore;
+      dark = 1 - 0.1 * tightPore;
+      ao = 1 - 0.1 * tightPore;
       rough = roughBase + 0.02 * tightPore + (fine - 0.5) * 0.02;
       hVal = 0.06 * bRing - 0.14 * tightPore;
-      d = 0.10 * bwarp;
+      d = 0.1 * bwarp;
       if (d < -0.24) d = -0.24;
       else if (d > 0.24) d = 0.24;
     }
@@ -1233,32 +1234,35 @@ function fillPureWoodButtRow(ctx: ShaftContext, rowOff: number, r: number, z: nu
       LIN_TO_SRGB[linG >= 1 ? LIN_LUT_MAX : (linG * LIN_TO_BYTE_SCALE) | 0],
       LIN_TO_SRGB[linB >= 1 ? LIN_LUT_MAX : (linB * LIN_TO_BYTE_SCALE) | 0],
     );
-    orm32[idx] = packRgba(
-      (ao * 255 + 0.5) | 0,
-      (rough * 255 + 0.5) | 0,
-      0,
-    );
+    orm32[idx] = packRgba((ao * 255 + 0.5) | 0, (rough * 255 + 0.5) | 0, 0);
     if (aniso32) {
       const d2 = d * d;
-      aniso32[idx] = packRgba(
-        (128 + 127.5 * d * (1 - d2 * 0.1667)) | 0,
-        (128 + 127.5 * (1 - d2 * 0.5)) | 0,
-        anisoByte,
-      );
+      aniso32[idx] = packRgba((128 + 127.5 * d * (1 - d2 * 0.1667)) | 0, (128 + 127.5 * (1 - d2 * 0.5)) | 0, anisoByte);
     }
   }
 }
 
-function fillCompositeCarbonRow(
-  ctx: ShaftContext,
-  rowOff: number,
-  v: number,
-  ov: RowOverlays,
-): void {
+function fillCompositeCarbonRow(ctx: ShaftContext, rowOff: number, v: number, ov: RowOverlays): void {
   const {
-    w, twillV, aaTv, twillCols, uArr, fineRow, poreRow, brushRow,
-    shaftBaseLin, shaftGrainLin, buttBaseLin, buttGrainLin, metalLin,
-    visual, albedo32, orm32, height, cc32, aniso32,
+    w,
+    twillV,
+    aaTv,
+    twillCols,
+    uArr,
+    fineRow,
+    poreRow,
+    brushRow,
+    shaftBaseLin,
+    shaftGrainLin,
+    buttBaseLin,
+    buttGrainLin,
+    metalLin,
+    visual,
+    albedo32,
+    orm32,
+    height,
+    cc32,
+    aniso32,
   } = ctx;
   const shaftFin = visual.shaftFinish;
   const buttFin = visual.buttFinish;
@@ -1330,7 +1334,7 @@ function fillCompositeCarbonRow(
       anisoMag = shaftFin.anisotropy * (0.72 + 0.28 * presence);
     } else {
       const weave = 0.5 + 0.5 * fastSinTurns(u * 24 + fine * 0.4);
-      const tButt = clamp01(0.55 * pore + 0.25 * fine + 0.20 * weave);
+      const tButt = clamp01(0.55 * pore + 0.25 * fine + 0.2 * weave);
       linR = buttBaseLin[0] + (buttGrainLin[0] - buttBaseLin[0]) * tButt;
       linG = buttBaseLin[1] + (buttGrainLin[1] - buttBaseLin[1]) * tButt;
       linB = buttBaseLin[2] + (buttGrainLin[2] - buttBaseLin[2]) * tButt;
@@ -1351,7 +1355,7 @@ function fillCompositeCarbonRow(
       linG += (buttBaseLin[1] + (buttGrainLin[1] - buttBaseLin[1]) * tGrip - linG) * m;
       linB += (buttBaseLin[2] + (buttGrainLin[2] - buttBaseLin[2]) * tGrip - linB) * m;
       ao += (0.74 + 0.26 * knurl - ao) * m;
-      rough += (0.78 + 0.10 * (1 - knurl) - rough) * m;
+      rough += (0.78 + 0.1 * (1 - knurl) - rough) * m;
       cc *= 1 - m;
       ccRough += (0.5 - ccRough) * m;
       hVal += ((knurl - 0.5) * 0.34 + (pore - 0.5) * 0.06 - hVal) * m;
@@ -1428,8 +1432,18 @@ interface SampleState {
 }
 
 const SAMPLE_TMP: SampleState = {
-  linR: 0, linG: 0, linB: 0, ao: 1, rough: 0.3, metal: 0,
-  cc: 0, ccRough: 0.5, hVal: 0, ax: 0, ay: 1, anisoMag: 0,
+  linR: 0,
+  linG: 0,
+  linB: 0,
+  ao: 1,
+  rough: 0.3,
+  metal: 0,
+  cc: 0,
+  ccRough: 0.5,
+  hVal: 0,
+  ax: 0,
+  ay: 1,
+  anisoMag: 0,
 };
 
 function evalWoodShaftPixel(
@@ -1458,13 +1472,13 @@ function evalWoodShaftPixel(
     const frac = ringPhase - (ringPhase | 0);
     const ew = smoothstep(0.0, 0.08, frac) * (1 - smoothstep(0.18, 0.36, frac));
     const latewood = 0.5 + 0.5 * fastSinTurns(ringPhase);
-    const openPore = ew * smoothstep(0.40, 0.80, pore);
-    const grainT = clamp01(0.14 * (1 - latewood) + 0.52 * ew + 0.42 * openPore + 0.10 * fine);
+    const openPore = ew * smoothstep(0.4, 0.8, pore);
+    const grainT = clamp01(0.14 * (1 - latewood) + 0.52 * ew + 0.42 * openPore + 0.1 * fine);
     const dark = 1 - 0.22 * openPore;
     out.linR = (shaftBaseLin[0] + (shaftGrainLin[0] - shaftBaseLin[0]) * grainT) * dark;
     out.linG = (shaftBaseLin[1] + (shaftGrainLin[1] - shaftBaseLin[1]) * grainT) * dark;
     out.linB = (shaftBaseLin[2] + (shaftGrainLin[2] - shaftBaseLin[2]) * grainT) * dark;
-    out.ao = 1 - 0.20 * openPore - 0.05 * ew;
+    out.ao = 1 - 0.2 * openPore - 0.05 * ew;
     out.rough = clamp01(fin.roughness + 0.07 * openPore + (fine - 0.5) * 0.03);
     out.cc = clamp01(fin.clearcoat - 0.04 * openPore);
     out.ccRough = clamp01(fin.clearcoatRoughness + 0.04 * openPore + (fine - 0.5) * 0.03);
@@ -1545,9 +1559,9 @@ function evalWoodButtPixel(
 
   if (buttKind === 2) {
     const streak = 0.5 + 0.5 * fastSinTurns(bdist * 290 + bwarp * 2.1 + uArr[x] * 3);
-    const mineral = 1 - smoothstep(0.10, 0.28, streak);
+    const mineral = 1 - smoothstep(0.1, 0.28, streak);
     const openPore = smoothstep(0.54, 0.86, pore);
-    tButt = clamp01(0.30 * bRing + 0.50 * streak + 0.20 * fine);
+    tButt = clamp01(0.3 * bRing + 0.5 * streak + 0.2 * fine);
     dark = 1 - 0.42 * mineral - 0.14 * openPore;
     out.ao = 1 - 0.16 * openPore;
     out.rough = clamp01(fin.roughness + 0.03 * openPore + (fine - 0.5) * 0.02);
@@ -1555,20 +1569,20 @@ function evalWoodButtPixel(
     d = Math.max(-0.28, Math.min(0.28, 0.12 * bwarp + 0.08 * sinPhi[x]));
   } else if (buttKind === 1) {
     const openPore = smoothstep(0.58, 0.88, pore);
-    tButt = clamp01(0.45 * bRing + 0.35 * fine + 0.20 * pore);
+    tButt = clamp01(0.45 * bRing + 0.35 * fine + 0.2 * pore);
     dark = 1 - 0.16 * openPore;
     out.ao = 1 - 0.14 * openPore;
     out.rough = clamp01(fin.roughness + 0.025 * openPore + (fine - 0.5) * 0.02);
     out.hVal = 0.09 * bRing - 0.22 * openPore;
     d = Math.max(-0.28, Math.min(0.28, 0.14 * bwarp));
   } else {
-    const tightPore = smoothstep(0.64, 0.90, pore);
-    tButt = clamp01(0.42 * bRing + 0.38 * fine + 0.20 * pore);
-    dark = 1 - 0.10 * tightPore;
-    out.ao = 1 - 0.10 * tightPore;
+    const tightPore = smoothstep(0.64, 0.9, pore);
+    tButt = clamp01(0.42 * bRing + 0.38 * fine + 0.2 * pore);
+    dark = 1 - 0.1 * tightPore;
+    out.ao = 1 - 0.1 * tightPore;
     out.rough = clamp01(fin.roughness + 0.02 * tightPore + (fine - 0.5) * 0.02);
     out.hVal = 0.06 * bRing - 0.14 * tightPore;
-    d = Math.max(-0.24, Math.min(0.24, 0.10 * bwarp));
+    d = Math.max(-0.24, Math.min(0.24, 0.1 * bwarp));
   }
 
   out.linR = (buttBaseLin[0] + (buttGrainLin[0] - buttBaseLin[0]) * tButt) * dark;
@@ -1584,8 +1598,18 @@ function evalWoodButtPixel(
 }
 
 const BUTT_TMP: SampleState = {
-  linR: 0, linG: 0, linB: 0, ao: 1, rough: 0.2, metal: 0,
-  cc: 0.95, ccRough: 0.07, hVal: 0, ax: 0, ay: 1, anisoMag: 0.3,
+  linR: 0,
+  linG: 0,
+  linB: 0,
+  ao: 1,
+  rough: 0.2,
+  metal: 0,
+  cc: 0.95,
+  ccRough: 0.07,
+  hVal: 0,
+  ax: 0,
+  ay: 1,
+  anisoMag: 0.3,
 };
 
 function blendColorPly(
@@ -1649,7 +1673,7 @@ function applyWoodVeneerAndInlays(
   const pattern = visual.pattern;
   const buttFin = visual.buttFinish;
   const metalRough = visual.inlayMetal.roughness;
-  const toneV = 0.94 + 0.10 * fine;
+  const toneV = 0.94 + 0.1 * fine;
   let spliceSeam = 0;
 
   if (pattern === 'ash4') {
@@ -1710,10 +1734,7 @@ function applyWoodVeneerAndInlays(
           st.ccRough += (0.07 - st.ccRough) * coreMask;
           st.hVal += 0.06 * coreMask;
         }
-        spliceSeam = Math.max(
-          seamPulse(dOuter, aaDiamond * 1.9),
-          seamPulse(dRaw - 0.72, aaDiamond * 1.5),
-        );
+        spliceSeam = Math.max(seamPulse(dOuter, aaDiamond * 1.9), seamPulse(dRaw - 0.72, aaDiamond * 1.5));
       }
     }
     spliceSeam = Math.max(
@@ -1724,11 +1745,11 @@ function applyWoodVeneerAndInlays(
       seamPulse(dv - 0.0065, spliceSeamW),
     );
   } else if (pattern === 'imperial6') {
-    const buttM = smoothstep(-aaEdge, aaEdge, dv - 0.010);
+    const buttM = smoothstep(-aaEdge, aaEdge, dv - 0.01);
     const goldInM = smoothstep(-aaEdge, aaEdge, dv - 0.0035) * (1 - buttM);
     const crimM = smoothstep(-aaEdge, aaEdge, dv + 0.0055) * (1 - goldInM - buttM);
     const goldOutM = smoothstep(-aaEdge, aaEdge, dv + 0.012) * (1 - crimM - goldInM - buttM);
-    const echoM = (1 - smoothstep(-aaEdge, aaEdge, Math.abs(dv - 0.040) - 0.0035)) * buttM;
+    const echoM = (1 - smoothstep(-aaEdge, aaEdge, Math.abs(dv - 0.04) - 0.0035)) * buttM;
     blendMetalPly(st, goldOutM, metalLin, toneV, metalRough);
     blendColorPly(st, crimM, CRIMSON_LIN, toneV, buttFin);
     blendMetalPly(st, goldInM, metalLin, toneV, metalRough);
@@ -1738,8 +1759,8 @@ function applyWoodVeneerAndInlays(
       seamPulse(dv + 0.012, spliceSeamW),
       seamPulse(dv + 0.0055, spliceSeamW * 0.75),
       seamPulse(dv - 0.0035, spliceSeamW * 0.75),
-      seamPulse(dv - 0.010, spliceSeamW),
-      seamPulse(Math.abs(dv - 0.040) - 0.0035, spliceSeamW * 0.8),
+      seamPulse(dv - 0.01, spliceSeamW),
+      seamPulse(Math.abs(dv - 0.04) - 0.0035, spliceSeamW * 0.8),
     );
   }
 
@@ -1749,12 +1770,7 @@ function applyWoodVeneerAndInlays(
   }
 }
 
-function applyRowOverlays(
-  ctx: ShaftContext,
-  st: SampleState,
-  x: number,
-  ov: RowOverlays,
-): void {
+function applyRowOverlays(ctx: ShaftContext, st: SampleState, x: number, ov: RowOverlays): void {
   const { visual, uArr, fineRow, poreRow, brushRow, metalLin } = ctx;
   const fine = fineRow[x];
   const pore = poreRow[x];
@@ -1763,7 +1779,7 @@ function applyRowOverlays(
 
   if (ov.bandMask > 0) {
     const m = ov.bandMask;
-    const toneV = 0.94 + 0.10 * fine;
+    const toneV = 0.94 + 0.1 * fine;
     st.linR += (ov.bandR * toneV - st.linR) * m;
     st.linG += (ov.bandG * toneV - st.linG) * m;
     st.linB += (ov.bandB * toneV - st.linB) * m;
@@ -1827,8 +1843,22 @@ function fillCompositeWoodRow(
   hasOverlay: boolean,
 ): void {
   const {
-    w, visual, layout, birdseye, noise3D, cosPhi, sinPhi, preTri, fineRow,
-    shaftWarpRow, buttWarpRow, albedo32, orm32, height, cc32, aniso32,
+    w,
+    visual,
+    layout,
+    birdseye,
+    noise3D,
+    cosPhi,
+    sinPhi,
+    preTri,
+    fineRow,
+    shaftWarpRow,
+    buttWarpRow,
+    albedo32,
+    orm32,
+    height,
+    cc32,
+    aniso32,
   } = ctx;
   const sOffX = 0.036 + 0.016 * z;
   const sOffY = 0.006 + 0.003 * z;
@@ -1847,7 +1877,7 @@ function fillCompositeWoodRow(
     const ivEye = Math.min(birdseye.nv - 1, Math.floor(gv));
     eyeRowIdx = ivEye * birdseye.nu;
     eyeFv = gv - ivEye;
-    eyeStagger = (ivEye & 1) ? 0.5 : 0;
+    eyeStagger = ivEye & 1 ? 0.5 : 0;
   }
 
   const pattern = visual.pattern;
@@ -1923,7 +1953,7 @@ export function generateCueShaftBuffers(
     buttKind: visual.pattern === 'rosewood4' ? 2 : visual.pattern === 'maple4' ? 1 : 0,
     aaEdge,
     spliceSeamW: Math.max(0.0026, aaEdge * 1.9),
-    aaDiamond: 1.05 * Math.hypot((6 / 0.14) / w, (1 / 0.052) / h),
+    aaDiamond: 1.05 * Math.hypot(6 / 0.14 / w, 1 / 0.052 / h),
     twillV,
     aaTv: 1.05 * (twillV / h),
     twillCols: cols.twill,
@@ -2045,8 +2075,13 @@ export function generateCueShaftBuffers(
       continue;
     }
 
-    const noOverlay = bumperMask < 0.001 && metalRingMask < 0.001 && bandMask < 0.001
-      && gripMask < 0.001 && ringSeam < 0.001 && bumperSeam < 0.001;
+    const noOverlay =
+      bumperMask < 0.001 &&
+      metalRingMask < 0.001 &&
+      bandMask < 0.001 &&
+      gripMask < 0.001 &&
+      ringSeam < 0.001 &&
+      bumperSeam < 0.001;
 
     if (noOverlay) {
       const bridgeZone = smoothstep(0.05, 0.14, v) * (1 - smoothstep(0.26, 0.38, v));
@@ -2177,9 +2212,8 @@ export function generateCueFerruleBuffers(styleId: CueStyleId): CueFerruleBuffer
 
       const dustEdge = 0.22 + 0.055 * (grain - 0.5);
       const dustDist = clamp01(1 - v / dustEdge);
-      const dust = dustDist > 0
-        ? clamp01((dustDist ** 1.3) * (0.42 + 0.95 * visual.chalkDust) * (0.62 + 0.38 * fine))
-        : 0;
+      const dust =
+        dustDist > 0 ? clamp01(dustDist ** 1.3 * (0.42 + 0.95 * visual.chalkDust) * (0.62 + 0.38 * fine)) : 0;
 
       if (dust > 0) {
         linR += (chalkLin[0] - linR) * dust;
@@ -2256,15 +2290,14 @@ export function generateCueTipBuffers(styleId: CueStyleId): CueTipBuffers {
       let linG = (leatherDark[1] + (leatherLight[1] - leatherDark[1]) * tBase) * glueDark;
       let linB = (leatherDark[2] + (leatherLight[2] - leatherDark[2]) * tBase) * glueDark;
 
-      let rough = 0.84 + 0.10 * (1 - pore * 0.5 - micro * 0.5);
-      const ao = clamp01((0.84 + 0.16 * pore) * (1 - 0.30 * glueSeam));
+      let rough = 0.84 + 0.1 * (1 - pore * 0.5 - micro * 0.5);
+      const ao = clamp01((0.84 + 0.16 * pore) * (1 - 0.3 * glueSeam));
       let hVal = (pore - 0.5) * 0.24 + (micro - 0.5) * 0.14 - 0.34 * glueSeam;
 
       const crownEdge = 0.26 + 0.08 * (pore - 0.5);
       const dustDist = clamp01(1 - v / crownEdge);
-      const dust = dustDist > 0
-        ? clamp01((dustDist ** 1.15) * (0.45 + 0.75 * visual.chalkDust) * (0.6 + 0.4 * micro))
-        : 0;
+      const dust =
+        dustDist > 0 ? clamp01(dustDist ** 1.15 * (0.45 + 0.75 * visual.chalkDust) * (0.6 + 0.4 * micro)) : 0;
 
       if (dust > 0) {
         linR += (chalkLin[0] - linR) * dust;
@@ -2339,12 +2372,7 @@ export function generateCueTipBuffers(styleId: CueStyleId): CueTipBuffers {
   };
 }
 
-function bufferToTexture(
-  data: Uint8ClampedArray,
-  width: number,
-  height: number,
-  srgb: boolean,
-): THREE.CanvasTexture {
+function bufferToTexture(data: Uint8ClampedArray, width: number, height: number, srgb: boolean): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = width;
   c.height = height;
@@ -2388,15 +2416,11 @@ export function acquireCueSurfaceMaps(
     shaftAlbedo: bufferToTexture(shaft.albedo, shaft.width, shaft.height, true),
     shaftOrm: bufferToTexture(shaft.orm, shaft.width, shaft.height, false),
     shaftNormal: bufferToTexture(shaft.normal, shaft.width, shaft.height, false),
-    shaftClearcoat: shaft.clearcoat
-      ? bufferToTexture(shaft.clearcoat, shaft.width, shaft.height, false)
-      : null,
+    shaftClearcoat: shaft.clearcoat ? bufferToTexture(shaft.clearcoat, shaft.width, shaft.height, false) : null,
     shaftClearcoatNormal: shaft.clearcoatNormal
       ? bufferToTexture(shaft.clearcoatNormal, shaft.width, shaft.height, false)
       : null,
-    shaftAnisotropy: shaft.anisotropy
-      ? bufferToTexture(shaft.anisotropy, shaft.width, shaft.height, false)
-      : null,
+    shaftAnisotropy: shaft.anisotropy ? bufferToTexture(shaft.anisotropy, shaft.width, shaft.height, false) : null,
     ferruleAlbedo: bufferToTexture(ferrule.albedo, ferrule.width, ferrule.height, true),
     ferruleOrm: bufferToTexture(ferrule.orm, ferrule.width, ferrule.height, false),
     ferruleNormal: bufferToTexture(ferrule.normal, ferrule.width, ferrule.height, false),

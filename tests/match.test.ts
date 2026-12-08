@@ -3,7 +3,18 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import {
-  BALL_R, BAULK_X, BLACK, CUE, HL, HW, NUM_BALLS, PHYS, RED_FIRST, RED_LAST, SPOTS, YELLOW,
+  BALL_R,
+  BAULK_X,
+  BLACK,
+  CUE,
+  HL,
+  HW,
+  NUM_BALLS,
+  PHYS,
+  RED_FIRST,
+  RED_LAST,
+  SPOTS,
+  YELLOW,
 } from '../shared/constants.ts';
 import { MAX_ELEVATION, cueClear, cueClearDir, minElevation } from '../shared/cue.ts';
 import { MAX_SHOT_STEPS, Match, isShotCmd, startShot } from '../shared/match.ts';
@@ -14,7 +25,13 @@ import type { GameState } from '../shared/rules.ts';
 
 /** A stroke from where the cue ball is (or from `cue` when in hand) in direction (dx, dz), cue as low as it goes. */
 function stroke(
-  s: GameState, dx: number, dz: number, speed: number, cue: [number, number] | null = null, nominated = -1, ob = 0,
+  s: GameState,
+  dx: number,
+  dz: number,
+  speed: number,
+  cue: [number, number] | null = null,
+  nominated = -1,
+  ob = 0,
 ): ShotCmd {
   const xz = s.xz.slice();
   if (cue) [xz[0], xz[1]] = cue;
@@ -41,8 +58,15 @@ test('commands from outside are checked for shape', () => {
   assert.ok(isShotCmd(JSON.parse(JSON.stringify(good))));
   assert.ok(isShotCmd({ ...good, cue: null }));
   for (const bad of [
-    null, 7, 'shoot', {}, [], [good],
-    { ...good, shot: null }, { ...good, shot: [] }, { ...good, shot: { ...good.shot, speed: '3' } },
+    null,
+    7,
+    'shoot',
+    {},
+    [],
+    [good],
+    { ...good, shot: null },
+    { ...good, shot: [] },
+    { ...good, shot: { ...good.shot, speed: '3' } },
     { ...good, shot: { ...good.shot, dx: Number.NaN } },
     { ...good, shot: { ...good.shot, dx: 0, dz: 0 } },
     { ...good, shot: { ...good.shot, dx: 1e-12, dz: 0 } },
@@ -50,8 +74,11 @@ test('commands from outside are checked for shape', () => {
     { ...good, shot: { ...good.shot, ec: 0, es: 0 } },
     { ...good, shot: { ...good.shot, ec: 0, es: 1e-12 } },
     { ...good, shot: { ...good.shot, ec: 1e200, es: 0 } },
-    { ...good, nominated: 1.5 }, { ...good, nominated: NUM_BALLS },
-    { ...good, cue: [1] }, { ...good, cue: [0, Number.POSITIVE_INFINITY] }, { ...good, cue: 'D' },
+    { ...good, nominated: 1.5 },
+    { ...good, nominated: NUM_BALLS },
+    { ...good, cue: [1] },
+    { ...good, cue: [0, Number.POSITIVE_INFINITY] },
+    { ...good, cue: 'D' },
   ]) {
     assert.ok(!isShotCmd(bad), JSON.stringify(bad));
   }
@@ -86,7 +113,11 @@ test('simulation-critical shared modules contain zero transcendentals, **, or Da
   assert.ok(sampleIdx > 0, 'expected sampleArc boundary in shared/table.ts');
   const tableSimCode = stripJsComments(tableSrc.slice(0, sampleIdx));
   const tableHits = tableSimCode.match(banned);
-  assert.equal(tableHits, null, `shared/table.ts geometry section violated IEEE-754 constraint: ${tableHits?.join(', ')}`);
+  assert.equal(
+    tableHits,
+    null,
+    `shared/table.ts geometry section violated IEEE-754 constraint: ${tableHits?.join(', ')}`,
+  );
 });
 
 test('cueClearDir and cueClear agree across angles/obstacles and startShot enforces elevation and spin bounds algebraically', () => {
@@ -158,7 +189,7 @@ test('only the striker may play, from the D when in hand, with a cue that fits',
   assert.ok(!result.state.inHand || !result.state.on[CUE]);
 });
 
-test('a client replaying the command over the wire ends in exactly the authority\'s position', () => {
+test("a client replaying the command over the wire ends in exactly the authority's position", () => {
   const m = new Match(1, 9);
   const world = new World();
   for (let n = 0; n < 6 && m.state.phase !== 'over'; n++) {
@@ -166,7 +197,14 @@ test('a client replaying the command over the wire ends in exactly the authority
     const cue = s.inHand ? defaultCuePlacement(s) : null;
     const from = cue ?? [s.xz[0], s.xz[1]];
     const target = ballsOn(s)[n % ballsOn(s).length];
-    const cmd = stroke(s, s.xz[target * 2] - from[0] + 0.004 * n, s.xz[target * 2 + 1] - from[1], 2 + n * 0.7, cue, target);
+    const cmd = stroke(
+      s,
+      s.xz[target * 2] - from[0] + 0.004 * n,
+      s.xz[target * 2 + 1] - from[1],
+      2 + n * 0.7,
+      cue,
+      target,
+    );
     const result = m.shoot(s.turn, cmd);
     assert.ok(result, `stroke ${n}`);
 
@@ -233,7 +271,7 @@ test('the striker decides after a foul; conceding gives the frame; frames add up
   const foul = m.shoot(first, stroke(m.state, -1, 0, 0.5, D_PLACE));
   assert.ok(foul);
   assert.equal(foul.calls[0].k, 'foul');
-  assert.equal(m.decide(first, 'putBack'), null, 'not the offender\'s choice');
+  assert.equal(m.decide(first, 'putBack'), null, "not the offender's choice");
   const ruling = m.decide(1 - first, 'putBack');
   assert.ok(ruling);
   assert.equal(m.state.turn, first);
@@ -278,11 +316,27 @@ test('hundreds of strokes of mixed quality keep the table lawful', () => {
     const from = cue ?? [s.xz[0], s.xz[1]];
     const on = ballsOn(s);
     const target = on[Math.floor(rand() * on.length)];
-    const angle = Math.atan2(s.xz[target * 2 + 1] - from[1], s.xz[target * 2] - from[0]) + (rand() - 0.5) * (rand() < 0.2 ? 2 : 0.04);
-    const cmd = stroke(s, Math.cos(angle), Math.sin(angle), 0.4 + rand() * rand() * 5.6, cue, rand() < 0.5 ? target : -1);
+    const angle =
+      Math.atan2(s.xz[target * 2 + 1] - from[1], s.xz[target * 2] - from[0]) +
+      (rand() - 0.5) * (rand() < 0.2 ? 2 : 0.04);
+    const cmd = stroke(
+      s,
+      Math.cos(angle),
+      Math.sin(angle),
+      0.4 + rand() * rand() * 5.6,
+      cue,
+      rand() < 0.5 ? target : -1,
+    );
     cmd.shot.oa = (rand() - 0.5) * 0.6;
     cmd.shot.ob = (rand() - 0.5) * 0.6;
-    const el = minElevation(cue ? [cue[0], cue[1], ...s.xz.slice(2)] : s.xz, s.on, cmd.shot.dx, cmd.shot.dz, cmd.shot.oa, cmd.shot.ob);
+    const el = minElevation(
+      cue ? [cue[0], cue[1], ...s.xz.slice(2)] : s.xz,
+      s.on,
+      cmd.shot.dx,
+      cmd.shot.dz,
+      cmd.shot.oa,
+      cmd.shot.ob,
+    );
     cmd.shot.ec = Math.cos(el);
     cmd.shot.es = Math.sin(el);
     const r = m.shoot(s.turn, cmd);
@@ -309,6 +363,9 @@ test('hundreds of strokes of mixed quality keep the table lawful', () => {
       }
     }
   }
-  assert.ok(strokes > 300 && pots > 10 && fouls > 10, `${strokes} strokes, ${pots} pots, ${fouls} fouls, ${frames} frames`);
+  assert.ok(
+    strokes > 300 && pots > 10 && fouls > 10,
+    `${strokes} strokes, ${pots} pots, ${fouls} fouls, ${frames} frames`,
+  );
   for (let i = RED_FIRST; i <= RED_LAST; i++) assert.equal(typeof m.state.on[i], 'boolean');
 });

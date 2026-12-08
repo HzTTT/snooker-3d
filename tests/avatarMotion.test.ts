@@ -62,7 +62,7 @@ test('buildRoomSmartSlots exposes canonical armchairs and valid perimeter slots 
       assert.equal(chairs[i].id, `chair-${i}`);
       assert.equal(chairs[i].x, ARMCHAIR_XS[i]);
       assert.ok(Math.abs(chairs[i].z - (ARMCHAIR_Z - 0.04)) < 1e-9);
-      assert.ok(Math.abs(chairs[i].yaw - (-Math.PI / 2)) < 1e-9);
+      assert.ok(Math.abs(chairs[i].yaw - -Math.PI / 2) < 1e-9);
       assert.equal(chairs[i].seatOffsetY, ARMCHAIR_SEAT_H);
     }
 
@@ -77,7 +77,7 @@ test('buildRoomSmartSlots exposes canonical armchairs and valid perimeter slots 
       );
       const fwdX = Math.cos(s.yaw);
       const fwdZ = Math.sin(s.yaw);
-      const dotTowardCenter = fwdX * (-s.x) + fwdZ * (-s.z);
+      const dotTowardCenter = fwdX * -s.x + fwdZ * -s.z;
       assert.ok(dotTowardCenter > 0.99 * Math.hypot(s.x, s.z), `${s.id} faces table center`);
     }
   }
@@ -102,7 +102,7 @@ test('isPointInSightlineCone and clampOutsideTable enforce geometric corridors a
 
   const [rx, rz] = clampOutsideTable(99, -99, spec, 0.14);
   assert.ok(Math.abs(rx - (ROOM_HX - 0.36)) < 1e-9);
-  assert.ok(Math.abs(rz - (-(ROOM_HZ - 0.36))) < 1e-9);
+  assert.ok(Math.abs(rz - -(ROOM_HZ - 0.36)) < 1e-9);
 });
 
 test('SmartZoneAllocator assigns distinct safe slots in 3P, evicts sightline intrusions, and preserves hysteresis', () => {
@@ -191,7 +191,7 @@ test('SmartZoneAllocator assigns distinct safe slots in 3P, evicts sightline int
 });
 
 test('SnapshotBuffer interpolates with 100ms delay, wraps yaw shortest-arc, clamps extrapolation, and drops stale seq', () => {
-  assert.equal(INTERP_DELAY_SEC, 0.10);
+  assert.equal(INTERP_DELAY_SEC, 0.1);
   assert.ok(Math.abs(Math.abs(lerpAngle(3.0, -3.0, 0.5)) - Math.PI) < 1e-6);
   assert.ok(Math.abs(wrapAngle(3 * Math.PI) - Math.PI) < 1e-6);
 
@@ -199,17 +199,11 @@ test('SnapshotBuffer interpolates with 100ms delay, wraps yaw shortest-arc, clam
   assert.equal(buf.sample(1.0), null);
   assert.equal(buf.latest(), null);
 
-  buf.push(
-    makePresence({ x: -2.0, z: 0.0, yaw: 3.0, dx: 1, dz: 0, pull: 0.0, ch: 0.2, seq: 10 }),
-    1.0,
-  );
+  buf.push(makePresence({ x: -2.0, z: 0.0, yaw: 3.0, dx: 1, dz: 0, pull: 0.0, ch: 0.2, seq: 10 }), 1.0);
   assert.equal(buf.count, 1);
   assert.equal(buf.sample(1.5)?.x, -2.0);
 
-  buf.push(
-    makePresence({ x: -1.0, z: 1.0, yaw: -3.0, dx: 0, dz: 1, pull: 0.2, ch: 0.8, seq: 11 }),
-    1.2,
-  );
+  buf.push(makePresence({ x: -1.0, z: 1.0, yaw: -3.0, dx: 0, dz: 1, pull: 0.2, ch: 0.8, seq: 11 }), 1.2);
   assert.equal(buf.count, 2);
 
   buf.push(makePresence({ x: 99, seq: 9 }), 1.25);
@@ -218,7 +212,7 @@ test('SnapshotBuffer interpolates with 100ms delay, wraps yaw shortest-arc, clam
 
   const mid = buf.sample(1.2);
   assert.ok(mid !== null);
-  assert.ok(Math.abs(mid.x - (-1.5)) < 1e-6, 'renderTime=1.10 interpolates midpoint x');
+  assert.ok(Math.abs(mid.x - -1.5) < 1e-6, 'renderTime=1.10 interpolates midpoint x');
   assert.ok(Math.abs(mid.z - 0.5) < 1e-6);
   assert.ok(Math.abs(mid.pull - 0.1) < 1e-6);
   assert.ok(Math.abs((mid.ch ?? 0) - 0.5) < 1e-6);
@@ -360,11 +354,7 @@ test('AvatarMotionController handles muteOpponentEmotes, turn-start emote interr
   assert.equal(strokeStep[1].pull, 0.19);
   ctrl.setStrokeOverride(1, null);
 
-  ctrl.pushPresence(
-    2,
-    makePresence({ m: 'standing', x: 1.8, z: 0.05, yaw: Math.PI, seq: 1 }),
-    1.1,
-  );
+  ctrl.pushPresence(2, makePresence({ m: 'standing', x: 1.8, z: 0.05, yaw: Math.PI, seq: 1 }), 1.1);
   assert.equal(isPointInSightlineCone(1.8, 0.05, sight), true);
   let lastSeat2 = strokeStep[2];
   for (let i = 0; i < 180; i++) {
@@ -382,8 +372,7 @@ test('AvatarMotionController handles muteOpponentEmotes, turn-start emote interr
     });
     lastSeat2 = out[2];
     const insideTable =
-      Math.abs(lastSeat2.x) < spec.hl + spec.tableOut
-      && Math.abs(lastSeat2.z) < spec.hw + spec.tableOut;
+      Math.abs(lastSeat2.x) < spec.hl + spec.tableOut && Math.abs(lastSeat2.z) < spec.hw + spec.tableOut;
     assert.equal(insideTable, false, 'steering never crosses inside table footprint');
   }
   assert.equal(
@@ -393,11 +382,7 @@ test('AvatarMotionController handles muteOpponentEmotes, turn-start emote interr
   );
 
   ctrl.triggerEmote(2, 'taunt');
-  ctrl.pushPresence(
-    2,
-    makePresence({ m: 'chalking', x: -2.4, z: -1.9, yaw: 0.4, ch: 0.45, seq: 2 }),
-    7.4,
-  );
+  ctrl.pushPresence(2, makePresence({ m: 'chalking', x: -2.4, z: -1.9, yaw: 0.4, ch: 0.45, seq: 2 }), 7.4);
   let chalkOut = lastSeat2;
   for (let i = 0; i < 120; i++) {
     const out = ctrl.step({
@@ -554,7 +539,7 @@ test('QA regressions: narrow-strip pathing, dt=0/NaN no-teleport, reconnect seq 
   buf.push(makePresence({ x: -1.8, z: 0.2, dx: -1, dz: 0.01, seq: 1001 }), 1.0081);
   const burstExtrap = buf.sample(1.3);
   assert.ok(burstExtrap !== null);
-  assert.ok(Math.abs(burstExtrap.x - (-1.8)) < 1e-6, '8.1ms burst packet must not extrapolate 11x');
+  assert.ok(Math.abs(burstExtrap.x - -1.8) < 1e-6, '8.1ms burst packet must not extrapolate 11x');
 
   buf.clear();
   buf.push(makePresence({ x: -2.0, z: 0, dx: 1, dz: 0.01, seq: 1 }), 1.0);
@@ -584,7 +569,7 @@ test('QA regressions: narrow-strip pathing, dt=0/NaN no-teleport, reconnect seq 
     muteOpponentEmotes: false,
   });
   const sepDist = Math.hypot(sepOut[1].x - sepOut[2].x, sepOut[1].z - sepOut[2].z);
-  assert.ok(sepDist >= 0.60, `3P remote free-acting opponents must separate (got ${sepDist.toFixed(3)}m)`);
+  assert.ok(sepDist >= 0.6, `3P remote free-acting opponents must separate (got ${sepDist.toFixed(3)}m)`);
 
   sepCtrl.triggerEmote(0, 'applaud');
   sepOut = sepCtrl.step({
@@ -614,7 +599,11 @@ test('QA regressions: narrow-strip pathing, dt=0/NaN no-teleport, reconnect seq 
     shooterEye,
     muteOpponentEmotes: false,
   });
-  assert.equal(staleActive[0].activity, 'standing', 'stale active presence (>4s) falls back cleanly instead of locking');
+  assert.equal(
+    staleActive[0].activity,
+    'standing',
+    'stale active presence (>4s) falls back cleanly instead of locking',
+  );
 
   const postStrokeCtrl = new AvatarMotionController();
   postStrokeCtrl.reset(2);
@@ -669,14 +658,29 @@ test('QA regressions: narrow-strip pathing, dt=0/NaN no-teleport, reconnect seq 
     shooterEye,
     muteOpponentEmotes: false,
   });
-  assert.equal(postStroke[1].activity, 'standing', 'post-stroke ball roll must stand upright instead of reverting to crouch aim');
+  assert.equal(
+    postStroke[1].activity,
+    'standing',
+    'post-stroke ball roll must stand upright instead of reverting to crouch aim',
+  );
   assert.equal(postStroke[1].usingRest, false, 'post-stroke standing clears active rest prop');
-  assert.ok(Math.abs(postStroke[1].x - midStroke[1].x) < 1e-4, 'post-stroke standing keeps rest stance distance without stepping forward');
+  assert.ok(
+    Math.abs(postStroke[1].x - midStroke[1].x) < 1e-4,
+    'post-stroke standing keeps rest stance distance without stepping forward',
+  );
 
   const syncCtrl = new AvatarMotionController();
   syncCtrl.reset(2);
-  syncCtrl.pushPresence(1, makePresence({ m: 'standing', x: 2.2, z: -0.4, dx: 0, dz: 1, lp: -0.42, hg: 'closed-loop', seq: 1 }), 10.0);
-  syncCtrl.pushPresence(1, makePresence({ m: 'standing', x: 2.2, z: -0.4, dx: 0, dz: 1, lp: -0.22, hg: 'closed-loop', seq: 2 }), 10.2);
+  syncCtrl.pushPresence(
+    1,
+    makePresence({ m: 'standing', x: 2.2, z: -0.4, dx: 0, dz: 1, lp: -0.42, hg: 'closed-loop', seq: 1 }),
+    10.0,
+  );
+  syncCtrl.pushPresence(
+    1,
+    makePresence({ m: 'standing', x: 2.2, z: -0.4, dx: 0, dz: 1, lp: -0.22, hg: 'closed-loop', seq: 2 }),
+    10.2,
+  );
   syncCtrl.syncLateJoinState(
     [
       null,
@@ -718,7 +722,7 @@ test('QA regressions: narrow-strip pathing, dt=0/NaN no-teleport, reconnect seq 
     muteOpponentEmotes: false,
   });
   assert.equal(syncedOut[1].handGesture, 'closed-loop');
-  assert.ok(Math.abs((syncedOut[1].lookPitch ?? 0) - (-0.32)) < 0.08, 'lookPitch interpolates cleanly');
+  assert.ok(Math.abs((syncedOut[1].lookPitch ?? 0) - -0.32) < 0.08, 'lookPitch interpolates cleanly');
   assert.equal(syncedOut[1].activeAction?.kind, 'smoke');
   assert.ok((syncedOut[1].activeAction?.elapsed ?? 0) >= 0.5);
   assert.equal(syncedOut[1].activeEmote?.emote, 'applaud');

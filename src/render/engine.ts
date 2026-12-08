@@ -57,10 +57,10 @@ export function withRendererState<T>(
 
   const hasViewport = typeof renderer.getViewport === 'function' && typeof renderer.setViewport === 'function';
   const hasScissor =
-    typeof renderer.getScissor === 'function'
-    && typeof renderer.setScissor === 'function'
-    && typeof renderer.getScissorTest === 'function'
-    && typeof renderer.setScissorTest === 'function';
+    typeof renderer.getScissor === 'function' &&
+    typeof renderer.setScissor === 'function' &&
+    typeof renderer.getScissorTest === 'function' &&
+    typeof renderer.setScissorTest === 'function';
   const prevViewport = hasViewport ? new THREE.Vector4() : null;
   const prevScissor = hasScissor ? new THREE.Vector4() : null;
   let prevScissorTest = false;
@@ -81,10 +81,7 @@ export function withRendererState<T>(
       renderer.setRenderTarget(overrides.renderTarget ?? null);
     }
     if (overrides.clearColor !== undefined || overrides.clearAlpha !== undefined) {
-      renderer.setClearColor(
-        overrides.clearColor ?? prevClearColor,
-        overrides.clearAlpha ?? prevClearAlpha,
-      );
+      renderer.setClearColor(overrides.clearColor ?? prevClearColor, overrides.clearAlpha ?? prevClearAlpha);
     }
     if (overrides.shadowMapEnabled !== undefined) {
       renderer.shadowMap.enabled = overrides.shadowMapEnabled;
@@ -263,20 +260,56 @@ export interface Quality {
 
 export const QUALITY: Record<QualityName, Quality> = {
   low: {
-    pixelRatio: 0.75, samples: 0, bloom: false, shadow: 0, shadowLamps: 0,
-    activeLamps: 2, wallLights: false, materialTier: 'fast', envMapSize: 0, backdropBlur: false, textureScale: 0.5,
+    pixelRatio: 0.75,
+    samples: 0,
+    bloom: false,
+    shadow: 0,
+    shadowLamps: 0,
+    activeLamps: 2,
+    wallLights: false,
+    materialTier: 'fast',
+    envMapSize: 0,
+    backdropBlur: false,
+    textureScale: 0.5,
   },
   medium: {
-    pixelRatio: 1.0, samples: 0, bloom: false, shadow: 1024, shadowLamps: 1,
-    activeLamps: 3, wallLights: false, materialTier: 'standard', envMapSize: 256, backdropBlur: true, textureScale: 0.5,
+    pixelRatio: 1.0,
+    samples: 0,
+    bloom: false,
+    shadow: 1024,
+    shadowLamps: 1,
+    activeLamps: 3,
+    wallLights: false,
+    materialTier: 'standard',
+    envMapSize: 256,
+    backdropBlur: true,
+    textureScale: 0.5,
   },
   high: {
-    pixelRatio: 1.5, samples: 4, bloom: true, shadow: 2048, shadowLamps: 2,
-    activeLamps: 6, wallLights: true, materialTier: 'physical', envMapSize: 256, backdropBlur: true, textureScale: 1,
+    pixelRatio: 1.5,
+    samples: 4,
+    bloom: true,
+    shadow: 2048,
+    shadowLamps: 2,
+    activeLamps: 6,
+    wallLights: true,
+    materialTier: 'physical',
+    envMapSize: 256,
+    backdropBlur: true,
+    textureScale: 1,
   },
   ultra: {
-    pixelRatio: 2.0, samples: 4, bloom: true, shadow: 2048, shadowLamps: 4,
-    activeLamps: 6, wallLights: true, materialTier: 'physical', envMapSize: 512, backdropBlur: true, textureScale: 1,
+    pixelRatio: 2.0,
+    samples: 4,
+    bloom: true,
+    shadow: 2048,
+    shadowLamps: 4,
+    activeLamps: 6,
+    wallLights: true,
+    materialTier: 'physical',
+    envMapSize: 512,
+    backdropBlur: true,
+    textureScale: 1,
   },
 };
 
@@ -287,8 +320,8 @@ export function detectRecommendedQuality(): QualityName {
     const c = document.createElement('canvas');
     c.width = 1;
     c.height = 1;
-    const gl = (c.getContext('webgl2', { failIfMajorPerformanceCaveat: false })
-      ?? c.getContext('webgl', { failIfMajorPerformanceCaveat: false })) as
+    const gl = (c.getContext('webgl2', { failIfMajorPerformanceCaveat: false }) ??
+      c.getContext('webgl', { failIfMajorPerformanceCaveat: false })) as
       | WebGLRenderingContext
       | WebGL2RenderingContext
       | null;
@@ -298,17 +331,16 @@ export function detectRecommendedQuality(): QualityName {
       renderer = String(unmasked || gl.getParameter(gl.RENDERER) || '');
       gl.getExtension('WEBGL_lose_context')?.loseContext();
     }
-  } catch {
-  }
+  } catch {}
 
-  const cores = typeof navigator !== 'undefined' ? (navigator.hardwareConcurrency || 0) : 0;
+  const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 0 : 0;
   const mem = typeof navigator !== 'undefined' ? ((navigator as { deviceMemory?: number }).deviceMemory ?? 0) : 0;
   const coarsePointer = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
 
   if (
-    /swiftshader|llvmpipe|software|basic render|warp|offscreen|mesa/i.test(renderer)
-    || (cores > 0 && cores <= 4)
-    || (mem > 0 && mem <= 3)
+    /swiftshader|llvmpipe|software|basic render|warp|offscreen|mesa/i.test(renderer) ||
+    (cores > 0 && cores <= 4) ||
+    (mem > 0 && mem <= 3)
   ) {
     return 'low';
   }
@@ -408,7 +440,10 @@ export class Engine {
     this.viewmodelCamera.aspect = this.camera.aspect;
     const baseFov =
       this.camera.aspect < 1
-        ? Math.min(62, Math.round(VIEWMODEL_FOV * Math.pow(Math.min(2.25, 1 / Math.max(0.38, this.camera.aspect)), 0.42)))
+        ? Math.min(
+            62,
+            Math.round(VIEWMODEL_FOV * Math.pow(Math.min(2.25, 1 / Math.max(0.38, this.camera.aspect)), 0.42)),
+          )
         : VIEWMODEL_FOV;
     this.viewmodelCamera.fov = THREE.MathUtils.lerp(baseFov, this.camera.fov, this.viewmodelFovBlend);
     this.viewmodelCamera.updateProjectionMatrix();
@@ -454,7 +489,7 @@ export class Engine {
   resize(): void {
     const w = Math.max(1, this.canvas.clientWidth);
     const h = Math.max(1, this.canvas.clientHeight);
-    const dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
     const coarsePointer = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
     const q = this.quality;
     let ratio: number;

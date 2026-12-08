@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import {
-  EV_BALL, EV_POCKET, EV_POT, EV_STRIKE, World,
-} from '../shared/physics.ts';
+import { EV_BALL, EV_POCKET, EV_POT, EV_STRIKE, World } from '../shared/physics.ts';
 import type { SimEvent } from '../shared/physics.ts';
 import { newFrame } from '../shared/rules.ts';
 import { TABLE_SPECS } from '../shared/variants.ts';
@@ -32,11 +30,7 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-function biquadCoeffs(
-  type: NoiseFilterType,
-  freq: number,
-  Q: number,
-): [number, number, number, number, number] {
+function biquadCoeffs(type: NoiseFilterType, freq: number, Q: number): [number, number, number, number, number] {
   const f = Math.min(Math.max(freq, 20), SR * 0.45);
   const w0 = (2 * Math.PI * f) / SR;
   const cos = Math.cos(w0);
@@ -64,7 +58,11 @@ function biquadCoeffs(
   return [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0];
 }
 
-function synthesizePlan(plan: AcousticPlan, durationSec = Math.max(0.16, plan.duration + 0.02), seed = 1337): Float32Array {
+function synthesizePlan(
+  plan: AcousticPlan,
+  durationSec = Math.max(0.16, plan.duration + 0.02),
+  seed = 1337,
+): Float32Array {
   const len = Math.ceil(durationSec * SR);
   const buf = new Float32Array(len);
   const rng = mulberry32(seed);
@@ -96,9 +94,7 @@ function synthesizePlan(plan: AcousticPlan, durationSec = Math.max(0.16, plan.du
       } else {
         s = 2 * p - 1;
       }
-      const env = k < atkN
-        ? 0.0001 + (grain.gain - 0.0001) * (k / atkN)
-        : grain.gain * Math.exp(decRate * (k - atkN));
+      const env = k < atkN ? 0.0001 + (grain.gain - 0.0001) * (k / atkN) : grain.gain * Math.exp(decRate * (k - atkN));
       buf[i] += s * env;
     }
   }
@@ -136,9 +132,7 @@ function synthesizePlan(plan: AcousticPlan, durationSec = Math.max(0.16, plan.du
       x1 = x0;
       y2 = y1;
       y1 = y0;
-      const env = k < atkN
-        ? 0.0001 + (grain.gain - 0.0001) * (k / atkN)
-        : grain.gain * Math.exp(decRate * (k - atkN));
+      const env = k < atkN ? 0.0001 + (grain.gain - 0.0001) * (k / atkN) : grain.gain * Math.exp(decRate * (k - atkN));
       buf[i] += y0 * env;
     }
   }
@@ -169,8 +163,12 @@ function fftRadix2(re: Float64Array, im: Float64Array): void {
     for (; j & bit; bit >>= 1) j ^= bit;
     j ^= bit;
     if (i < j) {
-      const tr = re[i]; re[i] = re[j]; re[j] = tr;
-      const ti = im[i]; im[i] = im[j]; im[j] = ti;
+      const tr = re[i];
+      re[i] = re[j];
+      re[j] = tr;
+      const ti = im[i];
+      im[i] = im[j];
+      im[j] = ti;
     }
   }
   for (let len = 2; len <= n; len <<= 1) {
@@ -307,7 +305,10 @@ test('ball-ball collision scales RMS, spectral centroid, and phenolic brightness
 
   const snookerHard = analyze(synthesizePlan(planBallClack(4.5, { tableStyle: 'snooker' }, 0.5), 0.14));
   const poolHard = analyze(synthesizePlan(planBallClack(4.5, { tableStyle: 'chinese8' }, 0.5), 0.14));
-  assert.ok(snookerHard.centroidHz > poolHard.centroidHz + 150, '52.5mm snooker ball rings brighter than 57.15mm pool ball');
+  assert.ok(
+    snookerHard.centroidHz > poolHard.centroidHz + 150,
+    '52.5mm snooker ball rings brighter than 57.15mm pool ball',
+  );
 
   const square = analyze(synthesizePlan(planBallClack(1.8, { tableStyle: 'snooker' }, 0.5, 0), 0.14));
   const thinCut = analyze(synthesizePlan(planBallClack(1.8, { tableStyle: 'snooker' }, 0.5, 3.2), 0.14));
@@ -344,14 +345,23 @@ test('ball pocketing varies sharply from gentle soft drop to fast rattle-and-tra
     soft.centroidHz + 120 < med.centroidHz && med.centroidHz + 600 < hard.centroidHz,
     `pot centroid scales: soft=${soft.centroidHz.toFixed(0)} med=${med.centroidHz.toFixed(0)} hard=${hard.centroidHz.toFixed(0)}`,
   );
-  assert.ok(hard.highPct > soft.highPct + 2, 'hard pot excites sharp high-frequency lip rattle/slap absent on soft drop');
+  assert.ok(
+    hard.highPct > soft.highPct + 2,
+    'hard pot excites sharp high-frequency lip rattle/slap absent on soft drop',
+  );
 
   const snookerHard = analyze(synthesizePlan(planPotDrop(4.2, { tableStyle: 'snooker' }, 0.5), 0.42), 8192);
   const c8Hard = analyze(synthesizePlan(planPotDrop(4.2, { tableStyle: 'chinese8' }, 0.5), 0.42), 8192);
   const poolHard = analyze(synthesizePlan(planPotDrop(4.2, { tableStyle: 'pool' }, 0.5), 0.42), 8192);
 
-  assert.ok(c8Hard.midPct > snookerHard.midPct + 4, 'chinese8 响袋 brass/chute has richer midrange than muffled snooker net');
-  assert.ok(poolHard.midPct > snookerHard.midPct + 5, 'pool ball-return tray has fuller midrange resonance than snooker net');
+  assert.ok(
+    c8Hard.midPct > snookerHard.midPct + 4,
+    'chinese8 响袋 brass/chute has richer midrange than muffled snooker net',
+  );
+  assert.ok(
+    poolHard.midPct > snookerHard.midPct + 5,
+    'pool ball-return tray has fuller midrange resonance than snooker net',
+  );
 
   const jaw = analyze(synthesizePlan(planPocketHit(3.0, 'jaw', { tableStyle: 'chinese8' }, 0.5), 0.16));
   const leather = analyze(synthesizePlan(planPocketHit(3.0, 'leather', { tableStyle: 'chinese8' }, 0.5), 0.16));
@@ -395,12 +405,24 @@ test('cue strike scales with speed and distinguishes top-spin, center, draw-spin
   );
 
   const softDraw = analyze(synthesizePlan(planStrike(0.6, { oa: 0, ob: -0.5, el: 0, chalkLevel: 1 }, 0.5), 0.16));
-  assert.ok(draw.tail3kEnergy > softDraw.tail3kEnergy * 20, 'draw bite scrape engages strongly on firm strikes, muted on gentle touch');
+  assert.ok(
+    draw.tail3kEnergy > softDraw.tail3kEnergy * 20,
+    'draw bite scrape engages strongly on firm strikes, muted on gentle touch',
+  );
 
-  assert.ok(side.centroidHz > center.centroidHz + 40 && side.highPct > center.highPct, 'side-spin adds lateral bite distinct from center');
+  assert.ok(
+    side.centroidHz > center.centroidHz + 40 && side.highPct > center.highPct,
+    'side-spin adds lateral bite distinct from center',
+  );
   assert.ok(elevated.lowPct > center.lowPct + 10, 'elevated strike adds downward slate-bed compression thump');
-  assert.ok(dry.centroidHz > center.centroidHz + 150 && dry.lowPct < center.lowPct - 10, 'low chalk makes strike thinner and glassier');
-  assert.ok(miscue.highPct > center.highPct + 50, 'miscue produces starkly harsher high-frequency slip than clean strike');
+  assert.ok(
+    dry.centroidHz > center.centroidHz + 150 && dry.lowPct < center.lowPct - 10,
+    'low chalk makes strike thinner and glassier',
+  );
+  assert.ok(
+    miscue.highPct > center.highPct + 50,
+    'miscue produces starkly harsher high-frequency slip than clean strike',
+  );
 });
 
 test('tableStyleForVariant maps all game variants to expected acoustic table styles', () => {
@@ -420,7 +442,9 @@ test('SoundEngine handles break-cluster staggering, pocket energy memory, dry-ti
   const makeParam = (onLinear?: (v: number) => void) => ({
     value: 0,
     setValueAtTime: () => {},
-    linearRampToValueAtTime: (v: number) => { onLinear?.(v); },
+    linearRampToValueAtTime: (v: number) => {
+      onLinear?.(v);
+    },
     exponentialRampToValueAtTime: (v: number) => {
       assert.ok(v > 0 && Number.isFinite(v), `exponentialRamp target must be positive finite, got ${v}`);
     },
@@ -431,7 +455,9 @@ test('SoundEngine handles break-cluster staggering, pocket energy memory, dry-ti
   const mockCtx = {
     sampleRate: 48000,
     state: 'running',
-    get currentTime() { return now; },
+    get currentTime() {
+      return now;
+    },
     destination: makeNode(),
     createGain: () => ({ ...makeNode(), gain: makeParam((v) => gainPeaks.push(v)) }),
     createStereoPanner: () => ({ ...makeNode(), pan: makeParam() }),
@@ -479,7 +505,10 @@ test('SoundEngine handles break-cluster staggering, pocket energy memory, dry-ti
   }
   const uniqueStarts = [...new Set(oscStarts.map((t) => Math.round(t * 10000)))].sort((a, b) => a - b);
   assert.equal(uniqueStarts.length, 5, 'break cluster schedules all 5 distinct staggered impact times');
-  assert.ok(uniqueStarts[4] - uniqueStarts[0] >= 120, 'simultaneous break hits spread across >=12ms to avoid phase cancellation');
+  assert.ok(
+    uniqueStarts[4] - uniqueStarts[0] >= 120,
+    'simultaneous break hits spread across >=12ms to avoid phase cancellation',
+  );
 
   const beforePotOscs = oscStarts.length;
   eng.playEvent(makeEvent(EV_POCKET, 4.8, { a: 7, b: 0, surface: 'leather' }), 0);
@@ -502,7 +531,10 @@ test('SoundEngine handles break-cluster staggering, pocket energy memory, dry-ti
   const afterSigh1 = gainPeaks.length;
   assert.ok(afterSigh1 > beforeSighSources, 'playCrowdSigh(1) schedules gain envelope');
   eng.playCrowdSigh(3);
-  assert.ok(gainPeaks.length - afterSigh1 > afterSigh1 - beforeSighSources, 'playCrowdSigh(3) schedules denser voices than level 1');
+  assert.ok(
+    gainPeaks.length - afterSigh1 > afterSigh1 - beforeSighSources,
+    'playCrowdSigh(3) schedules denser voices than level 1',
+  );
 });
 
 test('physics event metadata preserves bit-identical worldHash across snooker, chinese8, draw, and pocket shots', () => {

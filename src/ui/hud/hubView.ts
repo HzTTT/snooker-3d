@@ -41,7 +41,7 @@ import type {
 } from '../../../shared/progression.ts';
 import { NAME_MAX } from '../../../shared/protocol.ts';
 import { computeTpa } from '../../../shared/telemetry.ts';
-import type { QualityName } from '../../render/engine.ts';
+import type { QualityName } from '../../../shared/renderTypes.ts';
 import { AI_DISRUPTION_LEVELS } from '../../game/types.ts';
 import { formatSportsmanshipBadgeHtml } from '../flukeBanner.ts';
 import {
@@ -119,7 +119,7 @@ export function renderHubHeaderParts(
   return { userPillHtml, ecoStripHtml, tabsHtml };
 }
 
-export function renderShopActionHtml(
+function renderShopActionHtml(
   equipped: boolean,
   unlocked: boolean,
   equipAttr: string,
@@ -281,9 +281,11 @@ export function renderArmoryTabHtml(st: HudState): string {
     return `
       <div class="armory-card ${equipped ? 'equipped' : ''} ${unlocked ? '' : 'locked'}">
         <div class="cue-preview">
-          ${previewUrl
-            ? `<img class="cue-preview-img" src="${previewUrl}" alt="${escapeAttr(cue.label)}" draggable="false" />`
-            : '<div class="cue-preview-placeholder" aria-hidden="true"></div>'}
+          ${
+            previewUrl
+              ? `<img class="cue-preview-img" src="${previewUrl}" alt="${escapeAttr(cue.label)}" draggable="false" />`
+              : '<div class="cue-preview-placeholder" aria-hidden="true"></div>'
+          }
         </div>
         <div class="armory-head">
           <div>
@@ -420,7 +422,14 @@ export function renderArmoryTabHtml(st: HudState): string {
     const status = gestureStatusMap.get(gesture.id);
     const unlocked = Boolean(status?.unlocked);
     const equipped = st.settings.handGesture === gesture.id;
-    const actionHtml = renderShopActionHtml(equipped, unlocked, `data-equip-gesture="${gesture.id}"`, status, chips, loggedIn);
+    const actionHtml = renderShopActionHtml(
+      equipped,
+      unlocked,
+      `data-equip-gesture="${gesture.id}"`,
+      status,
+      chips,
+      loggedIn,
+    );
     return `
       <div class="armory-card ${equipped ? 'equipped' : ''} ${unlocked ? '' : 'locked'}">
         <div class="armory-head">
@@ -439,7 +448,14 @@ export function renderArmoryTabHtml(st: HudState): string {
     const status = accStatusMap.get(acc.id);
     const unlocked = Boolean(status?.unlocked);
     const equipped = st.settings.bridgeAccessory === acc.id;
-    const actionHtml = renderShopActionHtml(equipped, unlocked, `data-equip-accessory="${acc.id}"`, status, chips, loggedIn);
+    const actionHtml = renderShopActionHtml(
+      equipped,
+      unlocked,
+      `data-equip-accessory="${acc.id}"`,
+      status,
+      chips,
+      loggedIn,
+    );
     return `
       <div class="armory-card ${equipped ? 'equipped' : ''} ${unlocked ? '' : 'locked'}">
         <div class="armory-head">
@@ -458,7 +474,14 @@ export function renderArmoryTabHtml(st: HudState): string {
     const status = cigStatusMap.get(cig.id);
     const unlocked = Boolean(status?.unlocked);
     const equipped = st.settings.cigaretteId === cig.id;
-    const actionHtml = renderShopActionHtml(equipped, unlocked, `data-equip-cigarette="${cig.id}"`, status, chips, loggedIn);
+    const actionHtml = renderShopActionHtml(
+      equipped,
+      unlocked,
+      `data-equip-cigarette="${cig.id}"`,
+      status,
+      chips,
+      loggedIn,
+    );
     const filterHex = `#${cig.filterColor.toString(16).padStart(6, '0')}`;
     const bandHex = `#${cig.bandColor.toString(16).padStart(6, '0')}`;
     const paperHex = `#${cig.paperColor.toString(16).padStart(6, '0')}`;
@@ -597,20 +620,14 @@ export function renderAchievementsTabHtml(st: HudState, achFilter: AchFilter): s
   `;
 
   const visibleAchievements =
-    achFilter === 'all'
-      ? unlocks.achievements
-      : unlocks.achievements.filter((a) => a.category === achFilter);
+    achFilter === 'all' ? unlocks.achievements : unlocks.achievements.filter((a) => a.category === achFilter);
 
   const cardsHtml = visibleAchievements
     .map((ach) => {
       const def = ACHIEVEMENT_DEF_BY_ID.get(ach.id);
       const rank = ACHIEVEMENT_TIER_RANK[ach.tier];
       const achPct =
-        ach.tier === 'gold'
-          ? 100
-          : ach.target > 0
-            ? Math.min(100, Math.round((ach.current / ach.target) * 100))
-            : 0;
+        ach.tier === 'gold' ? 100 : ach.target > 0 ? Math.min(100, Math.round((ach.current / ach.target) * 100)) : 0;
       const pipsHtml = def?.singleTier
         ? `<span class="tier-pips"><i class="tier-pip gold ${rank >= 3 ? 'lit' : ''}" title="金星成就"></i></span>`
         : `<span class="tier-pips">
@@ -626,9 +643,7 @@ export function renderAchievementsTabHtml(st: HudState, achFilter: AchFilter): s
             : def.rewardChips[2]
         : 0;
       const rewardTag =
-        rewardChip > 0
-          ? `<span class="ach-reward">${rank >= 3 ? '满级奖励' : `+${rewardChip} 筹码`}</span>`
-          : '';
+        rewardChip > 0 ? `<span class="ach-reward">${rank >= 3 ? '满级奖励' : `+${rewardChip} 筹码`}</span>` : '';
 
       return `
         <div class="ach-card ${ach.unlocked ? 'unlocked' : ''} tier-${ach.tier}">

@@ -62,36 +62,32 @@ test('CanvasGestureController handles aim drag, altKey fine aim, and mouse vs to
   const ctrl = new CanvasGestureController();
   const downCtx: PointerContext = { phase: 'aim', stance: 'down' };
 
-  assert.deepEqual(
-    ctrl.onMove(sample(1, 50, 50, { pointerType: 'mouse' }), downCtx),
-    [{ kind: 'hover', x: 50, y: 50 }],
-  );
+  assert.deepEqual(ctrl.onMove(sample(1, 50, 50, { pointerType: 'mouse' }), downCtx), [
+    { kind: 'hover', x: 50, y: 50 },
+  ]);
   assert.deepEqual(ctrl.onMove(sample(2, 50, 50, { pointerType: 'touch' }), downCtx), []);
 
   assert.deepEqual(ctrl.onDown(sample(1, 100, 100, { pointerType: 'mouse', button: 0 }), downCtx), []);
   assert.equal(ctrl.activeMode, 'aim');
-  assert.deepEqual(
-    ctrl.onMove(sample(1, 118, 94, { pointerType: 'mouse', altKey: true }), downCtx),
-    [{ kind: 'aim-drag', dx: 18, dy: -6, fine: true }],
-  );
+  assert.deepEqual(ctrl.onMove(sample(1, 118, 94, { pointerType: 'mouse', altKey: true }), downCtx), [
+    { kind: 'aim-drag', dx: 18, dy: -6, fine: true },
+  ]);
   assert.deepEqual(
     ctrl.onMove(sample(99, 200, 200, { pointerType: 'mouse' }), downCtx),
     [],
     'stray pointer must be ignored during active single-pointer gesture',
   );
-  assert.deepEqual(
-    ctrl.onMove(sample(1, 128, 94, { pointerType: 'mouse', altKey: false }), downCtx),
-    [{ kind: 'aim-drag', dx: 10, dy: 0, fine: false }],
-  );
+  assert.deepEqual(ctrl.onMove(sample(1, 128, 94, { pointerType: 'mouse', altKey: false }), downCtx), [
+    { kind: 'aim-drag', dx: 10, dy: 0, fine: false },
+  ]);
   assert.deepEqual(ctrl.onUp(sample(1, 128, 94, { pointerType: 'mouse', button: 0 }), downCtx), []);
   assert.equal(ctrl.activeMode, 'idle');
 
   ctrl.onDown(sample(2, 100, 100, { pointerType: 'mouse', button: 0 }), downCtx);
   ctrl.onMove(sample(2, 105, 100, { pointerType: 'mouse' }), downCtx);
-  assert.deepEqual(
-    ctrl.onUp(sample(2, 105, 100, { pointerType: 'mouse', button: 0 }), downCtx),
-    [{ kind: 'tap', x: 105, y: 100, isTouch: false }],
-  );
+  assert.deepEqual(ctrl.onUp(sample(2, 105, 100, { pointerType: 'mouse', button: 0 }), downCtx), [
+    { kind: 'tap', x: 105, y: 100, isTouch: false },
+  ]);
 
   ctrl.onDown(sample(3, 100, 100, { pointerType: 'mouse', button: 0 }), downCtx);
   ctrl.onMove(sample(3, 110, 100, { pointerType: 'mouse' }), downCtx);
@@ -99,10 +95,9 @@ test('CanvasGestureController handles aim drag, altKey fine aim, and mouse vs to
 
   ctrl.onDown(sample(4, 100, 100, { pointerType: 'touch' }), downCtx);
   ctrl.onMove(sample(4, 110, 100, { pointerType: 'touch' }), downCtx);
-  assert.deepEqual(
-    ctrl.onUp(sample(4, 110, 100, { pointerType: 'touch' }), downCtx),
-    [{ kind: 'tap', x: 110, y: 100, isTouch: true }],
-  );
+  assert.deepEqual(ctrl.onUp(sample(4, 110, 100, { pointerType: 'touch' }), downCtx), [
+    { kind: 'tap', x: 110, y: 100, isTouch: true },
+  ]);
 
   ctrl.onDown(sample(5, 100, 100, { pointerType: 'touch' }), downCtx);
   ctrl.onMove(sample(5, 116, 100, { pointerType: 'touch' }), downCtx);
@@ -195,39 +190,32 @@ test('CanvasGestureController separates mouse instant commit from touch preview 
   const ctrl = new CanvasGestureController();
   const placeCtx: PointerContext = { phase: 'place' };
 
-  assert.deepEqual(
-    ctrl.onMove(sample(1, 80, 90, { pointerType: 'mouse' }), placeCtx),
-    [{ kind: 'place-preview', x: 80, y: 90, fromTouch: false }],
-  );
-  assert.deepEqual(
-    ctrl.onDown(sample(1, 80, 90, { pointerType: 'mouse', button: 0 }), placeCtx),
-    [{ kind: 'place-commit', x: 80, y: 90 }],
-  );
+  assert.deepEqual(ctrl.onMove(sample(1, 80, 90, { pointerType: 'mouse' }), placeCtx), [
+    { kind: 'place-preview', x: 80, y: 90, fromTouch: false },
+  ]);
+  assert.deepEqual(ctrl.onDown(sample(1, 80, 90, { pointerType: 'mouse', button: 0 }), placeCtx), [
+    { kind: 'place-commit', x: 80, y: 90 },
+  ]);
   assert.equal(ctrl.activeMode, 'idle');
 
-  assert.deepEqual(
-    ctrl.onDown(sample(2, 120, 140, { pointerType: 'touch' }), placeCtx),
-    [{ kind: 'place-preview', x: 120, y: 140, fromTouch: true }],
-  );
+  assert.deepEqual(ctrl.onDown(sample(2, 120, 140, { pointerType: 'touch' }), placeCtx), [
+    { kind: 'place-preview', x: 120, y: 140, fromTouch: true },
+  ]);
   assert.equal(ctrl.activeMode, 'place');
-  assert.deepEqual(
-    ctrl.onMove(sample(2, 124, 142, { pointerType: 'touch' }), placeCtx),
-    [{ kind: 'place-preview', x: 124, y: 142, fromTouch: true }],
-  );
-  assert.deepEqual(
-    ctrl.onUp(sample(2, 124, 142, { pointerType: 'touch' }), placeCtx),
-    [{ kind: 'place-tap', x: 124, y: 142 }],
-  );
+  assert.deepEqual(ctrl.onMove(sample(2, 124, 142, { pointerType: 'touch' }), placeCtx), [
+    { kind: 'place-preview', x: 124, y: 142, fromTouch: true },
+  ]);
+  assert.deepEqual(ctrl.onUp(sample(2, 124, 142, { pointerType: 'touch' }), placeCtx), [
+    { kind: 'place-tap', x: 124, y: 142 },
+  ]);
   assert.equal(ctrl.activeMode, 'idle');
 
-  assert.deepEqual(
-    ctrl.onDown(sample(3, 100, 100, { pointerType: 'touch' }), placeCtx),
-    [{ kind: 'place-preview', x: 100, y: 100, fromTouch: true }],
-  );
-  assert.deepEqual(
-    ctrl.onMove(sample(3, 140, 100, { pointerType: 'touch' }), placeCtx),
-    [{ kind: 'place-preview', x: 140, y: 100, fromTouch: true }],
-  );
+  assert.deepEqual(ctrl.onDown(sample(3, 100, 100, { pointerType: 'touch' }), placeCtx), [
+    { kind: 'place-preview', x: 100, y: 100, fromTouch: true },
+  ]);
+  assert.deepEqual(ctrl.onMove(sample(3, 140, 100, { pointerType: 'touch' }), placeCtx), [
+    { kind: 'place-preview', x: 140, y: 100, fromTouch: true },
+  ]);
   assert.deepEqual(ctrl.onUp(sample(3, 140, 100, { pointerType: 'touch' }), placeCtx), []);
   assert.equal(ctrl.activeMode, 'idle');
 });
@@ -250,7 +238,10 @@ test('computeCameraFraming preserves exact landscape framing and compensates por
 
   const portraitAspect = 390 / 844;
   const downPortrait = computeCameraFraming('down', portraitAspect, snooker, false);
-  assert.ok(downPortrait.fov > 50 && downPortrait.fov <= 66, `expected portrait down FOV in (50, 66], got ${downPortrait.fov}`);
+  assert.ok(
+    downPortrait.fov > 50 && downPortrait.fov <= 66,
+    `expected portrait down FOV in (50, 66], got ${downPortrait.fov}`,
+  );
   assert.ok(downPortrait.placeZoomScale > 1 && downPortrait.placeZoomScale <= 1.42);
 
   const broadcastPortrait = computeCameraFraming('broadcast', portraitAspect, snooker, false);
@@ -266,7 +257,7 @@ test('computeCameraFraming preserves exact landscape framing and compensates por
   assert.equal(overheadPortrait.fov, 52);
   assert.equal(overheadPortrait.overheadRotate, true);
 
-  const tanHalfV = Math.tan(((overheadPortrait.fov * 0.5) * Math.PI) / 180);
+  const tanHalfV = Math.tan((overheadPortrait.fov * 0.5 * Math.PI) / 180);
   const tanHalfH = tanHalfV * portraitAspect;
   const visibleHalfLength = overheadPortrait.overheadY * tanHalfV;
   const visibleHalfWidth = overheadPortrait.overheadY * tanHalfH;

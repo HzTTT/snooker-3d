@@ -58,8 +58,7 @@ function enclosingSelectorAt(strippedCss: string, offset: number): string {
 function collectRootVarDeclarations(file: string, strippedCss: string): Map<string, { file: string; line: number }> {
   const rootVars = new Map<string, { file: string; line: number }>();
   const rootBlockRe = /:root\b[^{]*\{/g;
-  let match: RegExpExecArray | null;
-  while ((match = rootBlockRe.exec(strippedCss)) !== null) {
+  for (const match of strippedCss.matchAll(rootBlockRe)) {
     const bodyStart = match.index + match[0].length;
     let depth = 1;
     let idx = bodyStart;
@@ -71,8 +70,7 @@ function collectRootVarDeclarations(file: string, strippedCss: string): Map<stri
     }
     const body = strippedCss.slice(bodyStart, idx - 1);
     const declRe = /(--[a-zA-Z0-9_-]+)\s*:/g;
-    let decl: RegExpExecArray | null;
-    while ((decl = declRe.exec(body)) !== null) {
+    for (const decl of body.matchAll(declRe)) {
       const name = decl[1];
       if (!rootVars.has(name)) {
         rootVars.set(name, { file, line: lineOfOffset(strippedCss, bodyStart + decl.index) });
@@ -100,14 +98,12 @@ export function auditUiCss(
     }
 
     const declRe = /(--[a-zA-Z0-9_-]+)\s*:/g;
-    let decl: RegExpExecArray | null;
-    while ((decl = declRe.exec(stripped)) !== null) {
+    for (const decl of stripped.matchAll(declRe)) {
       declaredCssVars.add(decl[1]);
     }
 
     const varRefRe = /var\(\s*(--[a-zA-Z0-9_-]+)/g;
-    let ref: RegExpExecArray | null;
-    while ((ref = varRefRe.exec(stripped)) !== null) {
+    for (const ref of stripped.matchAll(varRefRe)) {
       referencedVars.push({
         name: ref[1],
         file,
@@ -116,12 +112,10 @@ export function auditUiCss(
     }
 
     const fontSizeRe = /font-size\s*:\s*([^;{}]+)/g;
-    let fsMatch: RegExpExecArray | null;
-    while ((fsMatch = fontSizeRe.exec(stripped)) !== null) {
+    for (const fsMatch of stripped.matchAll(fontSizeRe)) {
       const value = fsMatch[1].trim();
       const pxRe = /(\d+(?:\.\d+)?)px\b/g;
-      let pxMatch: RegExpExecArray | null;
-      while ((pxMatch = pxRe.exec(value)) !== null) {
+      for (const pxMatch of value.matchAll(pxRe)) {
         const px = Number.parseFloat(pxMatch[1]);
         if (Number.isFinite(px) && px < MIN_FONT_SIZE_PX) {
           subFloorFontSizes.push({
@@ -141,20 +135,17 @@ export function auditUiCss(
 
   for (const { file, content } of tsFiles) {
     const setPropRe = /setProperty\(\s*['"`](--[a-zA-Z0-9_-]+)['"`]/g;
-    let sp: RegExpExecArray | null;
-    while ((sp = setPropRe.exec(content)) !== null) {
+    for (const sp of content.matchAll(setPropRe)) {
       inlineTsVars.add(sp[1]);
     }
 
     const styleAttrRe = /style\s*=\s*["'][^"']*?(--[a-zA-Z0-9_-]+)\s*:/g;
-    let sa: RegExpExecArray | null;
-    while ((sa = styleAttrRe.exec(content)) !== null) {
+    for (const sa of content.matchAll(styleAttrRe)) {
       inlineTsVars.add(sa[1]);
     }
 
     const tsVarRefRe = /var\(\s*(--[a-zA-Z0-9_-]+)/g;
-    let tr: RegExpExecArray | null;
-    while ((tr = tsVarRefRe.exec(content)) !== null) {
+    for (const tr of content.matchAll(tsVarRefRe)) {
       tsReferencedVars.add(tr[1]);
       referencedVars.push({
         name: tr[1],
@@ -164,9 +155,7 @@ export function auditUiCss(
     }
   }
 
-  const undefinedVars = referencedVars.filter(
-    (ref) => !declaredCssVars.has(ref.name) && !inlineTsVars.has(ref.name),
-  );
+  const undefinedVars = referencedVars.filter((ref) => !declaredCssVars.has(ref.name) && !inlineTsVars.has(ref.name));
 
   const usedVarNames = new Set<string>([...referencedVars.map((r) => r.name), ...tsReferencedVars]);
   const unusedRootVars: Array<{ name: string; file: string; line: number }> = [];
@@ -325,15 +314,7 @@ test('loadSavedOnlineSeat validates room code format and discards corrupted sess
     store.set('snooker_online_seat', JSON.stringify({ code: 'AB34Z', token: 'tok-123', name: 'Alice' }));
     assert.deepEqual(loadSavedOnlineSeat(), { code: 'AB34Z', token: 'tok-123', name: 'Alice' });
 
-    for (const badCode of [
-      '<img src=x onerror=alert(1)>',
-      'abcde',
-      'AB12',
-      'AB1234',
-      'AB 12',
-      '',
-      'A<B>C',
-    ]) {
+    for (const badCode of ['<img src=x onerror=alert(1)>', 'abcde', 'AB12', 'AB1234', 'AB 12', '', 'A<B>C']) {
       store.set('snooker_online_seat', JSON.stringify({ code: badCode, token: 'tok-123', name: 'Alice' }));
       assert.equal(loadSavedOnlineSeat(), null, `must discard invalid saved room code: ${JSON.stringify(badCode)}`);
     }

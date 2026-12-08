@@ -235,11 +235,7 @@ export interface InputAimHost {
   syncHud(): void;
 }
 
-export function applyGestureActions(
-  host: InputAimHost,
-  actions: readonly GestureAction[],
-  isTouchEvent = false,
-): void {
+export function applyGestureActions(host: InputAimHost, actions: readonly GestureAction[], isTouchEvent = false): void {
   for (const action of actions) {
     switch (action.kind) {
       case 'cancel-stroke':
@@ -302,8 +298,7 @@ export function applyGestureActions(
           const isFine = action.fine || host.isFineAim();
           const mult = isFine ? 0.14 : 1;
           const fovScale =
-            Math.tan(THREE.MathUtils.degToRad(host.cameraRig.getFov() * 0.5)) /
-            Math.tan(THREE.MathUtils.degToRad(21));
+            Math.tan(THREE.MathUtils.degToRad(host.cameraRig.getFov() * 0.5)) / Math.tan(THREE.MathUtils.degToRad(21));
           host.aim.yaw += action.dx * 0.0018 * host.getSettings().sensitivity * mult * fovScale;
           if (!isFine) {
             host.cameraRig.adjustDownLift(-action.dy * 0.0014);
@@ -697,8 +692,7 @@ export function bindAppInputs(host: InputAimHost): void {
     if (host.gestures.activeMode !== 'idle') {
       try {
         host.canvas.setPointerCapture(ev.pointerId);
-      } catch {
-      }
+      } catch {}
     }
     applyGestureActions(host, actions, isTouch);
   });
@@ -720,8 +714,7 @@ export function bindAppInputs(host: InputAimHost): void {
     if (host.canvas.hasPointerCapture(ev.pointerId)) {
       try {
         host.canvas.releasePointerCapture(ev.pointerId);
-      } catch {
-      }
+      } catch {}
     }
     if (!host.account.isLoggedIn()) {
       host.gestures.reset();
@@ -736,8 +729,7 @@ export function bindAppInputs(host: InputAimHost): void {
     if (host.canvas.hasPointerCapture(ev.pointerId)) {
       try {
         host.canvas.releasePointerCapture(ev.pointerId);
-      } catch {
-      }
+      } catch {}
     }
     applyGestureActions(host, host.gestures.onCancel(ev.pointerId), ev.pointerType !== 'mouse');
   };

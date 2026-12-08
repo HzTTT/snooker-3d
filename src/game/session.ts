@@ -28,12 +28,7 @@ import {
   normalizeMaintenanceState,
   resolveTableSpec,
 } from '../../shared/equipment.ts';
-import type {
-  CueBagSpec,
-  CueMaintenanceState,
-  SetupMode,
-  TableTierId,
-} from '../../shared/equipment.ts';
+import type { CueBagSpec, CueMaintenanceState, SetupMode, TableTierId } from '../../shared/equipment.ts';
 import {
   FLUKE_ACK_WINDOW_MS,
   INITIAL_SPORTSMANSHIP_RATING,
@@ -53,7 +48,15 @@ import type { ShotCmd, ShotResult } from '../../shared/match.ts';
 import { isCueStyleId, normalizeUsername } from '../../shared/progression.ts';
 import type { CueStyleId, HandicapPlan, UserKey } from '../../shared/progression.ts';
 import { PROTOCOL, WS_CLOSE_REPLACED } from '../../shared/protocol.ts';
-import type { ClientMsg, PlayerInfo, Pose, RoomError, RoomRole, ServerMsg, SpectatorInfo } from '../../shared/protocol.ts';
+import type {
+  ClientMsg,
+  PlayerInfo,
+  Pose,
+  RoomError,
+  RoomRole,
+  ServerMsg,
+  SpectatorInfo,
+} from '../../shared/protocol.ts';
 import type { Call, GameState } from '../../shared/rules.ts';
 import {
   DEFAULT_SHOT_CLOCK_SEC,
@@ -370,20 +373,14 @@ export class LocalSession implements GameSession {
       const customOpponent = options?.opponentNames?.[i - 1]?.trim();
       const styles = AI_CUE_STYLES[difficulty];
       const aiCigarette =
-        difficulty === 'pro'
-          ? 'zhonghua'
-          : difficulty === 'county'
-            ? 'furongwang'
-            : CIGARETTE_BRAND_IDS[i % 4];
+        difficulty === 'pro' ? 'zhonghua' : difficulty === 'county' ? 'furongwang' : CIGARETTE_BRAND_IDS[i % 4];
       if (customOpponent) {
         players.push({
           name: customOpponent,
           online: true,
           ready: false,
           cigaretteId: aiCigarette,
-          ...(mode === 'ai'
-            ? { cueStyle: bagCueStyle(i) ?? styles[(i - 1) % styles.length] }
-            : {}),
+          ...(mode === 'ai' ? { cueStyle: bagCueStyle(i) ?? styles[(i - 1) % styles.length] } : {}),
         });
       } else if (mode === 'practice') {
         players.push({
@@ -614,8 +611,7 @@ export class LocalSession implements GameSession {
   sendEmote(emote: EmoteId): void {
     if (this.disposed) return;
     const now = Date.now();
-    const pendingApology =
-      emote === 'apologize' && this.pendingFluke !== null && this.pendingFluke.seat === this.seat;
+    const pendingApology = emote === 'apologize' && this.pendingFluke !== null && this.pendingFluke.seat === this.seat;
     if (!pendingApology && now - (this.lastEmoteAt[this.seat] ?? -Infinity) < EMOTE_COOLDOWN_MS) return;
     if (!pendingApology) {
       this.lastEmoteAt[this.seat] = now;
@@ -856,7 +852,8 @@ export class LocalSession implements GameSession {
   }
 
   undo(): boolean {
-    if (this.mode !== 'practice' || MODE_CAPABILITIES[this.effectiveMode].isChallenge || this.undoStack.length === 0) return false;
+    if (this.mode !== 'practice' || MODE_CAPABILITIES[this.effectiveMode].isChallenge || this.undoStack.length === 0)
+      return false;
     const prev = this.undoStack.pop();
     if (!prev) return false;
     this.match.state = cloneState(prev);
@@ -1149,10 +1146,7 @@ export class LocalSession implements GameSession {
           } else {
             const f = (step - AI_AIM_STEPS) / AI_FEATHER_STEPS;
             const targetPull = Math.min(0.28, cmd.shot.speed * 0.06);
-            pull =
-              f < 0.5
-                ? 0.02 + 0.025 * Math.sin(f * Math.PI * 2)
-                : 0.02 + ((f - 0.5) / 0.5) * targetPull;
+            pull = f < 0.5 ? 0.02 + 0.025 * Math.sin(f * Math.PI * 2) : 0.02 + ((f - 0.5) / 0.5) * targetPull;
           }
           this.cb.onPose(
             {
@@ -1215,7 +1209,10 @@ export class LocalSession implements GameSession {
       };
 
       const aiStock = this.match.state.chalkStock?.[activeSeat] ?? CHALK_STOCK_INITIAL;
-      if ((this.match.state.chalk[activeSeat] ?? CHALK_INITIAL) < CHALK_AI_THRESHOLD && (this.match.infiniteChalkStock || aiStock > 0)) {
+      if (
+        (this.match.state.chalk[activeSeat] ?? CHALK_INITIAL) < CHALK_AI_THRESHOLD &&
+        (this.match.infiniteChalkStock || aiStock > 0)
+      ) {
         let chalkStep = 0;
         const chalkSteps = AI_CHALK_STEPS;
         this.aiChalkTimer = setInterval(() => {
@@ -1264,10 +1261,7 @@ export class LocalSession implements GameSession {
   }
 }
 
-function rebaseDisruptionStateToLocal(
-  state: SeatDisruptionState,
-  serverNow?: number,
-): SeatDisruptionState {
+function rebaseDisruptionStateToLocal(state: SeatDisruptionState, serverNow?: number): SeatDisruptionState {
   const ref = typeof serverNow === 'number' && Number.isFinite(serverNow) ? serverNow : Date.now();
   const remainingMs = state.busyUntil > ref ? Math.min(60_000, state.busyUntil - ref) : 0;
   return {
@@ -1512,10 +1506,7 @@ export class OnlineSession implements GameSession {
     this.playerName = nextName;
     if (this.role === 'player' && this.code && this.token) {
       try {
-        sessionStorage.setItem(
-          SESSION_KEY,
-          JSON.stringify({ code: this.code, token: this.token, name: nextName }),
-        );
+        sessionStorage.setItem(SESSION_KEY, JSON.stringify({ code: this.code, token: this.token, name: nextName }));
       } catch {
         void 0;
       }
@@ -1655,7 +1646,7 @@ export class OnlineSession implements GameSession {
 
   private handleMessage(msg: ServerMsg): void {
     switch (msg.t) {
-      case 'room':
+      case 'room': {
         this.code = msg.code;
         this.role = msg.role;
         this.seat = msg.seat;
@@ -1694,7 +1685,8 @@ export class OnlineSession implements GameSession {
           }
         }
         const roomFluke = parsePendingFlukeAck(msg.pendingFluke);
-        const roomServerNow = typeof msg.serverNow === 'number' && Number.isFinite(msg.serverNow) ? msg.serverNow : undefined;
+        const roomServerNow =
+          typeof msg.serverNow === 'number' && Number.isFinite(msg.serverNow) ? msg.serverNow : undefined;
         this.shotClockSec = parseShotClockSec(msg.shotClockSec, DEFAULT_SHOT_CLOCK_SEC);
         const roomClock = rebaseShotClockToLocal(parseShotClockState(msg.shotClock), roomServerNow);
         const activeActions = Array.isArray(msg.activeActions)
@@ -1735,12 +1727,11 @@ export class OnlineSession implements GameSession {
           shotClock: roomClock,
         });
         return;
+      }
       case 'players':
         this.players = msg.players;
         if (Array.isArray(msg.disruptionSeats)) {
-          this.disruptionSeats = msg.disruptionSeats.map((s) =>
-            rebaseDisruptionStateToLocal(s, msg.serverNow),
-          );
+          this.disruptionSeats = msg.disruptionSeats.map((s) => rebaseDisruptionStateToLocal(s, msg.serverNow));
         }
         this.cb.onPlayers(msg.players);
         return;
@@ -1764,9 +1755,7 @@ export class OnlineSession implements GameSession {
       case 'shot': {
         this.state = msg.result.state;
         const usedMaintenance = {
-          ...normalizeMaintenanceState(
-            msg.shotMaintenance ?? this.seatMaintenance[msg.seat] ?? FULL_CUE_MAINTENANCE,
-          ),
+          ...normalizeMaintenanceState(msg.shotMaintenance ?? this.seatMaintenance[msg.seat] ?? FULL_CUE_MAINTENANCE),
         };
         if (msg.shotClock !== undefined) {
           this.cb.onShotClock?.(rebaseShotClockToLocal(parseShotClockState(msg.shotClock), msg.serverNow));

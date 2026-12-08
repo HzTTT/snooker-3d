@@ -6,10 +6,10 @@ import type { SeatIndex } from './branded.ts';
 import type { CardState } from './cards.ts';
 import type { GameState, Phase } from './rules.ts';
 
-export type SnookerPhase = 'reds' | 'colours' | 'respot' | 'over';
-export type PoolPhase = 'play' | 'over';
-export type EightBallVariant = 'chinese8' | 'cards';
-export type ChaseVariant = 'chase9' | 'chase6' | 'chase4';
+type SnookerPhase = 'reds' | 'colours' | 'respot' | 'over';
+type PoolPhase = 'play' | 'over';
+type EightBallVariant = 'chinese8' | 'cards';
+type ChaseVariant = 'chase9' | 'chase6' | 'chase4';
 
 export type SnookerStateView = GameState & {
   readonly variant: 'snooker';
@@ -46,17 +46,13 @@ export type OverGameStateView = GameState & {
   readonly winner: SeatIndex;
 };
 
-export type NarrowedGameStateView =
-  | SnookerStateView
-  | Chinese8StateView
-  | CardsStateView
-  | ChaseStateView;
+export type NarrowedGameStateView = SnookerStateView | Chinese8StateView | CardsStateView | ChaseStateView;
 
-export function isSnookerPhase(phase: Phase): phase is SnookerPhase {
+function isSnookerPhase(phase: Phase): phase is SnookerPhase {
   return phase === 'reds' || phase === 'colours' || phase === 'respot' || phase === 'over';
 }
 
-export function isPoolPhase(phase: Phase): phase is PoolPhase {
+function isPoolPhase(phase: Phase): phase is PoolPhase {
   return phase === 'play' || phase === 'over';
 }
 
@@ -78,8 +74,7 @@ export function isCardsState(state: GameState): state is CardsStateView {
 
 export function isChaseState(state: GameState): state is ChaseStateView {
   return (
-    (state.variant === 'chase9' || state.variant === 'chase6' || state.variant === 'chase4') &&
-    isPoolPhase(state.phase)
+    (state.variant === 'chase9' || state.variant === 'chase6' || state.variant === 'chase4') && isPoolPhase(state.phase)
   );
 }
 

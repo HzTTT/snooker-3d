@@ -25,7 +25,7 @@ import type { GameState } from '../../../shared/rules.ts';
 import type { ShotClockSec } from '../../../shared/shotClock.ts';
 import type { GameVariant } from '../../../shared/variants.ts';
 import type { AuthState } from '../../game/account.ts';
-import type { BridgeAccessoryId, BridgePosture, RestPreference } from '../../game/bridge.ts';
+import type { BridgeAccessoryId, BridgePosture, RestPreference } from '../../../shared/bridge.ts';
 import type { CameraMode } from '../../game/camera.ts';
 import type { HudDisruptionState } from '../../game/disruptionController.ts';
 import type { FlukePromptView } from '../../game/flukeApology.ts';

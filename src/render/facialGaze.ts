@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 import type { AvatarActivity, EmoteId } from '../../shared/avatar.ts';
-import type { RefereePhase } from '../game/refereeController.ts';
+import type { RefereePhase } from '../../shared/renderTypes.ts';
 import type { AvatarFacialExpressions } from './avatarMesh.ts';
 import { clamp } from './kinematicsMath.ts';
 
@@ -10,7 +10,7 @@ function smoothstep01(t: number): number {
   return u * u * (3 - 2 * u);
 }
 
-export type GazeFixationMode = 'cueBall' | 'objectBall' | 'quietEye' | 'worldFocus';
+type GazeFixationMode = 'cueBall' | 'objectBall' | 'quietEye' | 'worldFocus';
 
 export interface PlayerGazeInput {
   readonly dt: number;
@@ -29,10 +29,12 @@ export interface GazeAndExpressionOutput {
   readonly fixationMode: GazeFixationMode;
   readonly quietEyeActive: boolean;
   readonly saccadeCount: number;
-  readonly expressions: Required<Pick<
-    AvatarFacialExpressions,
-    'blink' | 'blinkLeft' | 'blinkRight' | 'smile' | 'attentive' | 'browDown' | 'cheekSquint' | 'jawOpen'
-  >>;
+  readonly expressions: Required<
+    Pick<
+      AvatarFacialExpressions,
+      'blink' | 'blinkLeft' | 'blinkRight' | 'smile' | 'attentive' | 'browDown' | 'cheekSquint' | 'jawOpen'
+    >
+  >;
 }
 
 export interface RefereeGazeInput {
@@ -202,7 +204,7 @@ export class SaccadicGazeController {
       cheekSquint = 0.28;
       attentive = 0.72;
     } else if (isAiming || isFeathering) {
-      browDown = isFeathering ? 0.28 : 0.20;
+      browDown = isFeathering ? 0.28 : 0.2;
       cheekSquint = isFeathering ? 0.22 : 0.16;
       attentive = 0.58;
     } else if (input.activity === 'chalking') {
@@ -249,7 +251,8 @@ export class SaccadicGazeController {
     const ballVec = new THREE.Vector3(input.ballFocus[0], input.ballFocus[1], input.ballFocus[2]);
     const shooterVec = new THREE.Vector3(input.shooterEye[0], input.shooterEye[1], input.shooterEye[2]);
 
-    const isSpotting = input.phase === 'reachAndPick' || input.phase === 'reachAndPlace' || input.phase === 'rackSettle';
+    const isSpotting =
+      input.phase === 'reachAndPick' || input.phase === 'reachAndPlace' || input.phase === 'rackSettle';
     const quietEyeActive = isSpotting && input.reachWeight > 0.45;
     let desiredTarget = baseVec;
     let fixationMode: GazeFixationMode = 'worldFocus';
@@ -296,9 +299,9 @@ export class SaccadicGazeController {
 
     const blink = this.stepBlink(safeDt, quietEyeActive);
     const smile = input.phase === 'standby' || input.phase === 'retreat' ? 0.24 : 0.08;
-    const attentive = isSpotting ? 0.85 : input.phase === 'standby' ? 0.32 : 0.60;
+    const attentive = isSpotting ? 0.85 : input.phase === 'standby' ? 0.32 : 0.6;
     const browDown = quietEyeActive ? 0.14 : 0.0;
-    const cheekSquint = smile * 0.45 + (quietEyeActive ? 0.10 : 0);
+    const cheekSquint = smile * 0.45 + (quietEyeActive ? 0.1 : 0);
 
     return {
       headTarget: this.curHeadTarget.clone(),

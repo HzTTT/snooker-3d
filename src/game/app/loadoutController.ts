@@ -1,12 +1,6 @@
 import { getCigaretteBrand } from '../../../shared/cigarettes.ts';
 import type { CigaretteBrandId } from '../../../shared/cigarettes.ts';
-import {
-  getBreakCue,
-  getChalkBrand,
-  getClothStyle,
-  getCueTip,
-  getRestStyle,
-} from '../../../shared/equipment.ts';
+import { getBreakCue, getChalkBrand, getClothStyle, getCueTip, getRestStyle } from '../../../shared/equipment.ts';
 import type {
   BreakCueId,
   ChalkBrandId,
@@ -45,7 +39,7 @@ import type { Stage, TrophyRoomState } from '../../render/stage.ts';
 import type { Hud } from '../../ui/hud.ts';
 import { formatLockedHint, formatUnlockNotices } from '../account.ts';
 import type { AccountManager } from '../account.ts';
-import type { BridgeAccessoryId } from '../bridge.ts';
+import type { BridgeAccessoryId } from '../../../shared/bridge.ts';
 import type { DisruptionController } from '../disruptionController.ts';
 import type { GameSession } from '../session.ts';
 import { DEFAULT_SETTINGS } from '../types.ts';
@@ -71,7 +65,7 @@ export interface LoadoutHost {
   syncHud(): void;
 }
 
-export function buildTrophyRoomState(user: UserProfile | null, unlocks: UnlockSnapshot): TrophyRoomState {
+function buildTrophyRoomState(user: UserProfile | null, unlocks: UnlockSnapshot): TrophyRoomState {
   const unlockedCues = unlocks.cues.filter((c) => c.unlocked).map((c) => c.id);
   let passedExams = 0;
   let bestExamGrade: ExamGrade = 'none';
@@ -370,7 +364,10 @@ export class LoadoutController {
       return;
     }
     if (user.economy.chips < price) {
-      this.host.hud.showToast(`筹码不足（需 ${price}，当前 ${user.economy.chips}），完成考级/幽灵赛/对战可赚取筹码`, 2800);
+      this.host.hud.showToast(
+        `筹码不足（需 ${price}，当前 ${user.economy.chips}），完成考级/幽灵赛/对战可赚取筹码`,
+        2800,
+      );
       return;
     }
     const res = await this.host.account.buyShopItem(itemKey, this.host.getVariant());

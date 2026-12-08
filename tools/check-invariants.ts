@@ -1,5 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { SyntaxKind, type Expression, type Node, type PropertyName, type SourceFile } from 'typescript/unstable/ast';
+import * as is from 'typescript/unstable/ast/is';
+import { API } from 'typescript/unstable/sync';
 
 interface Violation {
   readonly rule: string;
@@ -8,6 +11,14 @@ interface Violation {
   readonly detail: string;
   readonly fix: string;
 }
+
+interface AstIndex {
+  readonly rootDir: string;
+  readonly sourceFiles: ReadonlyMap<string, SourceFile>;
+  readonly relFiles: readonly string[];
+}
+
+const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'data', '.asset-cache']);
 
 function toPosix(relPath: string): string {
   return relPath.split(path.sep).join('/');
@@ -19,6 +30,10 @@ function lineOfOffset(text: string, offset: number): number {
     if (text.charCodeAt(i) === 10) line++;
   }
   return line;
+}
+
+function lineOfNode(sf: SourceFile, node: Node): number {
+  return sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
 }
 
 function walkFiles(rootDir: string, relDir: string, predicate: (relPosix: string) => boolean): string[] {
@@ -33,7 +48,7 @@ function walkFiles(rootDir: string, relDir: string, predicate: (relPosix: string
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'dist') continue;
+        if (IGNORED_DIRS.has(entry.name)) continue;
         stack.push(full);
       } else if (entry.isFile()) {
         const rel = toPosix(path.relative(rootDir, full));
@@ -45,174 +60,34 @@ function walkFiles(rootDir: string, relDir: string, predicate: (relPosix: string
   return results;
 }
 
-const REGEX_PREFIX_KEYWORDS = new Set([
-  'return', 'throw', 'case', 'in', 'of', 'typeof', 'void', 'delete',
-  'yield', 'await', 'else', 'do', 'new', 'instanceof',
-]);
-
-function canStartRegex(src: string, slashIdx: number): boolean {
-  let i = slashIdx - 1;
-  while (i >= 0 && (src[i] === ' ' || src[i] === '\t' || src[i] === '\r' || src[i] === '\n')) {
-    i--;
+function propertyNameText(name: PropertyName): string | null {
+  if (is.isIdentifier(name) || is.isStringLiteral(name) || is.isNumericLiteral(name)) {
+    return name.text;
   }
-  if (i < 0) return true;
-  const ch = src[i];
-  if ('(,=[!&|?:;{}+-%*^~<>'.includes(ch)) return true;
-  if (/[A-Za-z0-9_$]/.test(ch)) {
-    let start = i;
-    while (start > 0 && /[A-Za-z0-9_$]/.test(src[start - 1])) start--;
-    const word = src.slice(start, i + 1);
-    return REGEX_PREFIX_KEYWORDS.has(word);
+  if (
+    is.isComputedPropertyName(name) &&
+    (is.isStringLiteral(name.expression) || is.isNoSubstitutionTemplateLiteral(name.expression))
+  ) {
+    return name.expression.text;
   }
-  return false;
+  return null;
 }
 
-/**
- * Replaces JS/TS comments (and optionally string/template/regex literal payloads) with spaces
- * while preserving all newline positions so byte offsets map 1:1 to 1-based line numbers.
- */
-function stripJsSource(src: string, stripStrings: boolean): string {
-  const out: string[] = [];
-  const n = src.length;
-  let i = 0;
+function unwrapParens(expr: Expression): Expression {
+  let cur = expr;
+  while (is.isParenthesizedExpression(cur)) cur = cur.expression;
+  return cur;
+}
 
-  const pushSpaces = (from: number, to: number): void => {
-    for (let k = from; k < to; k++) {
-      out.push(src.charCodeAt(k) === 10 ? '\n' : ' ');
-    }
-  };
+function stringLiteralValue(node: Expression): string | null {
+  const expr = unwrapParens(node);
+  if (is.isStringLiteral(expr) || is.isNoSubstitutionTemplateLiteral(expr)) return expr.text;
+  return null;
+}
 
-  const scanTemplate = (): void => {
-    // src[i] === '`'
-    out.push(stripStrings ? ' ' : '`');
-    i++;
-    while (i < n) {
-      const ch = src[i];
-      if (ch === '\\') {
-        const end = Math.min(n, i + 2);
-        if (stripStrings) pushSpaces(i, end);
-        else out.push(src.slice(i, end));
-        i = end;
-        continue;
-      }
-      if (ch === '`') {
-        out.push(stripStrings ? ' ' : '`');
-        i++;
-        return;
-      }
-      if (ch === '$' && src[i + 1] === '{') {
-        out.push('${');
-        i += 2;
-        scanCodeUntilBraceClose();
-        continue;
-      }
-      if (stripStrings) {
-        out.push(ch === '\n' ? '\n' : ' ');
-      } else {
-        out.push(ch);
-      }
-      i++;
-    }
-  };
-
-  const scanCodeUntilBraceClose = (): void => {
-    let depth = 1;
-    while (i < n && depth > 0) {
-      const ch = src[i];
-      if (ch === '{') {
-        depth++;
-        out.push(ch);
-        i++;
-      } else if (ch === '}') {
-        depth--;
-        out.push(ch);
-        i++;
-      } else {
-        stepNormal();
-      }
-    }
-  };
-
-  const stepNormal = (): void => {
-    const ch = src[i];
-    const next = src[i + 1];
-
-    // Single-line comment
-    if (ch === '/' && next === '/') {
-      const start = i;
-      i += 2;
-      while (i < n && src[i] !== '\n') i++;
-      pushSpaces(start, i);
-      return;
-    }
-
-    // Block comment
-    if (ch === '/' && next === '*') {
-      const start = i;
-      i += 2;
-      while (i < n && !(src[i] === '*' && src[i + 1] === '/')) i++;
-      if (i < n) i += 2;
-      pushSpaces(start, i);
-      return;
-    }
-
-    // Quoted string
-    if (ch === '\'' || ch === '"') {
-      const quote = ch;
-      const start = i;
-      i++;
-      while (i < n && src[i] !== quote) {
-        if (src[i] === '\\') i += 2;
-        else if (src[i] === '\n') break;
-        else i++;
-      }
-      if (i < n && src[i] === quote) i++;
-      if (stripStrings) pushSpaces(start, i);
-      else out.push(src.slice(start, i));
-      return;
-    }
-
-    // Template literal
-    if (ch === '`') {
-      scanTemplate();
-      return;
-    }
-
-    // Regex literal
-    if (ch === '/' && next !== '/' && next !== '*' && canStartRegex(src, i)) {
-      const start = i;
-      i++;
-      let inClass = false;
-      while (i < n) {
-        const c = src[i];
-        if (c === '\\') {
-          i += 2;
-          continue;
-        }
-        if (c === '[') inClass = true;
-        else if (c === ']') inClass = false;
-        else if (c === '/' && !inClass) {
-          i++;
-          while (i < n && /[a-z]/i.test(src[i])) i++;
-          break;
-        } else if (c === '\n') {
-          break;
-        }
-        i++;
-      }
-      if (stripStrings) pushSpaces(start, i);
-      else out.push(src.slice(start, i));
-      return;
-    }
-
-    out.push(ch);
-    i++;
-  };
-
-  while (i < n) {
-    stepNormal();
-  }
-  return out.join('');
+function identifierText(node: Expression): string | null {
+  const expr = unwrapParens(node);
+  return is.isIdentifier(expr) ? expr.text : null;
 }
 
 function stripCssComments(css: string): string {
@@ -233,32 +108,38 @@ function extractBalancedBlock(text: string, openBraceIdx: number): { endIdx: num
   return { endIdx: i, body: text.slice(openBraceIdx + 1, i - 1) };
 }
 
-function extractBalancedParens(text: string, openParenIdx: number): { endIdx: number; content: string } | null {
-  if (text[openParenIdx] !== '(') return null;
-  let depth = 1;
-  let i = openParenIdx + 1;
-  while (i < text.length && depth > 0) {
-    const ch = text[i];
-    if (ch === '\'' || ch === '"' || ch === '`') {
-      const q = ch;
-      i++;
-      while (i < text.length && text[i] !== q) {
-        if (text[i] === '\\') i += 2;
-        else i++;
-      }
-      i++;
-      continue;
-    }
-    if (ch === '(') depth++;
-    else if (ch === ')') depth--;
-    i++;
+function withAstIndex<T>(rootDir: string, fn: (index: AstIndex) => T): T {
+  const realRoot = fs.realpathSync(rootDir);
+  const dirs = ['shared', 'server', 'src', 'tests', 'tools'];
+  const relFiles: string[] = [];
+  for (const dir of dirs) {
+    relFiles.push(...walkFiles(realRoot, dir, (rel) => rel.endsWith('.ts') || rel.endsWith('.mjs')));
   }
-  if (depth !== 0) return null;
-  return { endIdx: i, content: text.slice(openParenIdx, i) };
+  relFiles.sort();
+
+  const sourceFiles = new Map<string, SourceFile>();
+  if (relFiles.length === 0) {
+    return fn({ rootDir: realRoot, sourceFiles, relFiles });
+  }
+
+  const absFiles = relFiles.map((rel) => path.join(realRoot, rel));
+  const api = new API({ cwd: realRoot });
+  try {
+    const snap = api.updateSnapshot({ openFiles: absFiles });
+    for (let i = 0; i < relFiles.length; i++) {
+      const abs = absFiles[i];
+      const proj = snap.getDefaultProjectForFile(abs);
+      const sf = proj?.program.getSourceFile(abs);
+      if (sf) sourceFiles.set(relFiles[i], sf);
+    }
+    return fn({ rootDir: realRoot, sourceFiles, relFiles });
+  } finally {
+    api.close();
+  }
 }
 
 // ---------------------------------------------------------------------------
-// 1. sim-determinism
+// 1. sim-determinism (AST)
 // ---------------------------------------------------------------------------
 const SIM_DETERMINISM_FILES = [
   'shared/physics.ts',
@@ -268,172 +149,328 @@ const SIM_DETERMINISM_FILES = [
   'shared/cards.ts',
   'shared/match.ts',
   'shared/cue.ts',
+  'shared/replay.ts',
+  'shared/branded.ts',
 ] as const;
 
-function checkSimDeterminism(rootDir: string, violations: Violation[]): void {
+const FORBIDDEN_MATH_MEMBERS = new Set([
+  'sin',
+  'cos',
+  'tan',
+  'atan',
+  'atan2',
+  'acos',
+  'asin',
+  'sinh',
+  'cosh',
+  'tanh',
+  'asinh',
+  'acosh',
+  'atanh',
+  'exp',
+  'expm1',
+  'log',
+  'log1p',
+  'log10',
+  'log2',
+  'pow',
+  'cbrt',
+  'hypot',
+  'random',
+]);
+
+function isGlobalRoot(expr: Expression, name: 'Math' | 'Date', aliases: ReadonlySet<string>): boolean {
+  const unwrapped = unwrapParens(expr);
+  if (is.isIdentifier(unwrapped)) {
+    return unwrapped.text === name || aliases.has(unwrapped.text);
+  }
+  if (is.isPropertyAccessExpression(unwrapped)) {
+    const lhs = unwrapParens(unwrapped.expression);
+    return is.isIdentifier(lhs) && (lhs.text === 'globalThis' || lhs.text === 'window') && unwrapped.name.text === name;
+  }
+  if (is.isElementAccessExpression(unwrapped)) {
+    const lhs = unwrapParens(unwrapped.expression);
+    const key = stringLiteralValue(unwrapped.argumentExpression);
+    return is.isIdentifier(lhs) && (lhs.text === 'globalThis' || lhs.text === 'window') && key === name;
+  }
+  return false;
+}
+
+function scanSimDeterminismNode(relFile: string, sf: SourceFile, rootNode: Node, violations: Violation[]): void {
   const fix =
     'Restrict simulation math to + - * / and Math.sqrt; use algCosSin / cueClearDir in shared/cue.ts instead.';
 
-  const scanText = (relFile: string, text: string, baseOffset: number, fullText: string): void => {
-    const patterns: ReadonlyArray<{ re: RegExp; label: (m: RegExpExecArray) => string }> = [
-      {
-        re: /\bMath\.(sin|cos|tan|atan|atan2|acos|asin|exp|log|pow|hypot|random)\b/g,
-        label: (m) => `forbidden transcendental/non-deterministic call ${m[0]}`,
-      },
-      {
-        re: /(?<!\*)\*\*(?!\*)/g,
-        label: () => 'forbidden exponentiation operator **',
-      },
-      {
-        re: /\bDate\.now\b/g,
-        label: () => 'forbidden wall-clock call Date.now',
-      },
-    ];
-    for (const { re, label } of patterns) {
-      let match: RegExpExecArray | null;
-      while ((match = re.exec(text)) !== null) {
+  const mathAliases = new Set<string>();
+  const dateAliases = new Set<string>();
+
+  const visit = (node: Node): void => {
+    if (is.isTypeNode(node)) return;
+
+    // Track `const M = Math`, `const D = Date`, and destructuring `const { sin } = Math` / `const { now } = Date`
+    if (is.isVariableDeclaration(node) && node.initializer) {
+      if (is.isIdentifier(node.name)) {
+        if (isGlobalRoot(node.initializer, 'Math', mathAliases)) {
+          mathAliases.add(node.name.text);
+        } else if (isGlobalRoot(node.initializer, 'Date', dateAliases)) {
+          dateAliases.add(node.name.text);
+        }
+      } else if (is.isObjectBindingPattern(node.name)) {
+        const fromMath = isGlobalRoot(node.initializer, 'Math', mathAliases);
+        const fromDate = isGlobalRoot(node.initializer, 'Date', dateAliases);
+        if (fromMath || fromDate) {
+          for (const el of node.name.elements) {
+            const propName = el.propertyName
+              ? propertyNameText(el.propertyName)
+              : el.name && is.isIdentifier(el.name)
+                ? el.name.text
+                : null;
+            if (fromMath && propName && FORBIDDEN_MATH_MEMBERS.has(propName)) {
+              violations.push({
+                rule: 'sim-determinism',
+                file: relFile,
+                line: lineOfNode(sf, el),
+                detail: `forbidden destructured transcendental/non-deterministic member Math.${propName}`,
+                fix,
+              });
+            }
+            if (fromDate && propName === 'now') {
+              violations.push({
+                rule: 'sim-determinism',
+                file: relFile,
+                line: lineOfNode(sf, el),
+                detail: 'forbidden destructured wall-clock member Date.now',
+                fix,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    // Track property access `Math.sin` / `M.sin` / `Date.now` / `D.now`
+    if (is.isPropertyAccessExpression(node)) {
+      const member = node.name.text;
+      if (isGlobalRoot(node.expression, 'Math', mathAliases) && FORBIDDEN_MATH_MEMBERS.has(member)) {
         violations.push({
           rule: 'sim-determinism',
           file: relFile,
-          line: lineOfOffset(fullText, baseOffset + match.index),
-          detail: label(match),
+          line: lineOfNode(sf, node),
+          detail: `forbidden transcendental/non-deterministic call Math.${member}`,
+          fix,
+        });
+      } else if (isGlobalRoot(node.expression, 'Date', dateAliases) && member === 'now') {
+        violations.push({
+          rule: 'sim-determinism',
+          file: relFile,
+          line: lineOfNode(sf, node),
+          detail: 'forbidden wall-clock call Date.now',
           fix,
         });
       }
     }
-  };
 
-  for (const relFile of SIM_DETERMINISM_FILES) {
-    const abs = path.join(rootDir, relFile);
-    if (!fs.existsSync(abs)) continue;
-    const raw = fs.readFileSync(abs, 'utf8');
-    const stripped = stripJsSource(raw, true);
-    scanText(relFile, stripped, 0, stripped);
-  }
-
-  const tableRel = 'shared/table.ts';
-  const tableAbs = path.join(rootDir, tableRel);
-  if (fs.existsSync(tableAbs)) {
-    const raw = fs.readFileSync(tableAbs, 'utf8');
-    const stripped = stripJsSource(raw, true);
-    const fnMatch = /\bfunction\s+buildTableGeometry\b/.exec(stripped);
-    if (fnMatch) {
-      const openBrace = stripped.indexOf('{', fnMatch.index);
-      if (openBrace >= 0) {
-        const block = extractBalancedBlock(stripped, openBrace);
-        if (block) {
-          scanText(tableRel, block.body, openBrace + 1, stripped);
+    // Track computed element access `Math['sin']` / `M['cos']` / `Date['now']`
+    if (is.isElementAccessExpression(node)) {
+      const member = stringLiteralValue(node.argumentExpression);
+      if (member) {
+        if (isGlobalRoot(node.expression, 'Math', mathAliases) && FORBIDDEN_MATH_MEMBERS.has(member)) {
+          violations.push({
+            rule: 'sim-determinism',
+            file: relFile,
+            line: lineOfNode(sf, node),
+            detail: `forbidden transcendental/non-deterministic access Math['${member}']`,
+            fix,
+          });
+        } else if (isGlobalRoot(node.expression, 'Date', dateAliases) && member === 'now') {
+          violations.push({
+            rule: 'sim-determinism',
+            file: relFile,
+            line: lineOfNode(sf, node),
+            detail: "forbidden wall-clock access Date['now']",
+            fix,
+          });
         }
       }
     }
+
+    // Track exponentiation operator `**` and `**=`
+    if (
+      is.isBinaryExpression(node) &&
+      (node.operatorToken.kind === SyntaxKind.AsteriskAsteriskToken ||
+        node.operatorToken.kind === SyntaxKind.AsteriskAsteriskEqualsToken)
+    ) {
+      violations.push({
+        rule: 'sim-determinism',
+        file: relFile,
+        line: lineOfNode(sf, node.operatorToken),
+        detail: `forbidden exponentiation operator ${node.operatorToken.kind === SyntaxKind.AsteriskAsteriskEqualsToken ? '**=' : '**'}`,
+        fix,
+      });
+    }
+
+    node.forEachChild(visit);
+  };
+
+  visit(rootNode);
+}
+
+function checkSimDeterminism(index: AstIndex, violations: Violation[]): void {
+  for (const relFile of SIM_DETERMINISM_FILES) {
+    const sf = index.sourceFiles.get(relFile);
+    if (!sf) continue;
+    scanSimDeterminismNode(relFile, sf, sf, violations);
+  }
+
+  const tableRel = 'shared/table.ts';
+  const tableSf = index.sourceFiles.get(tableRel);
+  if (tableSf) {
+    const findBuildTableGeometry = (node: Node): void => {
+      if (is.isFunctionDeclaration(node) && node.name?.text === 'buildTableGeometry' && node.body) {
+        scanSimDeterminismNode(tableRel, tableSf, node.body, violations);
+        return;
+      }
+      node.forEachChild(findBuildTableGeometry);
+    };
+    findBuildTableGeometry(tableSf);
   }
 }
 
 // ---------------------------------------------------------------------------
-// 2. shader-composer
+// 2. shader-composer (AST)
 // ---------------------------------------------------------------------------
-function checkShaderComposer(rootDir: string, violations: Violation[]): void {
+const FORBIDDEN_SHADER_PROPS = new Set(['onBeforeCompile', 'customProgramCacheKey']);
+
+function checkShaderComposer(index: AstIndex, violations: Violation[]): void {
   const fix =
     'Use composeMaterialShader in src/render/shaderComposer.ts instead of assigning .onBeforeCompile or .customProgramCacheKey directly.';
-  const files = walkFiles(rootDir, 'src', (rel) => rel.endsWith('.ts') && rel !== 'src/render/shaderComposer.ts');
 
-  for (const relFile of files) {
-    const raw = fs.readFileSync(path.join(rootDir, relFile), 'utf8');
-    const stripped = stripJsSource(raw, true);
+  for (const relFile of index.relFiles) {
+    if (!relFile.startsWith('src/') || !relFile.endsWith('.ts') || relFile === 'src/render/shaderComposer.ts') continue;
+    const sf = index.sourceFiles.get(relFile);
+    if (!sf) continue;
 
-    const obcRe = /\.onBeforeCompile\s*=(?!=)/g;
-    const cpkRe = /\.customProgramCacheKey\s*=(?!=)/g;
-    let m: RegExpExecArray | null;
-    while ((m = obcRe.exec(stripped)) !== null) {
-      violations.push({
-        rule: 'shader-composer',
-        file: relFile,
-        line: lineOfOffset(stripped, m.index),
-        detail: 'raw .onBeforeCompile assignment outside src/render/shaderComposer.ts',
-        fix,
-      });
-    }
-    while ((m = cpkRe.exec(stripped)) !== null) {
-      violations.push({
-        rule: 'shader-composer',
-        file: relFile,
-        line: lineOfOffset(stripped, m.index),
-        detail: 'raw .customProgramCacheKey assignment outside src/render/shaderComposer.ts',
-        fix,
-      });
-    }
+    const visit = (node: Node): void => {
+      if (is.isBinaryExpression(node) && node.operatorToken.kind === SyntaxKind.EqualsToken) {
+        const lhs = unwrapParens(node.left);
+        if (is.isPropertyAccessExpression(lhs) && FORBIDDEN_SHADER_PROPS.has(lhs.name.text)) {
+          violations.push({
+            rule: 'shader-composer',
+            file: relFile,
+            line: lineOfNode(sf, lhs.name),
+            detail: `raw .${lhs.name.text} assignment outside src/render/shaderComposer.ts`,
+            fix,
+          });
+        } else if (is.isElementAccessExpression(lhs)) {
+          const prop = stringLiteralValue(lhs.argumentExpression);
+          if (prop && FORBIDDEN_SHADER_PROPS.has(prop)) {
+            violations.push({
+              rule: 'shader-composer',
+              file: relFile,
+              line: lineOfNode(sf, lhs),
+              detail: `raw ['${prop}'] assignment outside src/render/shaderComposer.ts`,
+              fix,
+            });
+          }
+        }
+      }
+      node.forEachChild(visit);
+    };
+    visit(sf);
   }
 }
 
 // ---------------------------------------------------------------------------
-// 3. nan-safe-clamp
+// 3. nan-safe-clamp (AST)
 // ---------------------------------------------------------------------------
-function checkNanSafeClamp(rootDir: string, violations: Violation[]): void {
+const RELATIONAL_OPS = new Set<SyntaxKind>([
+  SyntaxKind.LessThanToken,
+  SyntaxKind.LessThanEqualsToken,
+  SyntaxKind.GreaterThanToken,
+  SyntaxKind.GreaterThanEqualsToken,
+]);
+
+function inspectClampBody(body: Node): { hasFiniteGuard: boolean; looksLikeClamp: boolean } {
+  let hasFiniteGuard = false;
+  let looksLikeClamp = false;
+
+  const walk = (node: Node): void => {
+    if (is.isTypeNode(node)) return;
+    if (is.isIdentifier(node) && node.text === 'isFinite') {
+      hasFiniteGuard = true;
+    } else if (is.isPropertyAccessExpression(node)) {
+      if (node.name.text === 'isFinite') hasFiniteGuard = true;
+      if (identifierText(node.expression) === 'Math' && (node.name.text === 'min' || node.name.text === 'max')) {
+        looksLikeClamp = true;
+      }
+    } else if (is.isConditionalExpression(node)) {
+      const cond = unwrapParens(node.condition);
+      if (is.isBinaryExpression(cond) && RELATIONAL_OPS.has(cond.operatorToken.kind)) {
+        looksLikeClamp = true;
+      }
+    }
+    node.forEachChild(walk);
+  };
+
+  walk(body);
+  return { hasFiniteGuard, looksLikeClamp };
+}
+
+function checkNanSafeClamp(index: AstIndex, violations: Violation[]): void {
   const fix =
     'Import NaN-safe clamp / clamp01 from src/render/kinematicsMath.ts instead of defining an unguarded local clamp.';
-  const files = walkFiles(
-    rootDir,
-    'src/render',
-    (rel) => rel.endsWith('.ts') && rel !== 'src/render/kinematicsMath.ts',
-  );
 
-  for (const relFile of files) {
-    const raw = fs.readFileSync(path.join(rootDir, relFile), 'utf8');
-    const stripped = stripJsSource(raw, true);
-    const hitLines: number[] = [];
-
-    // 1) function clamp / function clamp01 declarations
-    const fnRe = /\bfunction\s+(clamp0?1?)\s*\([^)]*\)[^{;]*\{/g;
-    let m: RegExpExecArray | null;
-    while ((m = fnRe.exec(stripped)) !== null) {
-      const name = m[1];
-      if (name !== 'clamp' && name !== 'clamp01') continue;
-      const openBrace = m.index + m[0].length - 1;
-      const block = extractBalancedBlock(stripped, openBrace);
-      if (!block) continue;
-      const hasFiniteGuard = /\bisFinite\b/.test(block.body);
-      const looksLikeClamp = /[<>]=?[^?]*\?[^:]*:/.test(block.body) || /\bMath\.(?:min|max)\b/.test(block.body);
-      if (looksLikeClamp && !hasFiniteGuard) {
-        hitLines.push(lineOfOffset(stripped, m.index));
-      }
+  for (const relFile of index.relFiles) {
+    if (!relFile.startsWith('src/render/') || !relFile.endsWith('.ts') || relFile === 'src/render/kinematicsMath.ts') {
+      continue;
     }
+    const sf = index.sourceFiles.get(relFile);
+    if (!sf) continue;
 
-    // 2) const/let clamp = (...) => ...
-    const arrowRe = /\b(?:const|let|var)\s+(clamp|clamp01)\s*=\s*\([^)]*\)\s*(?::[^=]+)?=>\s*/g;
-    while ((m = arrowRe.exec(stripped)) !== null) {
-      const bodyStart = m.index + m[0].length;
-      let body: string;
-      if (stripped[bodyStart] === '{') {
-        const block = extractBalancedBlock(stripped, bodyStart);
-        if (!block) continue;
-        body = block.body;
-      } else {
-        const semi = stripped.indexOf(';', bodyStart);
-        const end = semi >= 0 ? semi : Math.min(stripped.length, bodyStart + 240);
-        body = stripped.slice(bodyStart, end);
+    const visit = (node: Node): void => {
+      if (
+        is.isFunctionDeclaration(node) &&
+        node.name &&
+        (node.name.text === 'clamp' || node.name.text === 'clamp01') &&
+        node.body
+      ) {
+        const { hasFiniteGuard, looksLikeClamp } = inspectClampBody(node.body);
+        if (looksLikeClamp && !hasFiniteGuard) {
+          violations.push({
+            rule: 'nan-safe-clamp',
+            file: relFile,
+            line: lineOfNode(sf, node),
+            detail: 'unguarded local clamp/clamp01 implementation lacking Number.isFinite check',
+            fix,
+          });
+        }
+      } else if (
+        is.isVariableDeclaration(node) &&
+        is.isIdentifier(node.name) &&
+        (node.name.text === 'clamp' || node.name.text === 'clamp01') &&
+        node.initializer
+      ) {
+        const init = unwrapParens(node.initializer);
+        if ((is.isArrowFunction(init) || is.isFunctionExpression(init)) && init.body) {
+          const { hasFiniteGuard, looksLikeClamp } = inspectClampBody(init.body);
+          if (looksLikeClamp && !hasFiniteGuard) {
+            violations.push({
+              rule: 'nan-safe-clamp',
+              file: relFile,
+              line: lineOfNode(sf, node),
+              detail: 'unguarded local clamp/clamp01 implementation lacking Number.isFinite check',
+              fix,
+            });
+          }
+        }
       }
-      const hasFiniteGuard = /\bisFinite\b/.test(body);
-      const looksLikeClamp = /[<>]=?[^?]*\?[^:]*:/.test(body) || /\bMath\.(?:min|max)\b/.test(body);
-      if (looksLikeClamp && !hasFiniteGuard) {
-        hitLines.push(lineOfOffset(stripped, m.index));
-      }
-    }
-
-    hitLines.sort((a, b) => a - b);
-    for (const line of hitLines) {
-      violations.push({
-        rule: 'nan-safe-clamp',
-        file: relFile,
-        line,
-        detail: 'unguarded local clamp/clamp01 implementation lacking Number.isFinite check',
-        fix,
-      });
-    }
+      node.forEachChild(visit);
+    };
+    visit(sf);
   }
 }
 
 // ---------------------------------------------------------------------------
-// 4. canonical-constants
+// 4. canonical-constants (AST)
 // ---------------------------------------------------------------------------
 interface ConstantOwnerSpec {
   readonly canonicalFile: string;
@@ -467,49 +504,139 @@ const CANONICAL_CONSTANTS: Readonly<Record<string, ConstantOwnerSpec>> = {
   },
 };
 
-function checkCanonicalConstants(rootDir: string, violations: Violation[]): void {
-  const dirs = ['shared', 'server', 'src', 'tools'];
-  const files: string[] = [];
-  for (const dir of dirs) {
-    files.push(
-      ...walkFiles(
-        rootDir,
-        dir,
-        (rel) => (rel.endsWith('.ts') || rel.endsWith('.mjs')) && rel !== 'tools/check-invariants.ts',
-      ),
-    );
-  }
+function checkCanonicalConstants(index: AstIndex, violations: Violation[]): void {
+  const allowedPrefixes = ['shared/', 'server/', 'src/', 'tools/'];
 
-  const declRe =
-    /\b(?:export\s+)?(?:const|let|var)\s+(FLOOR_Y|CHALK_CUBE_SIZE|CHALK_CUBE_DIM|ARMCHAIR_Z|SIDE_TABLE_XS|SIDE_TABLE_Z)\b\s*(?::[^=;\n]+)?=(?!=)/g;
+  for (const relFile of index.relFiles) {
+    if (relFile === 'tools/check-invariants.ts') continue;
+    if (!allowedPrefixes.some((p) => relFile.startsWith(p))) continue;
+    const sf = index.sourceFiles.get(relFile);
+    if (!sf) continue;
 
-  for (const relFile of files) {
-    const raw = fs.readFileSync(path.join(rootDir, relFile), 'utf8');
-    const stripped = stripJsSource(raw, true);
-    let m: RegExpExecArray | null;
-    while ((m = declRe.exec(stripped)) !== null) {
-      const name = m[1];
-      const spec = CANONICAL_CONSTANTS[name];
-      if (!spec || relFile === spec.canonicalFile) continue;
-      violations.push({
-        rule: 'canonical-constants',
-        file: relFile,
-        line: lineOfOffset(stripped, m.index),
-        detail: `local re-declaration of ${name} outside ${spec.canonicalFile}`,
-        fix: `Import ${spec.canonicalSymbol} from ${spec.canonicalFile} instead of re-declaring ${name}.`,
-      });
-    }
+    const visit = (node: Node): void => {
+      if (is.isVariableDeclaration(node) && node.initializer && is.isIdentifier(node.name)) {
+        const name = node.name.text;
+        const spec = CANONICAL_CONSTANTS[name];
+        if (spec && relFile !== spec.canonicalFile) {
+          violations.push({
+            rule: 'canonical-constants',
+            file: relFile,
+            line: lineOfNode(sf, node),
+            detail: `local re-declaration of ${name} outside ${spec.canonicalFile}`,
+            fix: `Import ${spec.canonicalSymbol} from ${spec.canonicalFile} instead of re-declaring ${name}.`,
+          });
+        }
+      }
+      node.forEachChild(visit);
+    };
+    visit(sf);
   }
 }
 
 // ---------------------------------------------------------------------------
-// 5. css-tokens-and-floor
+// 5. css-tokens-and-floor (CSS + AST for TS var/setProperty + HUD roomCode escaping)
 // ---------------------------------------------------------------------------
 const MIN_FONT_SIZE_PX = 12;
+const ROOM_CODE_IDENTIFIERS = new Set(['roomCode', 'savedRoomCode']);
+const ESCAPE_CALLEES = new Set(['escapeHtml', 'escapeAttr']);
 
-function checkCssTokensAndFloor(rootDir: string, violations: Violation[]): void {
-  const cssFiles = walkFiles(rootDir, 'src/ui', (rel) => rel.endsWith('.css'));
-  const tsFiles = walkFiles(rootDir, 'src/ui', (rel) => rel.endsWith('.ts'));
+const COMPARISON_OPS = new Set<SyntaxKind>([
+  SyntaxKind.EqualsEqualsToken,
+  SyntaxKind.EqualsEqualsEqualsToken,
+  SyntaxKind.ExclamationEqualsToken,
+  SyntaxKind.ExclamationEqualsEqualsToken,
+  SyntaxKind.LessThanToken,
+  SyntaxKind.LessThanEqualsToken,
+  SyntaxKind.GreaterThanToken,
+  SyntaxKind.GreaterThanEqualsToken,
+  SyntaxKind.InKeyword,
+  SyntaxKind.InstanceOfKeyword,
+]);
+
+function isEscapeCall(node: Node): boolean {
+  if (!is.isCallExpression(node)) return false;
+  const callee = unwrapParens(node.expression);
+  return is.isIdentifier(callee) && ESCAPE_CALLEES.has(callee.text);
+}
+
+function findUnescapedRoomCodeInExpr(expr: Expression): string | null {
+  const node = unwrapParens(expr);
+
+  if (isEscapeCall(node)) return null;
+
+  if (is.isIdentifier(node)) {
+    return ROOM_CODE_IDENTIFIERS.has(node.text) ? node.text : null;
+  }
+
+  if (is.isPropertyAccessExpression(node)) {
+    if (ROOM_CODE_IDENTIFIERS.has(node.name.text)) return node.name.text;
+    return findUnescapedRoomCodeInExpr(node.expression);
+  }
+
+  if (is.isConditionalExpression(node)) {
+    // Condition is a boolean test, not rendered HTML; inspect value-producing branches.
+    return findUnescapedRoomCodeInExpr(node.whenTrue) ?? findUnescapedRoomCodeInExpr(node.whenFalse);
+  }
+
+  if (is.isBinaryExpression(node)) {
+    const op = node.operatorToken.kind;
+    if (COMPARISON_OPS.has(op)) return null;
+    if (op === SyntaxKind.AmpersandAmpersandToken) {
+      // LHS is a truthiness guard; RHS is the rendered output when truthy.
+      return findUnescapedRoomCodeInExpr(node.right);
+    }
+    return findUnescapedRoomCodeInExpr(node.left) ?? findUnescapedRoomCodeInExpr(node.right);
+  }
+
+  if (is.isPrefixUnaryExpression(node)) {
+    if (node.operator === SyntaxKind.ExclamationToken) return null;
+    return findUnescapedRoomCodeInExpr(node.operand);
+  }
+
+  if (is.isTemplateExpression(node)) {
+    for (const span of node.templateSpans) {
+      const hit = findUnescapedRoomCodeInExpr(span.expression);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  if (is.isAsExpression(node) || is.isSatisfiesExpression(node) || is.isNonNullExpression(node)) {
+    return findUnescapedRoomCodeInExpr(node.expression);
+  }
+
+  if (is.isCallExpression(node)) {
+    // Inspect both receiver (e.g. roomCode.trim()) and arguments (e.g. format(roomCode)).
+    const fromCallee = findUnescapedRoomCodeInExpr(node.expression);
+    if (fromCallee) return fromCallee;
+    for (const arg of node.arguments) {
+      const hit = findUnescapedRoomCodeInExpr(arg);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  let found: string | null = null;
+  const fallbackWalk = (child: Node): void => {
+    if (found || is.isTypeNode(child)) return;
+    if (isEscapeCall(child)) return;
+    if (is.isIdentifier(child) && ROOM_CODE_IDENTIFIERS.has(child.text)) {
+      found = child.text;
+      return;
+    }
+    if (is.isPropertyAccessExpression(child) && ROOM_CODE_IDENTIFIERS.has(child.name.text)) {
+      found = child.name.text;
+      return;
+    }
+    child.forEachChild(fallbackWalk);
+  };
+  node.forEachChild(fallbackWalk);
+  return found;
+}
+
+function checkCssTokensAndFloor(index: AstIndex, violations: Violation[]): void {
+  const cssFiles = walkFiles(index.rootDir, 'src/ui', (rel) => rel.endsWith('.css'));
+  const tsFiles = index.relFiles.filter((rel) => rel.startsWith('src/ui/') && rel.endsWith('.ts'));
   if (cssFiles.length === 0 && tsFiles.length === 0) return;
 
   const declaredVars = new Set<string>();
@@ -517,47 +644,37 @@ function checkCssTokensAndFloor(rootDir: string, violations: Violation[]): void 
   const referencedVars: Array<{ name: string; file: string; line: number }> = [];
 
   for (const relFile of cssFiles) {
-    const raw = fs.readFileSync(path.join(rootDir, relFile), 'utf8');
+    const raw = fs.readFileSync(path.join(index.rootDir, relFile), 'utf8');
     const stripped = stripCssComments(raw);
 
-    // Collect :root declarations
     const rootBlockRe = /:root\b[^{]*\{/g;
-    let rb: RegExpExecArray | null;
-    while ((rb = rootBlockRe.exec(stripped)) !== null) {
+    for (const rb of stripped.matchAll(rootBlockRe)) {
       const openBrace = rb.index + rb[0].length - 1;
       const block = extractBalancedBlock(stripped, openBrace);
       if (!block) continue;
       const declRe = /(--[a-zA-Z0-9_-]+)\s*:/g;
-      let d: RegExpExecArray | null;
-      while ((d = declRe.exec(block.body)) !== null) {
+      for (const d of block.body.matchAll(declRe)) {
         if (!rootVars.has(d[1])) {
           rootVars.set(d[1], { file: relFile, line: lineOfOffset(stripped, openBrace + 1 + d.index) });
         }
       }
     }
 
-    // All custom property declarations
     const declRe = /(--[a-zA-Z0-9_-]+)\s*:/g;
-    let d: RegExpExecArray | null;
-    while ((d = declRe.exec(stripped)) !== null) {
+    for (const d of stripped.matchAll(declRe)) {
       declaredVars.add(d[1]);
     }
 
-    // var(--*) references
     const varRefRe = /var\(\s*(--[a-zA-Z0-9_-]+)/g;
-    let vr: RegExpExecArray | null;
-    while ((vr = varRefRe.exec(stripped)) !== null) {
+    for (const vr of stripped.matchAll(varRefRe)) {
       referencedVars.push({ name: vr[1], file: relFile, line: lineOfOffset(stripped, vr.index) });
     }
 
-    // < 12px font-size floor
     const fontSizeRe = /font-size\s*:\s*([^;{}]+)/g;
-    let fsMatch: RegExpExecArray | null;
-    while ((fsMatch = fontSizeRe.exec(stripped)) !== null) {
+    for (const fsMatch of stripped.matchAll(fontSizeRe)) {
       const value = fsMatch[1].trim();
       const pxRe = /(\d+(?:\.\d+)?)px\b/g;
-      let pxMatch: RegExpExecArray | null;
-      while ((pxMatch = pxRe.exec(value)) !== null) {
+      for (const pxMatch of value.matchAll(pxRe)) {
         const px = Number.parseFloat(pxMatch[1]);
         if (Number.isFinite(px) && px < MIN_FONT_SIZE_PX) {
           violations.push({
@@ -576,23 +693,77 @@ function checkCssTokensAndFloor(rootDir: string, violations: Violation[]): void 
   const usedVarNames = new Set<string>();
 
   for (const relFile of tsFiles) {
-    const raw = fs.readFileSync(path.join(rootDir, relFile), 'utf8');
-    const noComments = stripJsSource(raw, false);
+    const sf = index.sourceFiles.get(relFile);
+    if (!sf) continue;
 
-    const setPropRe = /setProperty\(\s*['"`](--[a-zA-Z0-9_-]+)['"`]/g;
-    let sp: RegExpExecArray | null;
-    while ((sp = setPropRe.exec(noComments)) !== null) inlineTsVars.add(sp[1]);
+    const isHudFile = relFile === 'src/ui/hud.ts' || relFile.startsWith('src/ui/hud/');
 
-    const styleAttrRe = /style\s*=\s*["'][^"']*?(--[a-zA-Z0-9_-]+)\s*:/g;
-    let sa: RegExpExecArray | null;
-    while ((sa = styleAttrRe.exec(noComments)) !== null) inlineTsVars.add(sa[1]);
+    const scanCssStringsInLiteral = (text: string, basePos: number): void => {
+      const styleAttrRe = /style\s*=\s*["'][^"']*?(--[a-zA-Z0-9_-]+)\s*:/g;
+      for (const sa of text.matchAll(styleAttrRe)) {
+        inlineTsVars.add(sa[1]);
+      }
 
-    const tsVarRefRe = /var\(\s*(--[a-zA-Z0-9_-]+)/g;
-    let tr: RegExpExecArray | null;
-    while ((tr = tsVarRefRe.exec(noComments)) !== null) {
-      usedVarNames.add(tr[1]);
-      referencedVars.push({ name: tr[1], file: relFile, line: lineOfOffset(noComments, tr.index) });
-    }
+      const tsVarRefRe = /var\(\s*(--[a-zA-Z0-9_-]+)/g;
+      for (const tr of text.matchAll(tsVarRefRe)) {
+        usedVarNames.add(tr[1]);
+        referencedVars.push({
+          name: tr[1],
+          file: relFile,
+          line: sf.getLineAndCharacterOfPosition(basePos + tr.index).line + 1,
+        });
+      }
+    };
+
+    const visit = (node: Node): void => {
+      // Detect el.style.setProperty('--custom-var', ...)
+      if (
+        is.isCallExpression(node) &&
+        is.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === 'setProperty'
+      ) {
+        const firstArg = node.arguments[0];
+        if (firstArg) {
+          const prop = stringLiteralValue(firstArg);
+          if (prop && /^--[a-zA-Z0-9_-]+$/.test(prop)) {
+            inlineTsVars.add(prop);
+          }
+        }
+      }
+
+      // Inspect literal chunks (comments are automatically excluded by AST!)
+      if (
+        is.isStringLiteral(node) ||
+        is.isNoSubstitutionTemplateLiteral(node) ||
+        is.isTemplateHead(node) ||
+        is.isTemplateMiddle(node) ||
+        is.isTemplateTail(node)
+      ) {
+        const start = node.getStart(sf);
+        const rawSlice = sf.text.slice(start, node.end);
+        scanCssStringsInLiteral(rawSlice, start);
+      }
+
+      // Unescaped roomCode / savedRoomCode template interpolations in src/ui/hud.ts & src/ui/hud/*.ts
+      if (isHudFile && is.isTemplateExpression(node)) {
+        for (const span of node.templateSpans) {
+          const hit = findUnescapedRoomCodeInExpr(span.expression);
+          if (hit) {
+            const snippet = sf.text.slice(span.expression.getStart(sf), span.expression.end).trim();
+            violations.push({
+              rule: 'css-tokens-and-floor',
+              file: relFile,
+              line: lineOfNode(sf, span.expression),
+              detail: `unescaped roomCode/savedRoomCode interpolation: \${${snippet}}`,
+              fix: 'Wrap roomCode and savedRoomCode interpolations in escapeHtml(...) in src/ui/hud.ts / src/ui/hud/*.ts.',
+            });
+          }
+        }
+      }
+
+      node.forEachChild(visit);
+    };
+    visit(sf);
   }
 
   for (const ref of referencedVars) {
@@ -619,40 +790,51 @@ function checkCssTokensAndFloor(rootDir: string, violations: Violation[]): void 
       });
     }
   }
-
-  // Unescaped roomCode / savedRoomCode interpolations in src/ui/hud.ts
-  const hudRel = 'src/ui/hud.ts';
-  const hudAbs = path.join(rootDir, hudRel);
-  if (fs.existsSync(hudAbs)) {
-    const raw = fs.readFileSync(hudAbs, 'utf8');
-    const noComments = stripJsSource(raw, false);
-    const interpRe = /\$\{/g;
-    let im: RegExpExecArray | null;
-    while ((im = interpRe.exec(noComments)) !== null) {
-      const openBrace = im.index + 1;
-      const block = extractBalancedBlock(noComments, openBrace);
-      if (!block) continue;
-      if (/\b(roomCode|savedRoomCode)\b/.test(block.body) && !/\bescapeHtml\s*\(/.test(block.body)) {
-        violations.push({
-          rule: 'css-tokens-and-floor',
-          file: hudRel,
-          line: lineOfOffset(noComments, im.index),
-          detail: `unescaped roomCode/savedRoomCode interpolation: \${${block.body.trim()}}`,
-          fix: 'Wrap roomCode and savedRoomCode interpolations in escapeHtml(...) in src/ui/hud.ts.',
-        });
-      }
-    }
-  }
 }
 
 // ---------------------------------------------------------------------------
-// 6. server-bounded-stores
+// 6. server-bounded-stores (AST)
 // ---------------------------------------------------------------------------
+interface AstFileSummary {
+  readonly identifiers: ReadonlySet<string>;
+  readonly methodCalls: ReadonlySet<string>;
+  readonly classNames: ReadonlySet<string>;
+}
+
+function summarizeAstFile(sf: SourceFile): AstFileSummary {
+  const identifiers = new Set<string>();
+  const methodCalls = new Set<string>();
+  const classNames = new Set<string>();
+
+  const visit = (node: Node): void => {
+    if (is.isIdentifier(node)) {
+      identifiers.add(node.text);
+    } else if (is.isClassDeclaration(node) && node.name) {
+      classNames.add(node.name.text);
+    } else if (is.isCallExpression(node)) {
+      const callee = unwrapParens(node.expression);
+      if (is.isIdentifier(callee)) {
+        methodCalls.add(callee.text);
+      } else if (is.isPropertyAccessExpression(callee)) {
+        const recv = unwrapParens(callee.expression);
+        if (is.isIdentifier(recv)) {
+          methodCalls.add(`${recv.text}.${callee.name.text}`);
+        } else if (is.isPropertyAccessExpression(recv)) {
+          methodCalls.add(`${recv.name.text}.${callee.name.text}`);
+        }
+      }
+    }
+    node.forEachChild(visit);
+  };
+  visit(sf);
+  return { identifiers, methodCalls, classNames };
+}
+
 interface BoundedStoreSpec {
   readonly file: string;
   readonly name: string;
   readonly kind: 'Map' | 'Set';
-  readonly invariantCheck: (strippedFile: string) => string | null;
+  readonly invariantCheck: (summary: AstFileSummary) => string | null;
 }
 
 const SERVER_BOUNDED_STORES: readonly BoundedStoreSpec[] = [
@@ -660,11 +842,11 @@ const SERVER_BOUNDED_STORES: readonly BoundedStoreSpec[] = [
     file: 'server/index.ts',
     name: 'httpEtiquetteLimiter',
     kind: 'Map',
-    invariantCheck: (src) => {
-      if (!/\bMAX_ETIQUETTE_LIMITER_ENTRIES\b/.test(src)) {
+    invariantCheck: (s) => {
+      if (!s.identifiers.has('MAX_ETIQUETTE_LIMITER_ENTRIES')) {
         return 'httpEtiquetteLimiter missing MAX_ETIQUETTE_LIMITER_ENTRIES entry cap';
       }
-      if (!/\bsweepRegistry\.register\s*\(/.test(src) || !/\bpruneHttpEtiquetteLimiter\s*\(/.test(src)) {
+      if (!s.methodCalls.has('sweepRegistry.register') || !s.methodCalls.has('pruneHttpEtiquetteLimiter')) {
         return 'httpEtiquetteLimiter missing sweepRegistry.register / pruneHttpEtiquetteLimiter sweep hook';
       }
       return null;
@@ -674,198 +856,550 @@ const SERVER_BOUNDED_STORES: readonly BoundedStoreSpec[] = [
     file: 'server/index.ts',
     name: 'files',
     kind: 'Map',
-    invariantCheck: (src) => (/\bdistDir\b/.test(src) ? null : 'static asset cache missing distDir scope'),
+    invariantCheck: (s) => (s.identifiers.has('distDir') ? null : 'static asset cache missing distDir scope'),
   },
   {
     file: 'server/lobby.ts',
     name: 'SPECTATOR_SILENT_MSGS',
     kind: 'Set',
-    invariantCheck: (src) => (/\bReadonlySet\b/.test(src) ? null : 'SPECTATOR_SILENT_MSGS must be a fixed ReadonlySet'),
+    invariantCheck: (s) =>
+      s.identifiers.has('ReadonlySet') ? null : 'SPECTATOR_SILENT_MSGS must be a fixed ReadonlySet',
   },
   {
     file: 'server/lobby.ts',
     name: 'rooms',
     kind: 'Map',
-    invariantCheck: (src) => (/\bMAX_ROOMS\b/.test(src) ? null : 'Lobby.rooms missing MAX_ROOMS cap'),
+    invariantCheck: (s) => (s.identifiers.has('MAX_ROOMS') ? null : 'Lobby.rooms missing MAX_ROOMS cap'),
   },
   {
     file: 'server/lobby.ts',
     name: 'where',
     kind: 'Map',
-    invariantCheck: (src) => (/\bMAX_ROOMS\b/.test(src) && /\bMAX_SPECTATORS\b/.test(src) ? null : 'Lobby.where missing MAX_ROOMS/MAX_SPECTATORS cap'),
+    invariantCheck: (s) =>
+      s.identifiers.has('MAX_ROOMS') && s.identifiers.has('MAX_SPECTATORS')
+        ? null
+        : 'Lobby.where missing MAX_ROOMS/MAX_SPECTATORS cap',
   },
   {
     file: 'server/lobby.ts',
     name: 'spectators',
     kind: 'Map',
-    invariantCheck: (src) => (/\bMAX_SPECTATORS\b/.test(src) ? null : 'Room.spectators missing MAX_SPECTATORS cap'),
+    invariantCheck: (s) => (s.identifiers.has('MAX_SPECTATORS') ? null : 'Room.spectators missing MAX_SPECTATORS cap'),
   },
   {
     file: 'server/lobby.ts',
     name: 'recordedFrames',
     kind: 'Set',
-    invariantCheck: (src) => (/\brecordedFrames\.clear\s*\(/.test(src) ? null : 'Room.recordedFrames missing clear() lifecycle reset'),
+    invariantCheck: (s) =>
+      s.methodCalls.has('recordedFrames.clear') ? null : 'Room.recordedFrames missing clear() lifecycle reset',
   },
   {
     file: 'server/lobby.ts',
     name: 'recordedMatches',
     kind: 'Set',
-    invariantCheck: (src) => (/\brecordedMatches\.clear\s*\(/.test(src) ? null : 'Room.recordedMatches missing clear() lifecycle reset'),
+    invariantCheck: (s) =>
+      s.methodCalls.has('recordedMatches.clear') ? null : 'Room.recordedMatches missing clear() lifecycle reset',
   },
   {
     file: 'server/store.ts',
     name: 'profiles',
     kind: 'Map',
-    invariantCheck: (src) => (/\bclass\s+ProfileStore\b/.test(src) ? null : 'ProfileStore.profiles missing ProfileStore owner'),
+    invariantCheck: (s) =>
+      s.classNames.has('ProfileStore') ? null : 'ProfileStore.profiles missing ProfileStore owner',
   },
 ];
 
-function extractStoreBindingName(stripped: string, newKeywordIdx: number): string | null {
-  const lineStart = stripped.lastIndexOf('\n', newKeywordIdx) + 1;
-  const prefix = stripped.slice(lineStart, newKeywordIdx);
-  const assignMatch = /([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*$/.exec(prefix);
-  if (assignMatch) return assignMatch[1];
-  const propMatch = /([A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*$/.exec(prefix);
-  if (propMatch) return propMatch[1];
+function extractAstStoreBindingName(ancestors: readonly Node[]): string | null {
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    const parent = ancestors[i];
+    if (is.isParenthesizedExpression(parent) || is.isAsExpression(parent) || is.isSatisfiesExpression(parent)) {
+      continue;
+    }
+    if (is.isVariableDeclaration(parent) && is.isIdentifier(parent.name)) {
+      return parent.name.text;
+    }
+    if (is.isPropertyDeclaration(parent)) {
+      return propertyNameText(parent.name);
+    }
+    if (is.isPropertyAssignment(parent)) {
+      return propertyNameText(parent.name);
+    }
+    if (is.isBinaryExpression(parent) && parent.operatorToken.kind === SyntaxKind.EqualsToken) {
+      const lhs = unwrapParens(parent.left);
+      if (is.isIdentifier(lhs)) return lhs.text;
+      if (is.isPropertyAccessExpression(lhs)) return lhs.name.text;
+    }
+    break;
+  }
   return null;
 }
 
-function checkServerBoundedStores(rootDir: string, violations: Violation[]): void {
+function checkServerBoundedStores(index: AstIndex, violations: Violation[]): void {
   const fix =
     'Use SweepableRateLimiter / SweepRegistry in server/rateLimiter.ts (or register an explicitly bounded store with cap + sweep in tools/check-invariants.ts).';
-  const files = walkFiles(rootDir, 'server', (rel) => rel.endsWith('.ts') && rel !== 'server/rateLimiter.ts');
 
-  for (const relFile of files) {
-    const raw = fs.readFileSync(path.join(rootDir, relFile), 'utf8');
-    const stripped = stripJsSource(raw, true);
-    const re = /\bnew\s+(Map|Set)\b/g;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(stripped)) !== null) {
-      const kind = m[1] as 'Map' | 'Set';
-      const name = extractStoreBindingName(stripped, m.index) ?? '<anonymous>';
-      const spec = SERVER_BOUNDED_STORES.find(
-        (entry) => entry.file === relFile && entry.name === name && entry.kind === kind,
-      );
-      if (!spec) {
-        violations.push({
-          rule: 'server-bounded-stores',
-          file: relFile,
-          line: lineOfOffset(stripped, m.index),
-          detail: `unmanaged server store "${name} = new ${kind}(...)" without registered cap/sweep`,
-          fix,
-        });
-        continue;
+  for (const relFile of index.relFiles) {
+    if (!relFile.startsWith('server/') || !relFile.endsWith('.ts') || relFile === 'server/rateLimiter.ts') continue;
+    const sf = index.sourceFiles.get(relFile);
+    if (!sf) continue;
+
+    let summary: AstFileSummary | null = null;
+    const ancestors: Node[] = [];
+
+    const visit = (node: Node): void => {
+      if (is.isNewExpression(node)) {
+        const callee = unwrapParens(node.expression);
+        let kind: 'Map' | 'Set' | null = null;
+        if (is.isIdentifier(callee) && (callee.text === 'Map' || callee.text === 'Set')) {
+          kind = callee.text;
+        } else if (
+          is.isPropertyAccessExpression(callee) &&
+          identifierText(callee.expression) === 'globalThis' &&
+          (callee.name.text === 'Map' || callee.name.text === 'Set')
+        ) {
+          kind = callee.name.text;
+        }
+        if (kind) {
+          const name = extractAstStoreBindingName(ancestors) ?? '<anonymous>';
+          const spec = SERVER_BOUNDED_STORES.find(
+            (entry) => entry.file === relFile && entry.name === name && entry.kind === kind,
+          );
+          if (!spec) {
+            violations.push({
+              rule: 'server-bounded-stores',
+              file: relFile,
+              line: lineOfNode(sf, node),
+              detail: `unmanaged server store "${name} = new ${kind}(...)" without registered cap/sweep`,
+              fix,
+            });
+          } else {
+            summary ??= summarizeAstFile(sf);
+            const err = spec.invariantCheck(summary);
+            if (err) {
+              violations.push({
+                rule: 'server-bounded-stores',
+                file: relFile,
+                line: lineOfNode(sf, node),
+                detail: err,
+                fix,
+              });
+            }
+          }
+        }
       }
-      const err = spec.invariantCheck(stripped);
-      if (err) {
-        violations.push({
-          rule: 'server-bounded-stores',
-          file: relFile,
-          line: lineOfOffset(stripped, m.index),
-          detail: err,
-          fix,
-        });
-      }
-    }
+
+      ancestors.push(node);
+      node.forEachChild(visit);
+      ancestors.pop();
+    };
+    visit(sf);
   }
 }
 
 // ---------------------------------------------------------------------------
-// 7. test-hygiene
+// 7. test-hygiene (AST)
 // ---------------------------------------------------------------------------
-function checkTestHygiene(rootDir: string, violations: Violation[]): void {
-  const files = walkFiles(rootDir, 'tests', (rel) => rel.endsWith('.test.ts'));
-
-  for (const relFile of files) {
-    const raw = fs.readFileSync(path.join(rootDir, relFile), 'utf8');
-    const noComments = stripJsSource(raw, false);
-    const strippedAll = stripJsSource(raw, true);
-
-    // (a) raw Promise + setTimeout wall-clock sleeps
-    const sleepArrowRe =
-      /\bnew\s+Promise\s*(?:<[^>]*>)?\s*\(\s*(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>\s*(?:\{\s*(?:return\s+)?)?setTimeout\s*\(/g;
-    const sleepFnRe = /\bnew\s+Promise\s*(?:<[^>]*>)?\s*\(\s*function\b[^{]*\{[^}]*\bsetTimeout\s*\(/g;
-    let m: RegExpExecArray | null;
-    while ((m = sleepArrowRe.exec(noComments)) !== null) {
-      violations.push({
-        rule: 'test-hygiene',
-        file: relFile,
-        line: lineOfOffset(noComments, m.index),
-        detail: 'raw Promise(setTimeout) wall-clock sleep in unit test',
-        fix: 'Use deterministic fake timers via t.mock.timers.enable(...) instead of real setTimeout sleeps.',
-      });
-    }
-    while ((m = sleepFnRe.exec(noComments)) !== null) {
-      violations.push({
-        rule: 'test-hygiene',
-        file: relFile,
-        line: lineOfOffset(noComments, m.index),
-        detail: 'raw Promise(function ... setTimeout) wall-clock sleep in unit test',
-        fix: 'Use deterministic fake timers via t.mock.timers.enable(...) instead of real setTimeout sleeps.',
-      });
-    }
-
-    // (b) new LocalSession('ai', ...) missing aiRand / rng
-    const localAiRe = /\bnew\s+LocalSession\s*\(\s*(['"])ai\1/g;
-    while ((m = localAiRe.exec(noComments)) !== null) {
-      const openParen = noComments.indexOf('(', m.index);
-      const parsed = openParen >= 0 ? extractBalancedParens(noComments, openParen) : null;
-      const callText = parsed ? parsed.content : noComments.slice(m.index, m.index + 400);
-      if (!/\b(?:aiRand|rng)\s*:/.test(callText)) {
-        violations.push({
-          rule: 'test-hygiene',
-          file: relFile,
-          line: lineOfOffset(noComments, m.index),
-          detail: "new LocalSession('ai', ...) omits deterministic aiRand/rng seed",
-          fix: 'Pass aiRand or rng (e.g., makeSeededRng(...) from tests/helpers.ts) in LocalSession options.',
-        });
+function containsSetTimeoutCall(node: Node): boolean {
+  let found = false;
+  const walk = (n: Node): void => {
+    if (found || is.isTypeNode(n)) return;
+    if (is.isCallExpression(n)) {
+      const callee = unwrapParens(n.expression);
+      if (is.isIdentifier(callee) && callee.text === 'setTimeout') {
+        found = true;
+        return;
+      }
+      if (
+        is.isPropertyAccessExpression(callee) &&
+        identifierText(callee.expression) === 'globalThis' &&
+        callee.name.text === 'setTimeout'
+      ) {
+        found = true;
+        return;
       }
     }
+    n.forEachChild(walk);
+  };
+  walk(node);
+  return found;
+}
 
-    // (c) `as unknown as {` private-field poking casts
-    const pokeRe = /\bas\s+unknown\s+as\s*\{/g;
-    while ((m = pokeRe.exec(strippedAll)) !== null) {
-      violations.push({
-        rule: 'test-hygiene',
-        file: relFile,
-        line: lineOfOffset(strippedAll, m.index),
-        detail: "private-field poking cast 'as unknown as {'",
-        fix: 'Use constructor DI seams (e.g., LobbyHooks.createMatch) or typed port interfaces instead of private-field casts.',
-      });
+function objectHasSeedProp(node: Node): boolean {
+  let found = false;
+  const walk = (n: Node): void => {
+    if (found || is.isTypeNode(n)) return;
+    if (is.isObjectLiteralExpression(n)) {
+      for (const prop of n.properties) {
+        if (is.isPropertyAssignment(prop) || is.isMethodDeclaration(prop)) {
+          const key = propertyNameText(prop.name);
+          if (key === 'aiRand' || key === 'rng') {
+            found = true;
+            return;
+          }
+        } else if (is.isShorthandPropertyAssignment(prop)) {
+          const key = propertyNameText(prop.name);
+          if (key === 'aiRand' || key === 'rng') {
+            found = true;
+            return;
+          }
+        }
+      }
     }
+    n.forEachChild(walk);
+  };
+  walk(node);
+  return found;
+}
+
+function checkTestHygiene(index: AstIndex, violations: Violation[]): void {
+  for (const relFile of index.relFiles) {
+    if (!relFile.startsWith('tests/') || !relFile.endsWith('.test.ts')) continue;
+    const sf = index.sourceFiles.get(relFile);
+    if (!sf) continue;
+
+    const visit = (node: Node): void => {
+      if (is.isNewExpression(node)) {
+        const callee = unwrapParens(node.expression);
+
+        // (a) raw Promise + setTimeout wall-clock sleeps
+        if (is.isIdentifier(callee) && callee.text === 'Promise' && node.arguments && node.arguments.length >= 1) {
+          const executor = unwrapParens(node.arguments[0]);
+          if (
+            (is.isArrowFunction(executor) || is.isFunctionExpression(executor)) &&
+            containsSetTimeoutCall(executor.body)
+          ) {
+            violations.push({
+              rule: 'test-hygiene',
+              file: relFile,
+              line: lineOfNode(sf, node),
+              detail: is.isArrowFunction(executor)
+                ? 'raw Promise(setTimeout) wall-clock sleep in unit test'
+                : 'raw Promise(function ... setTimeout) wall-clock sleep in unit test',
+              fix: 'Use deterministic fake timers via t.mock.timers.enable(...) instead of real setTimeout sleeps.',
+            });
+          }
+        }
+
+        // (b) new LocalSession('ai', ...) missing aiRand / rng
+        if (is.isIdentifier(callee) && callee.text === 'LocalSession' && node.arguments && node.arguments.length >= 1) {
+          const firstArg = stringLiteralValue(node.arguments[0]);
+          if (firstArg === 'ai') {
+            const hasSeed = node.arguments.slice(1).some((arg) => objectHasSeedProp(arg));
+            if (!hasSeed) {
+              violations.push({
+                rule: 'test-hygiene',
+                file: relFile,
+                line: lineOfNode(sf, node),
+                detail: "new LocalSession('ai', ...) omits deterministic aiRand/rng seed",
+                fix: 'Pass aiRand or rng (e.g., makeSeededRng(...) from tests/helpers.ts) in LocalSession options.',
+              });
+            }
+          }
+        }
+      }
+
+      // (c) `as unknown as { ... }` private-field poking casts
+      if (is.isAsExpression(node) && is.isTypeLiteralNode(node.type)) {
+        const inner = unwrapParens(node.expression);
+        if (is.isAsExpression(inner) && inner.type.kind === SyntaxKind.UnknownKeyword) {
+          violations.push({
+            rule: 'test-hygiene',
+            file: relFile,
+            line: lineOfNode(sf, inner),
+            detail: "private-field poking cast 'as unknown as {'",
+            fix: 'Use constructor DI seams (e.g., LobbyHooks.createMatch) or typed port interfaces instead of private-field casts.',
+          });
+        }
+      }
+
+      node.forEachChild(visit);
+    };
+    visit(sf);
   }
 }
 
 // ---------------------------------------------------------------------------
-// 8. no-mesh-bone-rotate
+// 8. no-mesh-bone-rotate (AST)
 // ---------------------------------------------------------------------------
-const BONE_ROTATE_RE =
-  /(?:\b(?:boneNodes|bones|bone|joints|joint)\b(?:\s*(?:\.[A-Za-z0-9_$]+|\[[^\]]+\]))*|\b(?:left|right)(?:Shoulder|UpperArm|LowerArm|Arm|Forearm|Hand|Wrist|UpperLeg|LowerLeg|Leg|Foot|Thigh|Shin)\b|\b(?:hips|spine|chest|neck|head|pelvis|torso|upperArm|lowerArm|forearm|wrist)(?:Node|Bone|Group)?\b)\s*\.rotate[XYZ]\s*\(/g;
+const BONE_ROTATE_METHODS = new Set(['rotateX', 'rotateY', 'rotateZ']);
+const BONE_IDENT_RE =
+  /^(?:boneNodes|bones|bone|joints|joint|(?:left|right)(?:Shoulder|UpperArm|LowerArm|Arm|Forearm|Hand|Wrist|UpperLeg|LowerLeg|Leg|Foot|Thigh|Shin)|(?:hips|spine|chest|neck|head|pelvis|torso|upperArm|lowerArm|forearm|wrist)(?:Node|Bone|Group)?)$/;
 
-function checkNoMeshBoneRotate(rootDir: string, violations: Violation[]): void {
+function receiverReferencesBone(expr: Expression): boolean {
+  let cur: Expression = unwrapParens(expr);
+  while (true) {
+    if (is.isIdentifier(cur)) {
+      return BONE_IDENT_RE.test(cur.text);
+    }
+    if (is.isPropertyAccessExpression(cur)) {
+      if (BONE_IDENT_RE.test(cur.name.text)) return true;
+      cur = unwrapParens(cur.expression);
+      continue;
+    }
+    if (is.isElementAccessExpression(cur)) {
+      cur = unwrapParens(cur.expression);
+      continue;
+    }
+    if (is.isNonNullExpression(cur) || is.isAsExpression(cur)) {
+      cur = unwrapParens(cur.expression);
+      continue;
+    }
+    return false;
+  }
+}
+
+function checkNoMeshBoneRotate(index: AstIndex, violations: Violation[]): void {
   const fix =
     'Compute bone/limb rotations inside src/render/*Kinematics.ts instead of calling .rotateX/.rotateY/.rotateZ on bone nodes in *Mesh.ts.';
-  const files = walkFiles(rootDir, 'src/render', (rel) => rel.endsWith('Mesh.ts'));
 
-  for (const relFile of files) {
-    const raw = fs.readFileSync(path.join(rootDir, relFile), 'utf8');
-    const stripped = stripJsSource(raw, true);
-    let m: RegExpExecArray | null;
-    while ((m = BONE_ROTATE_RE.exec(stripped)) !== null) {
+  for (const relFile of index.relFiles) {
+    if (!relFile.startsWith('src/render/') || !relFile.endsWith('Mesh.ts')) continue;
+    const sf = index.sourceFiles.get(relFile);
+    if (!sf) continue;
+
+    const visit = (node: Node): void => {
+      if (is.isCallExpression(node)) {
+        const callee = unwrapParens(node.expression);
+        if (is.isPropertyAccessExpression(callee) && BONE_ROTATE_METHODS.has(callee.name.text)) {
+          if (receiverReferencesBone(callee.expression)) {
+            const snippet = sf.text.slice(callee.getStart(sf), callee.end).trim();
+            violations.push({
+              rule: 'no-mesh-bone-rotate',
+              file: relFile,
+              line: lineOfNode(sf, callee),
+              detail: `imperative bone rotation "${snippet}(" inside mesh view`,
+              fix,
+            });
+          }
+        }
+      }
+      node.forEachChild(visit);
+    };
+    visit(sf);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 9. import-boundaries (AST import/export graph analysis)
+// ---------------------------------------------------------------------------
+interface ModuleEdge {
+  readonly from: string;
+  readonly to: string;
+  readonly line: number;
+  readonly isTypeOnly: boolean;
+}
+
+function extractRelativeEdges(rootDir: string, relFile: string, sf: SourceFile): ModuleEdge[] {
+  const fileAbs = path.join(rootDir, relFile);
+  const edges: ModuleEdge[] = [];
+
+  const pushEdge = (specifier: string, node: Node, isTypeOnly: boolean): void => {
+    if (!specifier.startsWith('.')) return;
+    const targetAbs = path.resolve(path.dirname(fileAbs), specifier);
+    const toRel = toPosix(path.relative(rootDir, targetAbs));
+    edges.push({
+      from: relFile,
+      to: toRel,
+      line: lineOfNode(sf, node),
+      isTypeOnly,
+    });
+  };
+
+  const visit = (node: Node): void => {
+    if (is.isImportDeclaration(node) && is.isStringLiteral(node.moduleSpecifier)) {
+      const clause = node.importClause;
+      const isTypeOnly =
+        clause?.phaseModifier === SyntaxKind.TypeKeyword ||
+        (Boolean(clause) &&
+          !clause!.name &&
+          Boolean(clause!.namedBindings) &&
+          is.isNamedImports(clause!.namedBindings!) &&
+          clause!.namedBindings!.elements.length > 0 &&
+          clause!.namedBindings!.elements.every((el) => el.isTypeOnly));
+      pushEdge(node.moduleSpecifier.text, node, isTypeOnly);
+    } else if (is.isExportDeclaration(node) && node.moduleSpecifier && is.isStringLiteral(node.moduleSpecifier)) {
+      const ec = node.exportClause;
+      const isTypeOnly =
+        node.isTypeOnly ||
+        (Boolean(ec) && is.isNamedExports(ec!) && ec!.elements.length > 0 && ec!.elements.every((el) => el.isTypeOnly));
+      pushEdge(node.moduleSpecifier.text, node, isTypeOnly);
+    } else if (
+      is.isCallExpression(node) &&
+      node.expression.kind === SyntaxKind.ImportKeyword &&
+      node.arguments.length === 1 &&
+      is.isStringLiteral(node.arguments[0])
+    ) {
+      pushEdge(node.arguments[0].text, node, false);
+    } else if (
+      is.isImportTypeNode(node) &&
+      is.isLiteralTypeNode(node.argument) &&
+      is.isStringLiteral(node.argument.literal)
+    ) {
+      pushEdge(node.argument.literal.text, node, true);
+    }
+    node.forEachChild(visit);
+  };
+
+  visit(sf);
+  return edges;
+}
+
+function canonicalCycleKey(cycle: readonly string[]): string {
+  // cycle is [a, b, ..., a] -> normalize loop nodes [a, b, ...] to lexicographically smallest rotation
+  const nodes = cycle.slice(0, -1);
+  let minIdx = 0;
+  for (let i = 1; i < nodes.length; i++) {
+    if (nodes[i] < nodes[minIdx]) minIdx = i;
+  }
+  const rotated = [...nodes.slice(minIdx), ...nodes.slice(0, minIdx)];
+  return rotated.join(' -> ');
+}
+
+function detectGraphCycles(edges: readonly ModuleEdge[]): Array<{ cycle: readonly string[]; firstEdge: ModuleEdge }> {
+  const adj = new Map<string, Map<string, ModuleEdge>>();
+  for (const e of edges) {
+    let neighbors = adj.get(e.from);
+    if (!neighbors) {
+      neighbors = new Map<string, ModuleEdge>();
+      adj.set(e.from, neighbors);
+    }
+    if (!neighbors.has(e.to)) {
+      neighbors.set(e.to, e);
+    }
+  }
+
+  const state = new Map<string, 0 | 1 | 2>(); // 0=unvisited, 1=visiting, 2=done
+  const stack: string[] = [];
+  const edgeStack: ModuleEdge[] = [];
+  const seenKeys = new Set<string>();
+  const found: Array<{ cycle: readonly string[]; firstEdge: ModuleEdge }> = [];
+
+  const dfs = (u: string): void => {
+    state.set(u, 1);
+    stack.push(u);
+    const neighbors = adj.get(u);
+    if (neighbors) {
+      const targets = [...neighbors.keys()].sort();
+      for (const v of targets) {
+        const edge = neighbors.get(v)!;
+        const st = state.get(v) ?? 0;
+        if (st === 1) {
+          const idx = stack.indexOf(v);
+          const cycle = [...stack.slice(idx), v];
+          const key = canonicalCycleKey(cycle);
+          if (!seenKeys.has(key)) {
+            seenKeys.add(key);
+            found.push({ cycle, firstEdge: idx < edgeStack.length ? edgeStack[idx] : edge });
+          }
+        } else if (st === 0) {
+          edgeStack.push(edge);
+          dfs(v);
+          edgeStack.pop();
+        }
+      }
+    }
+    stack.pop();
+    state.set(u, 2);
+  };
+
+  for (const node of [...adj.keys()].sort()) {
+    if ((state.get(node) ?? 0) === 0) dfs(node);
+  }
+  return found;
+}
+
+function checkImportBoundaries(index: AstIndex, violations: Violation[]): void {
+  const appFiles = index.relFiles.filter(
+    (rel) => (rel.startsWith('shared/') || rel.startsWith('server/') || rel.startsWith('src/')) && rel.endsWith('.ts'),
+  );
+  const allEdges: ModuleEdge[] = [];
+
+  for (const relFile of appFiles) {
+    const sf = index.sourceFiles.get(relFile);
+    if (!sf) continue;
+    allEdges.push(...extractRelativeEdges(index.rootDir, relFile, sf));
+  }
+
+  // Layer boundary checks
+  for (const edge of allEdges) {
+    const kindLabel = edge.isTypeOnly ? 'type-only import' : 'runtime import';
+
+    if (edge.from.startsWith('shared/') && (edge.to.startsWith('server/') || edge.to.startsWith('src/'))) {
       violations.push({
-        rule: 'no-mesh-bone-rotate',
-        file: relFile,
-        line: lineOfOffset(stripped, m.index),
-        detail: `imperative bone rotation "${m[0].trim()}" inside mesh view`,
-        fix,
+        rule: 'import-boundaries',
+        file: edge.from,
+        line: edge.line,
+        detail: `shared/ module cannot have ${kindLabel} to ${edge.to}`,
+        fix: 'Move shared domain logic or types into shared/ so shared/ remains a pure, environment-agnostic base layer.',
+      });
+    } else if (edge.from.startsWith('server/') && edge.to.startsWith('src/')) {
+      violations.push({
+        rule: 'import-boundaries',
+        file: edge.from,
+        line: edge.line,
+        detail: `server/ module cannot have ${kindLabel} to ${edge.to}`,
+        fix: 'Extract shared logic/contracts into shared/ rather than importing client code from server/.',
+      });
+    } else if (
+      edge.from.startsWith('src/render/') &&
+      (edge.to.startsWith('src/game/') || edge.to.startsWith('src/ui/'))
+    ) {
+      violations.push({
+        rule: 'import-boundaries',
+        file: edge.from,
+        line: edge.line,
+        detail: `src/render/ module cannot have ${kindLabel} to ${edge.to}`,
+        fix: 'Move pure contracts/geometry into shared/ (e.g. shared/renderTypes.ts, shared/smartZones.ts, shared/bridge.ts) so src/render/ depends only on shared/ and src/render/.',
+      });
+    } else if (edge.from.startsWith('src/ui/') && edge.to.startsWith('src/render/')) {
+      violations.push({
+        rule: 'import-boundaries',
+        file: edge.from,
+        line: edge.line,
+        detail: `src/ui/ module cannot have ${kindLabel} to ${edge.to}`,
+        fix: 'Import shared render types (e.g. QualityName, MaterialTier) from shared/renderTypes.ts instead of src/render/.',
       });
     }
+  }
+
+  // Zero runtime circular dependencies across shared/, server/, src/
+  const runtimeEdges = allEdges.filter((e) => !e.isTypeOnly && e.to.endsWith('.ts'));
+  for (const { cycle, firstEdge } of detectGraphCycles(runtimeEdges)) {
+    violations.push({
+      rule: 'import-boundaries',
+      file: firstEdge.from,
+      line: firstEdge.line,
+      detail: `runtime circular dependency: ${cycle.join(' -> ')}`,
+      fix: 'Break the runtime import cycle by extracting shared types/constants into a leaf module.',
+    });
+  }
+
+  // Zero circular dependencies (including type-only) inside shared/
+  const sharedAllEdges = allEdges.filter(
+    (e) => e.from.startsWith('shared/') && e.to.startsWith('shared/') && e.to.endsWith('.ts'),
+  );
+  const runtimeSharedKeys = new Set(
+    detectGraphCycles(runtimeEdges.filter((e) => e.from.startsWith('shared/') && e.to.startsWith('shared/'))).map((c) =>
+      canonicalCycleKey(c.cycle),
+    ),
+  );
+  for (const { cycle, firstEdge } of detectGraphCycles(sharedAllEdges)) {
+    if (runtimeSharedKeys.has(canonicalCycleKey(cycle))) continue;
+    violations.push({
+      rule: 'import-boundaries',
+      file: firstEdge.from,
+      line: firstEdge.line,
+      detail: `circular dependency inside shared/: ${cycle.join(' -> ')}`,
+      fix: 'Extract shared leaf types into a dedicated module under shared/ so shared/ stays strictly acyclic.',
+    });
   }
 }
 
 // ---------------------------------------------------------------------------
 // CLI entrypoint
 // ---------------------------------------------------------------------------
+const TOTAL_CHECKS = 9;
+
 function parseRootArg(argv: readonly string[]): string {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -892,17 +1426,20 @@ function main(): void {
   }
 
   const violations: Violation[] = [];
-  checkSimDeterminism(rootDir, violations);
-  checkShaderComposer(rootDir, violations);
-  checkNanSafeClamp(rootDir, violations);
-  checkCanonicalConstants(rootDir, violations);
-  checkCssTokensAndFloor(rootDir, violations);
-  checkServerBoundedStores(rootDir, violations);
-  checkTestHygiene(rootDir, violations);
-  checkNoMeshBoneRotate(rootDir, violations);
+  withAstIndex(rootDir, (index) => {
+    checkSimDeterminism(index, violations);
+    checkShaderComposer(index, violations);
+    checkNanSafeClamp(index, violations);
+    checkCanonicalConstants(index, violations);
+    checkCssTokensAndFloor(index, violations);
+    checkServerBoundedStores(index, violations);
+    checkTestHygiene(index, violations);
+    checkNoMeshBoneRotate(index, violations);
+    checkImportBoundaries(index, violations);
+  });
 
   if (violations.length === 0) {
-    console.log(`INVARIANTS PASSED (8/8 checks, root=${rootDir})`);
+    console.log(`INVARIANTS PASSED (${TOTAL_CHECKS}/${TOTAL_CHECKS} checks, root=${rootDir})`);
     return;
   }
 

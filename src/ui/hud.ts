@@ -20,17 +20,8 @@ import {
   todayUtcDateKey,
 } from '../../shared/modes.ts';
 import type { DailyChallengeSpec, GhostId } from '../../shared/modes.ts';
-import {
-  isCueStyleId,
-  isHandAccessoryId,
-  isHandGestureId,
-  parseLeaderboardVariant,
-} from '../../shared/progression.ts';
-import type {
-  LeaderboardResponse,
-  LeaderboardScope,
-  LeaderboardVariant,
-} from '../../shared/progression.ts';
+import { isCueStyleId, isHandAccessoryId, isHandGestureId, parseLeaderboardVariant } from '../../shared/progression.ts';
+import type { LeaderboardResponse, LeaderboardScope, LeaderboardVariant } from '../../shared/progression.ts';
 import {
   DEFAULT_SHOT_CLOCK_SEC,
   SHOT_CLOCK_URGENT_SEC,
@@ -40,25 +31,17 @@ import {
 import type { ShotClockSec } from '../../shared/shotClock.ts';
 import { getVariant } from '../../shared/variants.ts';
 import type { GameVariant } from '../../shared/variants.ts';
-import type { QualityName } from '../render/engine.ts';
+import type { QualityName } from '../../shared/renderTypes.ts';
 import type { UnlockNotice } from '../game/account.ts';
 import type { FlukePromptView } from '../game/flukeApology.ts';
 import { isAiDisruptionLevel } from '../game/types.ts';
-import type {
-  AiDifficulty,
-  Callout,
-  PracticeDrill,
-  Settings,
-  TableStance,
-} from '../game/types.ts';
+import type { AiDifficulty, Callout, PracticeDrill, Settings, TableStance } from '../game/types.ts';
 import { mountFlukeBanner } from './flukeBanner.ts';
 import type { FlukeBannerController } from './flukeBanner.ts';
 import {
   DRAWER_SHELL_HTML,
   UNLOCK_KIND_META,
   drillsForVariant,
-  escapeAttr,
-  escapeHtml,
   isChaseVariant,
   isDrawerTab,
 } from './hud/formatters.ts';
@@ -90,7 +73,6 @@ import { queryHudNodes, renderTableHudNodes } from './hud/tableHudView.ts';
 import type { HudNodes } from './hud/tableHudView.ts';
 import type { HudActions, HudState } from './hud/types.ts';
 
-export { escapeAttr, escapeHtml };
 export type { HudActions, HudState };
 
 export class Hud {
@@ -554,8 +536,7 @@ export class Hud {
       if (activeId !== null && this.nodes.power.hasPointerCapture(activeId)) {
         try {
           this.nodes.power.releasePointerCapture(activeId);
-        } catch {
-        }
+        } catch {}
       }
     }
 
@@ -709,7 +690,9 @@ export class Hud {
     const todaySpec = this.getTodayDailySpec();
     const todayRec = user?.economy.dailyHistory[todaySpec.dateKey];
     const examSig = user
-      ? EXAM_IDS.map((id) => `${user.economy.examBest[id]?.bestScore ?? 0}:${user.economy.examBest[id]?.bestGrade ?? ''}`).join(',')
+      ? EXAM_IDS.map(
+          (id) => `${user.economy.examBest[id]?.bestScore ?? 0}:${user.economy.examBest[id]?.bestGrade ?? ''}`,
+        ).join(',')
       : '';
     const hasJoinCode = this.joinCode.trim().length === 5;
     const key = [
@@ -1037,8 +1020,7 @@ export class Hud {
       if (pad.hasPointerCapture(ev.pointerId)) {
         try {
           pad.releasePointerCapture(ev.pointerId);
-        } catch {
-        }
+        } catch {}
       }
     };
     pad.addEventListener('pointerdown', (ev) => {
@@ -1050,8 +1032,7 @@ export class Hud {
       pad.classList.add('dragging');
       try {
         pad.setPointerCapture(ev.pointerId);
-      } catch {
-      }
+      } catch {}
       updateFromEvent(ev);
     });
     pad.addEventListener('pointermove', (ev) => {
@@ -1073,7 +1054,10 @@ export class Hud {
     const track = this.nodes.powerTrack;
     const calcFrac = (clientY: number): number => {
       const rect = track.getBoundingClientRect();
-      const travel = Math.max(84, Math.min(rect.height * 0.85, Math.max(84, window.innerHeight - this.powerStartY - 18)));
+      const travel = Math.max(
+        84,
+        Math.min(rect.height * 0.85, Math.max(84, window.innerHeight - this.powerStartY - 18)),
+      );
       return Math.min(1, Math.max(0, (clientY - this.powerStartY) / travel));
     };
 
@@ -1087,8 +1071,7 @@ export class Hud {
       if (activeId !== null && bar.hasPointerCapture(activeId)) {
         try {
           bar.releasePointerCapture(activeId);
-        } catch {
-        }
+        } catch {}
       }
       this.actions.onPowerCancel();
     };
@@ -1111,8 +1094,7 @@ export class Hud {
       this.powerFrac = 0;
       try {
         bar.setPointerCapture(ev.pointerId);
-      } catch {
-      }
+      } catch {}
       this.actions.onPowerPull(0);
     });
 
@@ -1133,8 +1115,7 @@ export class Hud {
       if (bar.hasPointerCapture(ev.pointerId)) {
         try {
           bar.releasePointerCapture(ev.pointerId);
-        } catch {
-        }
+        } catch {}
       }
       if (finalFrac > 0.06) this.actions.onPowerRelease(finalFrac);
       else this.actions.onPowerCancel();

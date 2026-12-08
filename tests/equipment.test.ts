@@ -5,14 +5,44 @@ import { CHALK_INITIAL, chalkToMuTip } from '../shared/chalk.ts';
 import { CUE, PHYS } from '../shared/constants.ts';
 import { minElevation } from '../shared/cue.ts';
 import {
-  BREAK_CUE_DEFS, BREAK_CUE_IDS, CHALK_BRAND_DEFS, CHALK_BRAND_IDS, CLOTH_STYLE_DEFS, CLOTH_STYLE_IDS,
-  CUE_TIP_DEFS, CUE_TIP_IDS, DEFAULT_CUE_BAG, FIXED_CUE_PHYSICS, FULL_CUE_MAINTENANCE,
-  IDENTITY_MAINTENANCE_FACTORS, REST_STYLE_DEFS, REST_STYLE_IDS, SETUP_MODES, TABLE_TIERS, TABLE_TIER_DEFS,
-  applyInFrameChalkToPhysics, applyMaintenanceToPhysics, composeEffectiveMuTip, computeMaintenanceFactors,
+  BREAK_CUE_DEFS,
+  BREAK_CUE_IDS,
+  CHALK_BRAND_DEFS,
+  CHALK_BRAND_IDS,
+  CLOTH_STYLE_DEFS,
+  CLOTH_STYLE_IDS,
+  CUE_TIP_DEFS,
+  CUE_TIP_IDS,
+  DEFAULT_CUE_BAG,
+  FIXED_CUE_PHYSICS,
+  FULL_CUE_MAINTENANCE,
+  IDENTITY_MAINTENANCE_FACTORS,
+  REST_STYLE_DEFS,
+  REST_STYLE_IDS,
+  SETUP_MODES,
+  TABLE_TIERS,
+  TABLE_TIER_DEFS,
+  applyInFrameChalkToPhysics,
+  applyMaintenanceToPhysics,
+  composeEffectiveMuTip,
+  computeMaintenanceFactors,
   computeTableTdf,
-  getBreakCue, getChalkBrand, getClothStyle, getCueTip, getRestStyle, getSetupMode, getTableTier,
-  isBreakCueId, isChalkBrandId, isClothStyleId, isCueTipId, isRestStyleId, isSetupMode, isTableTierId,
-  resolveShotPhysics, resolveTableSpec,
+  getBreakCue,
+  getChalkBrand,
+  getClothStyle,
+  getCueTip,
+  getRestStyle,
+  getSetupMode,
+  getTableTier,
+  isBreakCueId,
+  isChalkBrandId,
+  isClothStyleId,
+  isCueTipId,
+  isRestStyleId,
+  isSetupMode,
+  isTableTierId,
+  resolveShotPhysics,
+  resolveTableSpec,
 } from '../shared/equipment.ts';
 import type { CueBagSpec } from '../shared/equipment.ts';
 import { MAX_SHOT_STEPS, Match, startShot } from '../shared/match.ts';
@@ -25,7 +55,13 @@ import { getTableGeometry } from '../shared/table.ts';
 import { GAME_VARIANTS, VARIANTS, getVariant } from '../shared/variants.ts';
 
 const level = (dx: number, dz: number, speed: number, oa = 0, ob = 0): Shot => ({
-  dx, dz, ec: 1, es: 0, oa, ob, speed,
+  dx,
+  dz,
+  ec: 1,
+  es: 0,
+  oa,
+  ob,
+  speed,
 });
 
 function strokeFor(
@@ -212,11 +248,7 @@ test('open mode carbon shaft produces measurably less squirt deflection than ros
 
 test('open mode phenolic break cue produces higher break ball speed and tip/chalk sidegrades clamp cleanly', () => {
   const fixedBreak = resolveShotPhysics('fixed', DEFAULT_CUE_BAG, true);
-  const phenolicBreak = resolveShotPhysics(
-    'open',
-    { ...DEFAULT_CUE_BAG, breakCue: 'phenolic_pro' },
-    true,
-  );
+  const phenolicBreak = resolveShotPhysics('open', { ...DEFAULT_CUE_BAG, breakCue: 'phenolic_pro' }, true);
   assert.ok(phenolicBreak.eTip > fixedBreak.eTip);
   assert.ok(phenolicBreak.muTip < fixedBreak.muTip);
   assert.ok(phenolicBreak.maxCueSpeedScale > 1);
@@ -394,12 +426,18 @@ test('chalkCondition and tipHealth measurably affect miscue tolerance, ball spee
   const mFresh = new Match(3, 88, {
     variant: 'snooker',
     setupMode: 'fixed',
-    seatMaintenance: [{ chalkCondition: 100, tipHealth: 100 }, { chalkCondition: 100, tipHealth: 100 }],
+    seatMaintenance: [
+      { chalkCondition: 100, tipHealth: 100 },
+      { chalkCondition: 100, tipHealth: 100 },
+    ],
   });
   const mWorn = new Match(3, 88, {
     variant: 'snooker',
     setupMode: 'fixed',
-    seatMaintenance: [{ chalkCondition: 0, tipHealth: 0 }, { chalkCondition: 0, tipHealth: 0 }],
+    seatMaintenance: [
+      { chalkCondition: 0, tipHealth: 0 },
+      { chalkCondition: 0, tipHealth: 0 },
+    ],
   });
   const turn = mFresh.state.turn;
   const cue = defaultCuePlacement(mFresh.state);

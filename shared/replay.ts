@@ -18,8 +18,8 @@ import type { GameVariant } from './variants.ts';
 export const REPLAY_VERSION = 1 as const;
 export const MAX_REPLAY_BYTES = 1_048_576;
 export const MAX_REPLAY_ACTIONS = 20_000;
-export const MAX_REPLAY_CARD_ID_LENGTH = 64;
-export const MAX_REPLAY_BEST_OF = 99;
+const MAX_REPLAY_CARD_ID_LENGTH = 64;
+const MAX_REPLAY_BEST_OF = 99;
 const MAX_SCORE_ABS = 1_000_000;
 const MAX_RACE_TARGET = 1_000;
 const MAX_UINT32 = 0xffffffff;
@@ -42,7 +42,7 @@ export interface MatchRecording {
   readonly actions: readonly ReplayAction[];
 }
 
-export interface ReplayHashMismatch {
+interface ReplayHashMismatch {
   readonly actionIndex: number;
   readonly shotIndex: number;
   readonly seat: number;
@@ -178,10 +178,7 @@ function cloneAction(action: ReplayAction): ReplayAction {
 
 function parseCueBag(raw: unknown): CueBagSpec | null {
   if (!isPlainObject(raw)) return null;
-  if (
-    typeof raw.cueStyle !== 'string' ||
-    !Object.prototype.hasOwnProperty.call(PLAYING_CUE_PHYSICS, raw.cueStyle)
-  ) {
+  if (typeof raw.cueStyle !== 'string' || !Object.hasOwn(PLAYING_CUE_PHYSICS, raw.cueStyle)) {
     return null;
   }
   if (!isBreakCueId(raw.breakCue) || !isCueTipId(raw.tipId) || !isChalkBrandId(raw.chalkId)) {
@@ -352,11 +349,7 @@ function parseReplayAction(raw: unknown, playerCount: number, numBalls: number):
     }
     case 'play_card': {
       if (!isValidSeat(raw.seat, playerCount)) return null;
-      if (
-        typeof raw.cardId !== 'string' ||
-        raw.cardId.length === 0 ||
-        raw.cardId.length > MAX_REPLAY_CARD_ID_LENGTH
-      ) {
+      if (typeof raw.cardId !== 'string' || raw.cardId.length === 0 || raw.cardId.length > MAX_REPLAY_CARD_ID_LENGTH) {
         return null;
       }
       return { t: 'play_card', seat: raw.seat, cardId: raw.cardId };

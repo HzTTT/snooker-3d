@@ -97,9 +97,18 @@ export class Stage {
     this.rivalTag.visible = false;
     this.scene.background = new THREE.Color(0x040404);
     this.scene.add(
-      this.room.group, this.tableGroup, this.balls.group, this.cue.group, this.rivalCue.group,
-      this.bridgeHand.group, this.avatars.group, this.referee.group, this.effects.group, this.disruption.group,
-      this.smokeViewmodel.group, this.rivalTag,
+      this.room.group,
+      this.tableGroup,
+      this.balls.group,
+      this.cue.group,
+      this.rivalCue.group,
+      this.bridgeHand.group,
+      this.avatars.group,
+      this.referee.group,
+      this.effects.group,
+      this.disruption.group,
+      this.smokeViewmodel.group,
+      this.rivalTag,
     );
     this.collectEnvMaterials();
     this.engine.onResize((dpr) => {
@@ -285,7 +294,7 @@ export class Stage {
     if (opts.hand !== this.viewmodelHandLayer || opts.hand) {
       this.viewmodelHandLayer = opts.hand;
       this.bridgeHand.group.traverse((obj) => {
-        if (obj.layers.mask !== (1 << handLayer)) {
+        if (obj.layers.mask !== 1 << handLayer) {
           obj.layers.set(handLayer);
         }
       });
@@ -293,7 +302,7 @@ export class Stage {
     if (smokeActive !== this.viewmodelSmokeLayer || smokeActive) {
       this.viewmodelSmokeLayer = smokeActive;
       this.smokeViewmodel.group.traverse((obj) => {
-        if (obj.layers.mask !== (1 << smokeLayer)) {
+        if (obj.layers.mask !== 1 << smokeLayer) {
           obj.layers.set(smokeLayer);
         }
       });
@@ -415,7 +424,8 @@ export class Stage {
 
   /** Adds/removes lights in the scene graph so Three.js compiles shaders for the exact active light count. */
   private configureLights(q: Quality): void {
-    const { group, lamps, lampBasePos, lampBaseIntensity, wallLights, facialFill, hemi, staticShadowReceivers } = this.room;
+    const { group, lamps, lampBasePos, lampBaseIntensity, wallLights, facialFill, hemi, staticShadowReceivers } =
+      this.room;
     const xScale = this.variant.table.hl / TABLE_SPECS.snooker12.hl;
 
     let activeOrder: number[];
@@ -449,10 +459,7 @@ export class Stage {
     const singleHalfZ = this.variant.table.hw + this.variant.table.tableOut + 0.09;
     const singleHalfX = this.variant.table.hl + this.variant.table.tableOut + 0.12;
     const singleAspect = mapW > 0 && mapH > 0 ? mapW / mapH : 2;
-    const singleReqHalfV = Math.max(
-      Math.atan(singleHalfZ / LAMP_H),
-      Math.atan((singleHalfX / singleAspect) / LAMP_H),
-    );
+    const singleReqHalfV = Math.max(Math.atan(singleHalfZ / LAMP_H), Math.atan(singleHalfX / singleAspect / LAMP_H));
 
     lamps.forEach((lamp, i) => {
       if (!activeSet.has(i)) {

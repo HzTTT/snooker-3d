@@ -64,11 +64,27 @@ test('AvatarPool instantiates and applies poses cleanly across fast, standard, a
     spec,
   );
   const restCrossPose = solveAvatarKinematics(
-    makeMotion({ activity: 'aiming', aimCueX: -0.42, aimCueZ: 0.05, aimDirX: 1, aimDirZ: 0, aimEl: 0.04, usingRest: true }),
+    makeMotion({
+      activity: 'aiming',
+      aimCueX: -0.42,
+      aimCueZ: 0.05,
+      aimDirX: 1,
+      aimDirZ: 0,
+      aimEl: 0.04,
+      usingRest: true,
+    }),
     spec,
   );
   const restSpiderPose = solveAvatarKinematics(
-    makeMotion({ activity: 'aiming', aimCueX: -0.45, aimCueZ: 0, aimDirX: 1, aimDirZ: 0, aimEl: 0.18, usingRest: true }),
+    makeMotion({
+      activity: 'aiming',
+      aimCueX: -0.45,
+      aimCueZ: 0,
+      aimDirX: 1,
+      aimDirZ: 0,
+      aimEl: 0.18,
+      usingRest: true,
+    }),
     spec,
   );
   const chalkPose = solveAvatarKinematics(
@@ -217,7 +233,7 @@ test('computeAvatarFade ramps monotonically with camera proximity and enforces s
     'opaque at fade start boundary 0.68m',
   );
 
-  const dists = [0.68, 0.62, 0.56, 0.48, 0.40, 0.34, 0.28];
+  const dists = [0.68, 0.62, 0.56, 0.48, 0.4, 0.34, 0.28];
   let prevFade = -1;
   for (const d of dists) {
     const f = computeAvatarFade({
@@ -227,7 +243,10 @@ test('computeAvatarFade ramps monotonically with camera proximity and enforces s
       isActiveShooter: false,
       activeSight: null,
     });
-    assert.ok(f >= prevFade, `fade must increase monotonically as camera approaches (d=${d}, f=${f}, prev=${prevFade})`);
+    assert.ok(
+      f >= prevFade,
+      `fade must increase monotonically as camera approaches (d=${d}, f=${f}, prev=${prevFade})`,
+    );
     if (d < 0.68 && d > 0.28) {
       assert.ok(f > prevFade, `fade must strictly increase inside ramp (d=${d})`);
     }
@@ -328,7 +347,10 @@ test('shouldAvatarCastShadow and AvatarPool toggle real spotlight shadow casting
 
   const spec = TABLE_SPECS.snooker12;
   const poseA = solveAvatarKinematics(makeMotion({ activity: 'standing', x: -2.6, z: 0.4, idleClock: 0.1 }), spec);
-  const poseMicroBreath = solveAvatarKinematics(makeMotion({ activity: 'standing', x: -2.6, z: 0.4, idleClock: 0.12 }), spec);
+  const poseMicroBreath = solveAvatarKinematics(
+    makeMotion({ activity: 'standing', x: -2.6, z: 0.4, idleClock: 0.12 }),
+    spec,
+  );
   const poseMoved = solveAvatarKinematics(makeMotion({ activity: 'standing', x: -2.2, z: 0.9, idleClock: 0.1 }), spec);
 
   const pool = new AvatarPool('fast', 0.5, 'low');
@@ -431,11 +453,11 @@ test('computeBroadcastCamera keeps room bounds and >= 0.50m clearance from shoot
         if (chestDist < minChestClearance) minChestClearance = chestDist;
 
         assert.ok(
-          headDist >= 0.70,
+          headDist >= 0.7,
           `${spec.id} angle=${k} rest=${usingRest}: head clearance ${headDist.toFixed(3)}m < 0.70m`,
         );
         assert.ok(
-          chestDist >= 0.70,
+          chestDist >= 0.7,
           `${spec.id} angle=${k} rest=${usingRest}: chest clearance ${chestDist.toFixed(3)}m < 0.70m`,
         );
         const bcFade = computeAvatarFade({
@@ -526,11 +548,11 @@ test('CameraRig.beginShotFollow with sideOffset=0.72 keeps stroking shooter opaq
           const headDist = camVec.distanceTo(pose.boneWorldPos.head);
           const chestDist = camVec.distanceTo(pose.boneWorldPos.chest);
           assert.ok(
-            headDist >= 0.70,
+            headDist >= 0.7,
             `${spec.id} angle=${k} rest=${usingRest} step=${step}: head clearance ${headDist.toFixed(3)}m < 0.70m`,
           );
           assert.ok(
-            chestDist >= 0.70,
+            chestDist >= 0.7,
             `${spec.id} angle=${k} rest=${usingRest} step=${step}: chest clearance ${chestDist.toFixed(3)}m < 0.70m`,
           );
           const followFade = computeAvatarFade({
@@ -561,7 +583,15 @@ test('QA regressions: extreme corner usingRest broadcast camera stays opaque, of
   ];
   for (const [cx, cz, dx, dz] of corners) {
     const pose = solveAvatarKinematics(
-      makeMotion({ activity: 'aiming', aimCueX: cx, aimCueZ: cz, aimDirX: dx, aimDirZ: dz, aimEl: 0.12, usingRest: true }),
+      makeMotion({
+        activity: 'aiming',
+        aimCueX: cx,
+        aimCueZ: cz,
+        aimDirX: dx,
+        aimDirZ: dz,
+        aimEl: 0.12,
+        usingRest: true,
+      }),
       spec,
     );
     const bc = computeBroadcastCamera({ cueX: cx, cueZ: cz, dirX: dx, dirZ: dz, hasAim: true, spec });
@@ -572,7 +602,11 @@ test('QA regressions: extreme corner usingRest broadcast camera stays opaque, of
       isActiveShooter: true,
       activeSight: null,
     });
-    assert.equal(fade, 0, `corner (${cx.toFixed(2)}, ${cz.toFixed(2)}) usingRest broadcast camera must keep shooter opaque (fade=${fade.toFixed(3)})`);
+    assert.equal(
+      fade,
+      0,
+      `corner (${cx.toFixed(2)}, ${cz.toFixed(2)}) usingRest broadcast camera must keep shooter opaque (fade=${fade.toFixed(3)})`,
+    );
   }
 
   const pool = new AvatarPool('standard', 1, 'medium');
@@ -645,9 +679,7 @@ test('AvatarPool loads real VRM 1.0 player-humanoid.glb with DQS, PSD, PBR maps,
     for (const mat of pool.getEnvMaterials()) {
       assert.strictEqual(mat.envMap, fakeEnv, 'AvatarPool.setEnvMap must bind envMap to all loaded PBR materials');
     }
-    const uniqueSkinnedKeys = new Set(
-      meshes.map((sm) => (sm.material as THREE.Material).customProgramCacheKey()),
-    );
+    const uniqueSkinnedKeys = new Set(meshes.map((sm) => (sm.material as THREE.Material).customProgramCacheKey()));
     assert.ok(
       uniqueSkinnedKeys.size <= 2,
       `skinned player materials in one tier must share bounded shader cache keys (got ${uniqueSkinnedKeys.size}: ${[...uniqueSkinnedKeys].join(', ')})`,
@@ -656,11 +688,17 @@ test('AvatarPool loads real VRM 1.0 player-humanoid.glb with DQS, PSD, PBR maps,
 
     const waistcoatColors = new Set<number>();
     for (let i = 0; i < 4; i++) {
-      const m = pool.getSeat(i)!.getSkinnedMeshes().find((sm) => sm.userData.vrmMaterialName === 'waistcoat')!;
+      const m = pool
+        .getSeat(i)!
+        .getSkinnedMeshes()
+        .find((sm) => sm.userData.vrmMaterialName === 'waistcoat')!;
       assert.ok(m, `seat ${i} missing waistcoat SkinnedMesh`);
       assert.ok(m.customDepthMaterial, `seat ${i} missing DQS customDepthMaterial`);
       const mat = m.material as THREE.MeshPhysicalMaterial;
-      assert.ok(mat.map && mat.normalMap && mat.roughnessMap && mat.aoMap, 'high tier waistcoat must bind all glTF 2.0 PBR maps');
+      assert.ok(
+        mat.map && mat.normalMap && mat.roughnessMap && mat.aoMap,
+        'high tier waistcoat must bind all glTF 2.0 PBR maps',
+      );
       assert.ok(mat.customProgramCacheKey().includes('dqs_0'), 'waistcoat must use DQS shader');
       waistcoatColors.add(mat.color.getHex());
     }
@@ -670,7 +708,10 @@ test('AvatarPool loads real VRM 1.0 player-humanoid.glb with DQS, PSD, PBR maps,
     assert.ok(skinMeshHigh, 'PlayerFaceMesh missing');
     const skinMatHigh = skinMeshHigh.material as THREE.MeshPhysicalMaterial;
     assert.ok(skinMatHigh.customProgramCacheKey().includes('skinSss'), 'high tier skin must enable SSS');
-    assert.ok(skinMatHigh.map && skinMatHigh.normalMap && skinMatHigh.roughnessMap && skinMatHigh.aoMap, 'skin missing PBR maps');
+    assert.ok(
+      skinMatHigh.map && skinMatHigh.normalMap && skinMatHigh.roughnessMap && skinMatHigh.aoMap,
+      'skin missing PBR maps',
+    );
 
     const aimPose = solveAvatarKinematics(
       makeMotion({ activity: 'aiming', aimCueX: -1.35, aimCueZ: 0, aimDirX: 1, aimDirZ: 0, pull: 0 }),

@@ -37,6 +37,12 @@ jobs:
       - name: Static invariants
         run: npm run check
 
+      - name: Lint and format hygiene
+        run: npm run lint
+
+      - name: Dead-code analysis
+        run: npm run deadcode
+
       - name: Unit tests
         run: npm test
 
@@ -126,6 +132,12 @@ jobs:
             await import('${STAGE_DIR}/shared/etiquette.ts');
             await import('${STAGE_DIR}/shared/shotClock.ts');
             await import('${STAGE_DIR}/shared/avatar.ts');
+            await import('${STAGE_DIR}/shared/replay.ts');
+            await import('${STAGE_DIR}/shared/branded.ts');
+            await import('${STAGE_DIR}/shared/stateViews.ts');
+            await import('${STAGE_DIR}/shared/smartZones.ts');
+            await import('${STAGE_DIR}/shared/bridge.ts');
+            await import('${STAGE_DIR}/shared/renderTypes.ts');
             await import('${STAGE_DIR}/server/rateLimiter.ts');
             await import('${STAGE_DIR}/server/observability.ts');
             await import('${STAGE_DIR}/server/store.ts');

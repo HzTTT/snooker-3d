@@ -27,8 +27,8 @@ import type { Stage } from '../../render/stage.ts';
 import type { Hud } from '../../ui/hud.ts';
 import { wrapAngle } from '../avatarMotion.ts';
 import type { AvatarMotionController, ResolvedSeatMotion } from '../avatarMotion.ts';
-import { computeBridgePlacement } from '../bridge.ts';
-import type { BridgePlacement, BridgePosture, RestPreference } from '../bridge.ts';
+import { computeBridgePlacement } from '../../../shared/bridge.ts';
+import type { BridgePlacement, BridgePosture, RestPreference } from '../../../shared/bridge.ts';
 import type { CameraRig } from '../camera.ts';
 import type { ChalkFrame, ChalkMotion } from '../chalkMotion.ts';
 import type { DisruptionController } from '../disruptionController.ts';
@@ -36,7 +36,7 @@ import type { FlukeApologyController } from '../flukeApology.ts';
 import type { RefereeController, RefereeMotionState, RefereePhase } from '../refereeController.ts';
 import { buildPostShotTask, buildReplaceTask, buildRerackTask } from '../refereeQueue.ts';
 import type { GameSession } from '../session.ts';
-import type { SightlineQuery } from '../smartZones.ts';
+import type { SightlineQuery } from '../../../shared/smartZones.ts';
 import type { FeatherMotion, ShiftPullStroke, StrokeStage } from '../stroke.ts';
 import type { AimState, GameMode, PlayPhase, ScreenState, Settings } from '../types.ts';
 
@@ -150,11 +150,7 @@ export interface ScenePresentationHost {
   syncChalkHud(): void;
 }
 
-export function computeSmokeAimTarget(
-  host: ScenePresentationHost,
-  clientX?: number,
-  clientY?: number,
-): SmokeAimTarget {
+export function computeSmokeAimTarget(host: ScenePresentationHost, clientX?: number, clientY?: number): SmokeAimTarget {
   const spec = host.currentTableSpec();
   const camMode = host.cameraRig.mode;
   const isFirstPersonCam = camMode === 'walk' || camMode === 'down';
@@ -193,11 +189,7 @@ export function computeSmokeAimTarget(
   tx = THREE.MathUtils.clamp(tx, -maxX, maxX);
   tz = THREE.MathUtils.clamp(tz, -maxZ, maxZ);
 
-  host.smokeDirVec.set(
-    tx - host.smokeOriginVec.x,
-    0.04 - host.smokeOriginVec.y,
-    tz - host.smokeOriginVec.z,
-  );
+  host.smokeDirVec.set(tx - host.smokeOriginVec.x, 0.04 - host.smokeOriginVec.y, tz - host.smokeOriginVec.z);
   if (host.smokeDirVec.lengthSq() < 1e-5) {
     host.smokeDirVec.set(Math.cos(host.cameraRig.walkYaw), -0.35, Math.sin(host.cameraRig.walkYaw));
   }
@@ -215,10 +207,7 @@ export function computeSmokeAimTarget(
   };
 }
 
-export function triggerRefereeDemo(
-  host: ScenePresentationHost,
-  kind: 'respot' | 'replace' | 'rerack',
-): boolean {
+export function triggerRefereeDemo(host: ScenePresentationHost, kind: 'respot' | 'replace' | 'rerack'): boolean {
   const state = host.getGame();
   if (host.getScreen() !== 'table' || !state) return false;
   const spec = host.currentTableSpec();
@@ -270,7 +259,12 @@ export function triggerRefereeDemo(
   return true;
 }
 
-function computeMovingBallFocus(world: World, cueX: number, cueZ: number, ballR: number): readonly [number, number, number] {
+function computeMovingBallFocus(
+  world: World,
+  cueX: number,
+  cueZ: number,
+  ballR: number,
+): readonly [number, number, number] {
   let focusX = cueX;
   let focusZ = cueZ;
   if (world.moving) {
@@ -339,9 +333,7 @@ export function stepTableVisuals(host: ScenePresentationHost, dt: number): void 
   const isChallengeMode = mode === 'exam' || mode === 'ghost' || mode === 'daily';
   const isFirstPersonCam = camMode === 'walk' || camMode === 'down';
   const isFollowingOwnShot =
-    phase.kind === 'stroke' &&
-    host.isStrokeFollowStarted() &&
-    !host.isWatchingOtherStroke(phase.seat, phase.replay);
+    phase.kind === 'stroke' && host.isStrokeFollowStarted() && !host.isWatchingOtherStroke(phase.seat, phase.replay);
   const showSmokeVm =
     host.getScreen() === 'table' &&
     role === 'player' &&
@@ -400,9 +392,7 @@ export function stepTableVisuals(host: ScenePresentationHost, dt: number): void 
     host.stage.cue.setTipHealth(host.myTipHealth());
 
     const carryRest =
-      host.cameraRig.mode === 'walk'
-        ? host.stage.cue.computeCarryViewmodelPose(host.stage.camera, sway)
-        : null;
+      host.cameraRig.mode === 'walk' ? host.stage.cue.computeCarryViewmodelPose(host.stage.camera, sway) : null;
     const vm = host.stage.cue.addressChalkViewmodel(
       host.stage.camera,
       chalkFrame.blend,
@@ -507,9 +497,7 @@ export function stepTableVisuals(host: ScenePresentationHost, dt: number): void 
 
       const breath = !phase.drawing && !host.feather.active ? Math.sin(idleClock * 2.1) * 0.0012 : 0;
       const tensionTremor =
-        host.shiftPull.active && tension > 0.72
-          ? Math.sin(idleClock * 52) * ((tension - 0.72) / 0.28) * 0.00055
-          : 0;
+        host.shiftPull.active && tension > 0.72 ? Math.sin(idleClock * 52) * ((tension - 0.72) / 0.28) * 0.00055 : 0;
       const tablePose: CuePose = {
         x: cx,
         z: cz,
@@ -676,18 +664,8 @@ export function stepTableVisuals(host: ScenePresentationHost, dt: number): void 
           : phase.stance === 'down'
             ? 'aiming'
             : 'standing';
-      const px =
-        phase.stance === 'down'
-          ? ex
-          : phase.stance === 'walk'
-            ? host.cameraRig.walkPos.x
-            : cx - dx * 1.32;
-      const pz =
-        phase.stance === 'down'
-          ? ez
-          : phase.stance === 'walk'
-            ? host.cameraRig.walkPos.z
-            : cz - dz * 1.32;
+      const px = phase.stance === 'down' ? ex : phase.stance === 'walk' ? host.cameraRig.walkPos.x : cx - dx * 1.32;
+      const pz = phase.stance === 'down' ? ez : phase.stance === 'walk' ? host.cameraRig.walkPos.z : cz - dz * 1.32;
       const pYaw = wrapAngle(phase.stance === 'walk' ? host.cameraRig.walkYaw : host.aim.yaw);
       const aimDx = phase.stance === 'walk' ? Number(Math.cos(pYaw).toFixed(4)) : dx;
       const aimDz = phase.stance === 'walk' ? Number(Math.sin(pYaw).toFixed(4)) : dz;
@@ -748,8 +726,7 @@ export function stepTableVisuals(host: ScenePresentationHost, dt: number): void 
       const walkZ = host.cameraRig.walkPos.z;
       const nowWalkMs = performance.now();
       const prevWalk = host.getLastLocalWalk();
-      const walkMovedRaw =
-        Number.isFinite(prevWalk.x) && Math.hypot(walkX - prevWalk.x, walkZ - prevWalk.z) > 0.004;
+      const walkMovedRaw = Number.isFinite(prevWalk.x) && Math.hypot(walkX - prevWalk.x, walkZ - prevWalk.z) > 0.004;
       const holdUntil = walkMovedRaw ? nowWalkMs + 160 : prevWalk.holdUntil;
       const walkMoved = walkMovedRaw || nowWalkMs < holdUntil;
       host.setLastLocalWalk(walkX, walkZ, holdUntil);
@@ -842,7 +819,7 @@ export function stepTableVisuals(host: ScenePresentationHost, dt: number): void 
   }
 }
 
-export function stepAvatarPresentation(host: ScenePresentationHost, dt: number): void {
+function stepAvatarPresentation(host: ScenePresentationHost, dt: number): void {
   const game = host.getGame();
   if (host.getScreen() !== 'table' || !game || host.isSoloMode()) {
     if (host.getScreen() === 'table' && game) {
@@ -899,9 +876,7 @@ export function stepAvatarPresentation(host: ScenePresentationHost, dt: number):
     const shooter = resolved.find((r) => r.seat === activeSeat);
     if (shooter) {
       const hasAim =
-        shooter.activity === 'aiming' ||
-        shooter.activity === 'feathering' ||
-        shooter.activity === 'stroking';
+        shooter.activity === 'aiming' || shooter.activity === 'feathering' || shooter.activity === 'stroking';
       let bcX = cueX;
       let bcZ = cueZ;
       if (game.inHand && hasAim) {
@@ -937,9 +912,7 @@ export function stepAvatarPresentation(host: ScenePresentationHost, dt: number):
     host.lastAvatarEmote[seatIdx] = curEmote;
 
     const strokeBridge =
-      phase.kind === 'stroke' && phase.seat === seatIdx && !phase.replay
-        ? host.getStrokeBridgePlacement()
-        : null;
+      phase.kind === 'stroke' && phase.seat === seatIdx && !phase.replay ? host.getStrokeBridgePlacement() : null;
     const gazeCtrl = host.avatarGazeControllers[seatIdx];
     const cueBallGaze: readonly [number, number, number] = [motion.aimCueX, tableSpec.ballR, motion.aimCueZ];
     let objBallGaze: readonly [number, number, number] = [
@@ -1006,9 +979,7 @@ export function stepAvatarPresentation(host: ScenePresentationHost, dt: number):
     fades[seatIdx] = Number(fade.toFixed(3));
 
     const activeEmoteLabel =
-      motion.activeEmote && !settings.muteOpponentEmotes
-        ? getEmoteDef(motion.activeEmote.emote).shortLabelZh
-        : null;
+      motion.activeEmote && !settings.muteOpponentEmotes ? getEmoteDef(motion.activeEmote.emote).shortLabelZh : null;
 
     host.stage.avatars.applySeatPose(seatIdx, smoothPose, {
       fade,
@@ -1036,15 +1007,11 @@ export function stepAvatarPresentation(host: ScenePresentationHost, dt: number):
   }
 }
 
-export function stepRefereePresentation(host: ScenePresentationHost, dt: number): void {
+function stepRefereePresentation(host: ScenePresentationHost, dt: number): void {
   const game = host.getGame();
   const mode = host.getMode();
   const allowed =
-    host.getScreen() === 'table' &&
-    game !== null &&
-    mode !== 'exam' &&
-    mode !== 'ghost' &&
-    mode !== 'daily';
+    host.getScreen() === 'table' && game !== null && mode !== 'exam' && mode !== 'ghost' && mode !== 'daily';
   if (!allowed || !game) {
     host.stage.referee.setVisible(false);
     host.stage.balls.clearVisualOverrides();

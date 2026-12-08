@@ -1,4 +1,4 @@
-import type { AvatarActivity, EmoteEvent, EmoteId, Pose, SeatActiveAction, SeatPresence } from './avatar.ts';
+import type { EmoteEvent, EmoteId, Pose, SeatActiveAction, SeatPresence } from './avatar.ts';
 import type { CigaretteBrandId } from './cigarettes.ts';
 import { NAME_MAX } from './constants.ts';
 import type { DisruptionEvent, DisruptionKind, SeatDisruptionState, SmokeAimTarget } from './disruption.ts';
@@ -11,7 +11,7 @@ import type { ShotClockSec, ShotClockState } from './shotClock.ts';
 import type { GameVariant } from './variants.ts';
 
 export { NAME_MAX };
-export type { AvatarActivity, EmoteEvent, EmoteId, EtiquetteResolutionEvent, PendingFlukeAck, Pose, SeatActiveAction, SeatPresence, ShotClockSec, ShotClockState, SmokeAimTarget };
+export type { Pose };
 
 export const PROTOCOL = 1;
 export const BEST_OF = [1, 3, 5, 7, 9] as const;
@@ -97,10 +97,7 @@ export type RoomMsg = {
   shotClockSec?: ShotClockSec;
   shotClock?: ShotClockState | null;
   serverNow?: number;
-} & (
-  | { role: 'player'; seat: number; token: string }
-  | { role: 'spectator'; seat: null; token: null }
-);
+} & ({ role: 'player'; seat: number; token: string } | { role: 'spectator'; seat: null; token: null });
 
 export type ServerMsg =
   | RoomMsg

@@ -21,19 +21,16 @@ import type { Stage } from '../../render/stage.ts';
 import type { Hud } from '../../ui/hud.ts';
 import type { AccountManager } from '../account.ts';
 import type { AvatarMotionController } from '../avatarMotion.ts';
-import { computeBridgePlacement } from '../bridge.ts';
-import type { BridgePlacement, BridgePosture, RestPreference } from '../bridge.ts';
-import {
-  resolveWatchStrokeStartMode,
-  shouldStartStrokeFollow,
-} from '../camera.ts';
+import { computeBridgePlacement } from '../../../shared/bridge.ts';
+import type { BridgePlacement, BridgePosture, RestPreference } from '../../../shared/bridge.ts';
+import { resolveWatchStrokeStartMode, shouldStartStrokeFollow } from '../camera.ts';
 import type { CameraRig } from '../camera.ts';
 import type { ChalkMotion } from '../chalkMotion.ts';
 import type { FlukeApologyController } from '../flukeApology.ts';
 import type { RefereeController } from '../refereeController.ts';
 import { buildPostShotTask } from '../refereeQueue.ts';
 import type { GameSession } from '../session.ts';
-import { FeatherMotion, StrokeMotion } from '../stroke.ts';
+import { type FeatherMotion, StrokeMotion } from '../stroke.ts';
 import type { StrokeFrame, StrokeStage } from '../stroke.ts';
 import type {
   AimState,
@@ -360,7 +357,8 @@ export class StrokePlaybackController {
     }
 
     if (this.host.isWatchingOtherStroke(seat, replay)) {
-      const watchStance = this.host.getRole() === 'spectator' ? this.host.getSpectatorStance() : this.host.getWaitStance();
+      const watchStance =
+        this.host.getRole() === 'spectator' ? this.host.getSpectatorStance() : this.host.getWaitStance();
       this.host.cameraRig.setSightFocus(false);
       this.host.cameraRig.setBroadcastTarget(cx, cz, cmd.shot.dx, cmd.shot.dz, true);
       this.host.cameraRig.transitionTo(resolveWatchStrokeStartMode(watchStance));
@@ -490,7 +488,8 @@ export class StrokePlaybackController {
       this.strokeFollowStarted = true;
       this.host.cameraRig.setSightFocus(false);
       const isWatchingOther = this.host.isWatchingOtherStroke(seat, replay);
-      const watchStance = this.host.getRole() === 'spectator' ? this.host.getSpectatorStance() : this.host.getWaitStance();
+      const watchStance =
+        this.host.getRole() === 'spectator' ? this.host.getSpectatorStance() : this.host.getWaitStance();
       if (!isWatchingOther && !replay && this.host.cameraRig.mode === 'down') {
         this.host.cameraRig.beginShotStandUp(cx, cz, cmd.shot.dx, cmd.shot.dz);
         this.host.setLastPosture('walk');
@@ -621,7 +620,12 @@ export class StrokePlaybackController {
 
       const frameEnded = result.state.phase === 'over';
       const matchWinner = frameEnded
-        ? computeMatchWinner(result.state, this.host.currentSpec(), this.host.getBestOf(), this.host.getActiveHandicapPlan())
+        ? computeMatchWinner(
+            result.state,
+            this.host.currentSpec(),
+            this.host.getBestOf(),
+            this.host.getActiveHandicapPlan(),
+          )
         : -1;
 
       this.host.flukeApology.markPlaybackDone();

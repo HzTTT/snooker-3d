@@ -50,6 +50,12 @@ jobs:
       - name: Static invariants
         run: npm run check
 
+      - name: Lint and format hygiene
+        run: npm run lint
+
+      - name: Dead-code analysis
+        run: npm run deadcode
+
       - name: Unit tests
         run: npm test
 

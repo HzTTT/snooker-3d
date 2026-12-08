@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import {
-  BALL_R, BLACK, CUE, HL, HW, PINK, RED_FIRST, SPOTS, YELLOW,
-} from '../shared/constants.ts';
+import { BALL_R, BLACK, CUE, HL, HW, PINK, RED_FIRST, SPOTS, YELLOW } from '../shared/constants.ts';
 import { minElevation } from '../shared/cue.ts';
 import { MAX_SHOT_SECONDS, Match, startShot } from '../shared/match.ts';
 import type { ShotCmd } from '../shared/match.ts';
@@ -12,7 +10,12 @@ import { applyShot, newFrame } from '../shared/rules.ts';
 import type { GameState } from '../shared/rules.ts';
 import { getTableGeometry } from '../shared/table.ts';
 import {
-  SHOT_TAGS, SHOT_TAG_LABELS_ZH, classifyShotTelemetry, computeTpa, isTargetSnookered, observeShot,
+  SHOT_TAGS,
+  SHOT_TAG_LABELS_ZH,
+  classifyShotTelemetry,
+  computeTpa,
+  isTargetSnookered,
+  observeShot,
 } from '../shared/telemetry.ts';
 import { getVariant } from '../shared/variants.ts';
 import { outcome } from './helpers.ts';
@@ -59,16 +62,7 @@ function runPhysicsShot(state: GameState, cmd: ShotCmd, context?: { trailedNeedi
   world.simulate(MAX_SHOT_SECONDS);
   const seen = observeShot(world, pre, cmd.nominated);
   const { state: post, calls } = applyShot(pre, seen.nominated, seen.outcome);
-  const telemetry = classifyShotTelemetry(
-    pre,
-    cmd,
-    seen.raw,
-    seen.outcome,
-    post,
-    calls,
-    world.geo,
-    context,
-  );
+  const telemetry = classifyShotTelemetry(pre, cmd, seen.raw, seen.outcome, post, calls, world.geo, context);
   return { pre, post, calls, seen, telemetry };
 }
 
@@ -81,11 +75,11 @@ test('SHOT_TAG_LABELS_ZH provides Chinese titles and subtitles for every ShotTag
 });
 
 test('real physics: bank/double pot off cushion triggers bank_shot', () => {
-  const redX = 0.20;
+  const redX = 0.2;
   const redZ = -0.45;
   const bounceZ = -(HW - BALL_R * 0.916);
   const mirrorZ = 2 * bounceZ - HW;
-  const dx = -0.10 - redX;
+  const dx = -0.1 - redX;
   const dz = mirrorZ - redZ;
   const len = Math.hypot(dx, dz);
   const ux = dx / len;
@@ -111,7 +105,7 @@ test('real physics: bank/double pot off cushion triggers bank_shot', () => {
 
 test('real physics: plant/combo pot triggers plant_combo', () => {
   const s = sparseSnooker([
-    [CUE, 0, 0.30],
+    [CUE, 0, 0.3],
     [1, 0, 0.67],
     [2, 0, 0.76],
     [BLACK, SPOTS[BLACK - YELLOW][0], SPOTS[BLACK - YELLOW][1]],
@@ -128,10 +122,10 @@ test('real physics: plant/combo pot triggers plant_combo', () => {
 
 test('real physics: long pot triggers long_pot and missed long pot records longPotAttempt', () => {
   const sq = Math.SQRT1_2;
-  const redX = HL - sq * 0.80;
-  const redZ = HW - sq * 0.80;
-  const cueX = HL - sq * 2.00;
-  const cueZ = HW - sq * 2.00;
+  const redX = HL - sq * 0.8;
+  const redZ = HW - sq * 0.8;
+  const cueX = HL - sq * 2.0;
+  const cueZ = HW - sq * 2.0;
 
   const s = sparseSnooker([
     [CUE, cueX, cueZ],
@@ -183,13 +177,13 @@ test('real physics: thin cut pot >= 52 degrees triggers thin_cut', () => {
 
 test('real physics: kick escape from snooker triggers snooker_escaped and kick_escape', () => {
   const s = sparseSnooker([
-    [CUE, 0.20, 0.40],
-    [YELLOW, 0.55, 0.40],
-    [1, 0.90, 0.40],
+    [CUE, 0.2, 0.4],
+    [YELLOW, 0.55, 0.4],
+    [1, 0.9, 0.4],
   ]);
   assert.equal(isTargetSnookered(s), true);
 
-  const cmd = strokeFor(s, 0.60 - 0.20, HW - 0.40, 2.2);
+  const cmd = strokeFor(s, 0.6 - 0.2, HW - 0.4, 2.2);
   const { telemetry, seen } = runPhysicsShot(s, cmd);
 
   assert.equal(seen.raw.wasSnookered, true);
@@ -202,8 +196,8 @@ test('real physics: kick escape from snooker triggers snooker_escaped and kick_e
 
 test('real physics: laying a snooker triggers snooker_laid and safety_success in snooker and chase9', () => {
   const s = sparseSnooker([
-    [CUE, -0.55, 0.10],
-    [1, -0.20, 0.10],
+    [CUE, -0.55, 0.1],
+    [1, -0.2, 0.1],
     [YELLOW, 0.0, 0.0],
   ]);
   const cmd = strokeFor(s, 0.35, -0.048, 0.55);
@@ -226,14 +220,14 @@ test('real physics: laying a snooker triggers snooker_laid and safety_success in
   pool.on[CUE] = true;
   pool.on[1] = true;
   pool.on[9] = true;
-  pool.xz[0] = -0.50;
+  pool.xz[0] = -0.5;
   pool.xz[1] = 0.0;
   pool.xz[9 * 2] = 0.0;
   pool.xz[9 * 2 + 1] = 0.0;
-  pool.xz[1 * 2] = 0.50;
+  pool.xz[1 * 2] = 0.5;
   pool.xz[1 * 2 + 1] = 0.0;
   assert.equal(isTargetSnookered(pool), true, 'chase9 center-to-center obstructed by 9-ball is snookered');
-  pool.xz[9 * 2 + 1] = 0.20;
+  pool.xz[9 * 2 + 1] = 0.2;
   assert.equal(isTargetSnookered(pool), false, 'chase9 unobstructed 1-ball is not snookered');
 });
 
@@ -267,7 +261,7 @@ test('real physics: re-spotted black win triggers respot_black_win', () => {
   const uz = dz / len;
 
   const s = sparseSnooker([
-    [CUE, bx - ux * 0.40, bz - uz * 0.40],
+    [CUE, bx - ux * 0.4, bz - uz * 0.4],
     [BLACK, bx, bz],
   ]);
   s.phase = 'respot';
@@ -354,7 +348,10 @@ test('chase goldenBreak, bigGold/break_and_run, smallGold and snooker milestones
   assert.ok(tSmall.tags.includes('small_gold'));
 
   const snookerGeo = getTableGeometry(getVariant('snooker').table);
-  const maxPre = sparseSnooker([[CUE, 0, 0], [BLACK, 1.46, 0]]);
+  const maxPre = sparseSnooker([
+    [CUE, 0, 0],
+    [BLACK, 1.46, 0],
+  ]);
   maxPre.phase = 'colours';
   maxPre.nextColour = BLACK;
   maxPre.breakPts = 140;
@@ -376,7 +373,10 @@ test('chase goldenBreak, bigGold/break_and_run, smallGold and snooker milestones
   assert.ok(tMax.tags.includes('total_clearance'));
   assert.ok(!tMax.tags.includes('century_break'), 'century_break only fires when crossing 100');
 
-  const centPre = sparseSnooker([[CUE, 0, 0], [BLACK, 1.46, 0]]);
+  const centPre = sparseSnooker([
+    [CUE, 0, 0],
+    [BLACK, 1.46, 0],
+  ]);
   centPre.phase = 'reds';
   centPre.onColour = true;
   centPre.on[RED_FIRST] = true;
@@ -443,15 +443,12 @@ test('Match tracks trailedNeedingSnookers across shots and tags comeback_snooker
   assert.equal(win.state.phase, 'over');
   assert.equal(win.state.winner, 0);
   assert.deepEqual(win.state.scores, [29, 26]);
-  assert.ok(
-    win.telemetry.tags.includes('comeback_snookers'),
-    `expected comeback_snookers, got ${win.telemetry.tags}`,
-  );
+  assert.ok(win.telemetry.tags.includes('comeback_snookers'), `expected comeback_snookers, got ${win.telemetry.tags}`);
 });
 
 test('real physics: free ball pot triggers free_ball_pot', () => {
   const s = sparseSnooker([
-    [CUE, 0, 0.50],
+    [CUE, 0, 0.5],
     [YELLOW, 0, HW - 0.05],
     [1, -0.9, -0.5],
   ]);

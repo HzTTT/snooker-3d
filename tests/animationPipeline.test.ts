@@ -16,10 +16,7 @@ import {
   SkeletonInertializer,
   solveAvatarKinematics,
 } from '../src/render/avatarKinematics.ts';
-import {
-  FootLockLocomotionSolver,
-  evaluateStanceMotionWarp,
-} from '../src/render/humanoidAnimator.ts';
+import { FootLockLocomotionSolver, evaluateStanceMotionWarp } from '../src/render/humanoidAnimator.ts';
 import { parsePlayerGlbBuffer, parseRefereeGlbBuffer } from '../src/render/refereeAssets.ts';
 
 const VRMA_PATH = path.resolve(process.cwd(), 'public/models/animations/humanoid-clips.vrma');

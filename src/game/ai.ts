@@ -1,6 +1,4 @@
-import {
-  BALL_VALUE, CUE, RED_FIRST, RED_LAST, YELLOW, isColour,
-} from '../../shared/constants.ts';
+import { BALL_VALUE, CUE, RED_FIRST, RED_LAST, YELLOW, isColour } from '../../shared/constants.ts';
 import { MAX_ELEVATION, minElevation } from '../../shared/cue.ts';
 import { MAX_SHOT_SECONDS, MIN_CUE_SPEED, startShot } from '../../shared/match.ts';
 import type { ShotCmd } from '../../shared/match.ts';
@@ -139,9 +137,7 @@ function evaluateShot(world: World, state: GameState, cmd: ShotCmd): ShotEval {
   const seen = observeShot(world, pre, cmd.nominated);
   const breakRailCount = seen.outcome.breakRailCount ?? 0;
   const { state: nextState, calls } = applyShot(pre, seen.nominated, seen.outcome);
-  const foul = calls.some(
-    (c) => c.k === 'foul' || c.k === 'chaseFoul' || (c.k === 'chase' && c.kind === 'threeFouls'),
-  );
+  const foul = calls.some((c) => c.k === 'foul' || c.k === 'chaseFoul' || (c.k === 'chase' && c.kind === 'threeFouls'));
   const won = nextState.phase === 'over' && nextState.winner === state.turn;
   const lost = nextState.phase === 'over' && nextState.winner >= 0 && nextState.winner !== state.turn;
   const keptTurn = !foul && nextState.phase !== 'over' && nextState.turn === state.turn;
@@ -513,9 +509,7 @@ function chooseSafetyOrEscape(
   const targets = legalTargets(state);
   const onSet = ballsOn(state);
 
-  const tryPlacements: ([number, number] | null)[] = state.inHand
-    ? placements.slice(0, isSnooker ? 1 : 3)
-    : [null];
+  const tryPlacements: ([number, number] | null)[] = state.inHand ? placements.slice(0, isSnooker ? 1 : 3) : [null];
 
   let bestCmd: ShotCmd | null = null;
   let bestScore = -Infinity;
@@ -538,10 +532,7 @@ function chooseSafetyOrEscape(
       const dist = Math.hypot(bx - cx, bz - cz);
       const speeds = isSnooker
         ? [Math.min(2.4, Math.max(0.85, 0.65 + dist * 0.45))]
-        : [
-            Math.min(3.4, Math.max(1.45, 1.05 + dist * 0.7)),
-            Math.min(4.4, Math.max(2.1, 1.55 + dist * 0.9)),
-          ];
+        : [Math.min(3.4, Math.max(1.45, 1.05 + dist * 0.7)), Math.min(4.4, Math.max(2.1, 1.55 + dist * 0.9))];
       const offsets = isSnooker ? [0, 0.035, -0.035] : [0, 0.04, -0.04];
 
       for (const speed of speeds) {
@@ -600,11 +591,7 @@ function chooseSafetyOrEscape(
   return buildCmd(state, cue, Math.cos(angle), Math.sin(angle), isSnooker ? 1.6 : 2.5, 0, 0, -1);
 }
 
-export function chooseAiShot(
-  state: GameState,
-  difficulty: AiDifficulty,
-  rand: () => number = Math.random,
-): ShotCmd {
+export function chooseAiShot(state: GameState, difficulty: AiDifficulty, rand: () => number = Math.random): ShotCmd {
   const spec = getVariant(state.variant);
   const world = World.forVariant(state.variant);
   const profile = PROFILES[difficulty];
@@ -761,9 +748,7 @@ const CHASE_ENDGAME_SPOTS: Record<4 | 6 | 9, readonly (readonly [number, number]
 function createBasePractice(seed: number, variant: GameVariant = 'snooker', playerCount?: number): GameState {
   const spec = getVariant(variant);
   const count =
-    playerCount !== undefined && spec.supportedPlayers.includes(playerCount)
-      ? playerCount
-      : spec.defaultPlayers;
+    playerCount !== undefined && spec.supportedPlayers.includes(playerCount) ? playerCount : spec.defaultPlayers;
   return newFrame(seed, 0, new Array<number>(count).fill(0), 1, { variant, playerCount: count });
 }
 

@@ -24,7 +24,7 @@ export type ShaderPatchId =
  * Arbitrary part names, instance IDs, or loop indices are intentionally unrepresentable
  * so identical GLSL always shares one compiled WebGL program cache key.
  */
-export type GlslKeySpec =
+type GlslKeySpec =
   | { readonly kind: 'clothFast'; readonly markings: true }
   | { readonly kind: 'clothStd'; readonly markings: boolean }
   | { readonly kind: 'clothPhys'; readonly markings: boolean }
@@ -40,17 +40,14 @@ export type GlslKeySpec =
 export interface MaterialShaderPatch {
   readonly patchId: ShaderPatchId;
   readonly glslKey: GlslKeySpec;
-  readonly apply: (
-    shader: THREE.WebGLProgramParametersWithUniforms,
-    renderer: THREE.WebGLRenderer,
-  ) => void;
+  readonly apply: (shader: THREE.WebGLProgramParametersWithUniforms, renderer: THREE.WebGLRenderer) => void;
 }
 
 export const SHADER_COMPOSER_PATCHES_USERDATA_KEY = '__shaderComposerPatches';
 
 const appliedPatchesByMaterial = new WeakMap<THREE.Material, Set<ShaderPatchId>>();
 
-export function formatGlslKey(spec: GlslKeySpec): string {
+function formatGlslKey(spec: GlslKeySpec): string {
   switch (spec.kind) {
     case 'clothFast':
       return 'clothFast1';
@@ -87,10 +84,7 @@ export function getAppliedShaderPatches(mat: THREE.Material): readonly ShaderPat
  * `onBeforeCompile` hooks or `customProgramCacheKey` values, enforcing per-patchId
  * idempotency and closed structured GLSL cache keys.
  */
-export function composeMaterialShader<T extends THREE.Material>(
-  mat: T,
-  patch: MaterialShaderPatch,
-): T {
+export function composeMaterialShader<T extends THREE.Material>(mat: T, patch: MaterialShaderPatch): T {
   let applied = appliedPatchesByMaterial.get(mat);
   if (!applied) {
     applied = new Set<ShaderPatchId>();

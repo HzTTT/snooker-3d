@@ -21,7 +21,15 @@ import { BallsView } from '../src/render/ballsMesh.ts';
 
 const GLB_PATH = path.resolve(process.cwd(), 'public/models/referee-female.glb');
 
-function assertNoClip(x: number, z: number, hl: number, hw: number, tableOut: number, pad: number, label: string): void {
+function assertNoClip(
+  x: number,
+  z: number,
+  hl: number,
+  hw: number,
+  tableOut: number,
+  pad: number,
+  label: string,
+): void {
   const insideTable = Math.abs(x) < hl + tableOut + pad && Math.abs(z) < hw + tableOut + pad;
   assert.equal(insideTable, false, `${label} clipped table at (${x.toFixed(3)}, ${z.toFixed(3)})`);
   const dTrophy = Math.hypot(x - TROPHY_TABLE_X, z - TROPHY_TABLE_Z);
@@ -136,7 +144,11 @@ async function runAudit(): Promise<void> {
   potSetup.xz[CUE * 2 + 1] = bZ - dirZ * 0.24;
   potSetup.on[CUE] = true;
 
-  const potCmd = { shot: { dx: dirX, dz: dirZ, ec: Math.cos(0.04), es: Math.sin(0.04), oa: 0, ob: 0, speed: 2.2 }, nominated: BLACK, cue: null };
+  const potCmd = {
+    shot: { dx: dirX, dz: dirZ, ec: Math.cos(0.04), es: Math.sin(0.04), oa: 0, ob: 0, speed: 2.2 },
+    nominated: BLACK,
+    cue: null,
+  };
   const potWorld = World.forVariant('snooker');
   assert.ok(startShot(potWorld, potSetup, potCmd));
   potWorld.simulate(6);
@@ -240,7 +252,11 @@ async function runAudit(): Promise<void> {
   poolSetup.xz[CUE * 2 + 1] = pBz - pDz * 0.24;
   poolSetup.on[CUE] = true;
   const poolWorld = World.forVariant('chase9');
-  const poolCmd = { shot: { dx: pDx, dz: pDz, ec: Math.cos(0.04), es: Math.sin(0.04), oa: 0, ob: 0, speed: 2.2 }, nominated: -1, cue: null };
+  const poolCmd = {
+    shot: { dx: pDx, dz: pDz, ec: Math.cos(0.04), es: Math.sin(0.04), oa: 0, ob: 0, speed: 2.2 },
+    nominated: -1,
+    cue: null,
+  };
   assert.ok(startShot(poolWorld, poolSetup, poolCmd));
   poolWorld.simulate(6);
   const poolMap = new Map<number, number>();
@@ -271,8 +287,8 @@ async function runAudit(): Promise<void> {
 
   view.dispose();
   console.log(
-    `Referee audit PASSED: ${GAME_VARIANTS.length} variants, ${totalSimulatedFrames} simulated frames, `
-      + `zero clip/NaN, sightline eviction, cancel window, and deterministic Match hash=${res1.hash}.`,
+    `Referee audit PASSED: ${GAME_VARIANTS.length} variants, ${totalSimulatedFrames} simulated frames, ` +
+      `zero clip/NaN, sightline eviction, cancel window, and deterministic Match hash=${res1.hash}.`,
   );
 }
 

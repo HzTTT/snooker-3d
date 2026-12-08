@@ -30,11 +30,7 @@ import {
   normalizeUsername,
   userKeyToFileSlug,
 } from '../shared/progression.ts';
-import type {
-  LeaderboardResponse,
-  ProgressApplyResult,
-  UserProfileView,
-} from '../shared/progression.ts';
+import type { LeaderboardResponse, ProgressApplyResult, UserProfileView } from '../shared/progression.ts';
 import { PROTOCOL } from '../shared/protocol.ts';
 import type { ClientMsg, ServerMsg } from '../shared/protocol.ts';
 import type { GameState } from '../shared/rules.ts';
@@ -124,7 +120,9 @@ test('ProfileStore persists separate per-user files across restarts and ignores 
     const ming = store1.login('小明');
     assert.ok(alice && ming);
 
-    const files = readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
+    const files = readdirSync(dir)
+      .filter((f) => f.endsWith('.json'))
+      .sort();
     const aliceNorm = normalizeUsername('Alice')!;
     const mingNorm = normalizeUsername('小明')!;
     assert.deepEqual(
@@ -536,7 +534,9 @@ test('WebSocket Lobby tracks online shots, matches, rematch sequence, and ignore
     await anon1.waitFor('update');
     await anon2.waitFor('update');
 
-    const boardAfterAnon = (await (await fetch(`${baseUrl}/api/leaderboard?scope=online`)).json()) as LeaderboardResponse;
+    const boardAfterAnon = (await (
+      await fetch(`${baseUrl}/api/leaderboard?scope=online`)
+    ).json()) as LeaderboardResponse;
     assert.equal(boardAfterAnon.totalPlayers, 2);
     const ghostDefault = await fetch(`${baseUrl}/api/users/${encodeURIComponent('Player 1')}`);
     assert.equal(ghostDefault.status, 404);
@@ -973,7 +973,10 @@ test('HTTP progress API enforces authoritative maintenance costs, 4xx errors on 
       body: JSON.stringify({ kind: 'economy_tx', recordId: 'ok-tip', variant: 'snooker', action: 'tip_reshape' }),
     });
     assert.equal(okTip.status, 200);
-    assert.equal(((await okTip.json()) as ProgressApplyResult).profile.economy.chips, 100 - CHALK_REFILL_COST - TIP_RESHAPE_COST);
+    assert.equal(
+      ((await okTip.json()) as ProgressApplyResult).profile.economy.chips,
+      100 - CHALK_REFILL_COST - TIP_RESHAPE_COST,
+    );
 
     // 5. Non-official exam/ghost/daily shots over HTTP must NOT pollute career stats
     for (const mode of ['exam', 'ghost', 'daily'] as const) {

@@ -2,10 +2,7 @@ import * as THREE from 'three';
 
 import type { TableSpec } from '../../shared/variants.ts';
 import { clampOutsideTable } from '../../shared/smartZones.ts';
-import {
-  createEmptySampledClipPose,
-  getActiveHumanoidClipLibrary,
-} from './animationRetarget.ts';
+import { createEmptySampledClipPose, getActiveHumanoidClipLibrary } from './animationRetarget.ts';
 import type { HumanoidClipLibrary, HumanoidClipName, SampledClipPose } from './animationRetarget.ts';
 import { clamp } from './kinematicsMath.ts';
 
@@ -106,7 +103,7 @@ export class FootLockLocomotionSolver {
       const rootRate = clamp(effectiveSpeed / avgSpeed, 0.25, 1.85);
       this.clipTime += safeDt * rootRate;
     } else if (meta && meta.duration > 0) {
-      this.clipTime = ((params.walkPhase / (Math.PI * 2)) % 1 + 1) % 1 * meta.duration;
+      this.clipTime = ((((params.walkPhase / (Math.PI * 2)) % 1) + 1) % 1) * meta.duration;
     }
 
     let usedClip: HumanoidClipName | null = null;
@@ -144,8 +141,8 @@ export class FootLockLocomotionSolver {
       leftStrideOffset = clamp((lThigh.z + lShin.z) * 0.85, -maxSwing, maxSwing);
       rightStrideOffset = clamp((rThigh.z + rShin.z) * 0.85, -maxSwing, maxSwing);
 
-      const lRawLift = Math.max(0, (lThigh.y + lShin.y) + 0.845);
-      const rRawLift = Math.max(0, (rThigh.y + rShin.y) + 0.845);
+      const lRawLift = Math.max(0, lThigh.y + lShin.y + 0.845);
+      const rRawLift = Math.max(0, rThigh.y + rShin.y + 0.845);
       leftLift = clamp(lRawLift * 1.15, 0, params.footLiftHeight) * walkFactor;
       rightLift = clamp(rRawLift * 1.15, 0, params.footLiftHeight) * walkFactor;
 

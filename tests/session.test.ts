@@ -415,8 +415,7 @@ test('LocalSession supports tableTier, setupMode, seatBags, initialState, oppone
   assert.deepEqual(latest, step0.state);
 
   // Shoot deliberately away from all reds so the player misses: customModeTag must preserve post.turn=1 for scoreExamShot.
-  const missEl =
-    minElevation(step0.state.xz, step0.state.on, 0, 1, 0, 0, getVariant('snooker').table) + 0.01;
+  const missEl = minElevation(step0.state.xz, step0.state.on, 0, 1, 0, 0, getVariant('snooker').table) + 0.01;
   session.shoot({
     shot: { dx: 0, dz: 1, ec: Math.cos(missEl), es: Math.sin(missEl), oa: 0, ob: 0, speed: 0.6 },
     nominated: -1,
@@ -752,11 +751,7 @@ test('LocalSession supports 4-player chase9 AI mode with 4 distinct names, 3 dis
   assert.equal((roomSnap as RoomSnapshot).playerCount, 4);
   assert.equal(session.players.length, 4);
   assert.equal(new Set(session.players.map((p) => p.name)).size, 4, 'all 4 players have distinct names');
-  assert.equal(
-    new Set(session.players.slice(1).map((p) => p.cueStyle)).size,
-    3,
-    '3 AI seats have distinct cue styles',
-  );
+  assert.equal(new Set(session.players.slice(1).map((p) => p.cueStyle)).size, 3, '3 AI seats have distinct cue styles');
   assert.ok(latest !== null);
   assert.equal((latest as GameState).scores.length, 4);
 
@@ -770,7 +765,11 @@ test('LocalSession supports 4-player chase9 AI mode with 4 distinct names, 3 dis
   assert.equal(shotSeats[0], 0);
   assert.equal((latest as GameState).turn, 1);
 
-  for (let guard = 0; guard < 28 && !(shotSeats.includes(1) && shotSeats.includes(2) && shotSeats.includes(3)); guard++) {
+  for (
+    let guard = 0;
+    guard < 28 && !(shotSeats.includes(1) && shotSeats.includes(2) && shotSeats.includes(3));
+    guard++
+  ) {
     const cur = latest as GameState;
     if (cur.phase === 'over') {
       session.next();
@@ -1091,14 +1090,34 @@ test('LocalSession uses injected rng/aiRand for deterministic frame & rerack see
 
   let stateA: GameState | null = null;
   let stateB: GameState | null = null;
-  const sA = new LocalSession('practice', 'P', 1, 'club', 'standard', mkCallbacks((s) => { stateA = s; }), {
-    variant: 'chinese8',
-    rng: makeSeededRng(777),
-  });
-  const sB = new LocalSession('practice', 'P', 1, 'club', 'standard', mkCallbacks((s) => { stateB = s; }), {
-    variant: 'chinese8',
-    aiRand: makeSeededRng(777),
-  });
+  const sA = new LocalSession(
+    'practice',
+    'P',
+    1,
+    'club',
+    'standard',
+    mkCallbacks((s) => {
+      stateA = s;
+    }),
+    {
+      variant: 'chinese8',
+      rng: makeSeededRng(777),
+    },
+  );
+  const sB = new LocalSession(
+    'practice',
+    'P',
+    1,
+    'club',
+    'standard',
+    mkCallbacks((s) => {
+      stateB = s;
+    }),
+    {
+      variant: 'chinese8',
+      aiRand: makeSeededRng(777),
+    },
+  );
   assert.deepEqual(stateA, stateB, 'identical injected rng/aiRand must produce identical initial break racks');
 
   sA.rerack('standard');
@@ -1115,7 +1134,10 @@ test('LocalSession uses injected rng/aiRand for deterministic frame & rerack see
     1,
     'club',
     'standard',
-    mkCallbacks(() => {}, (r) => rejectReasons.push(r)),
+    mkCallbacks(
+      () => {},
+      (r) => rejectReasons.push(r),
+    ),
     {
       variant: 'snooker',
       initialState: examStep.state,

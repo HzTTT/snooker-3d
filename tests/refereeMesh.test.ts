@@ -60,12 +60,13 @@ test('RefereeView loads real skinned GLB, retargets bones accurately, toggles Sp
     TABLE_SPECS.snooker12,
   );
 
-  const tiers: readonly { tier: MaterialTier; quality: QualityName; spring: boolean; shadow: boolean; env: boolean }[] = [
-    { tier: 'fast', quality: 'low', spring: false, shadow: false, env: false },
-    { tier: 'standard', quality: 'medium', spring: true, shadow: false, env: true },
-    { tier: 'physical', quality: 'high', spring: true, shadow: true, env: true },
-    { tier: 'physical', quality: 'ultra', spring: true, shadow: true, env: true },
-  ];
+  const tiers: readonly { tier: MaterialTier; quality: QualityName; spring: boolean; shadow: boolean; env: boolean }[] =
+    [
+      { tier: 'fast', quality: 'low', spring: false, shadow: false, env: false },
+      { tier: 'standard', quality: 'medium', spring: true, shadow: false, env: true },
+      { tier: 'physical', quality: 'high', spring: true, shadow: true, env: true },
+      { tier: 'physical', quality: 'ultra', spring: true, shadow: true, env: true },
+    ];
 
   for (const tc of tiers) {
     const view = new RefereeView(tc.tier, 1, tc.quality);
@@ -83,12 +84,16 @@ test('RefereeView loads real skinned GLB, retargets bones accurately, toggles Sp
         assert.ok(skinnedPos, `missing bone ${bName} in skinned rig`);
         const solverPos = standPose.boneWorldPos[bName];
         const diff = skinnedPos.distanceTo(solverPos);
-        assert.ok(
-          diff < 0.015,
-          `${tc.tier}/${tc.quality} stand ${bName} mismatch: ${(diff * 1000).toFixed(2)}mm`,
-        );
+        assert.ok(diff < 0.015, `${tc.tier}/${tc.quality} stand ${bName} mismatch: ${(diff * 1000).toFixed(2)}mm`);
       }
-      for (const legBone of ['leftUpperLeg', 'leftLowerLeg', 'leftFoot', 'rightUpperLeg', 'rightLowerLeg', 'rightFoot'] as const) {
+      for (const legBone of [
+        'leftUpperLeg',
+        'leftLowerLeg',
+        'leftFoot',
+        'rightUpperLeg',
+        'rightLowerLeg',
+        'rightFoot',
+      ] as const) {
         const lq = view.getBoneLocalQuaternion(legBone)!;
         assert.ok(
           Math.abs(lq.y) < 0.15,
@@ -101,10 +106,7 @@ test('RefereeView loads real skinned GLB, retargets bones accurately, toggles Sp
         const skinnedPos = view.getBoneWorldPosition(bName)!;
         const solverPos = reachPose.boneWorldPos[bName];
         const diff = skinnedPos.distanceTo(solverPos);
-        assert.ok(
-          diff < 0.020,
-          `${tc.tier}/${tc.quality} reach ${bName} mismatch: ${(diff * 1000).toFixed(2)}mm`,
-        );
+        assert.ok(diff < 0.02, `${tc.tier}/${tc.quality} reach ${bName} mismatch: ${(diff * 1000).toFixed(2)}mm`);
       }
 
       if (tc.shadow) {
@@ -141,7 +143,11 @@ test('RefereeView loads real skinned GLB, retargets bones accurately, toggles Sp
         view.applyQuality(tc.tier, 1, tc.quality);
         view.group.traverse((obj) => {
           if (obj instanceof THREE.SkinnedMesh && obj.userData.skipShadowCast === true) {
-            assert.equal(obj.castShadow, false, `${tc.quality} applyQuality must keep alpha-card ${obj.name} skipShadowCast`);
+            assert.equal(
+              obj.castShadow,
+              false,
+              `${tc.quality} applyQuality must keep alpha-card ${obj.name} skipShadowCast`,
+            );
           }
         });
       }

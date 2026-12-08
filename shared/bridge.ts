@@ -17,14 +17,7 @@ export const BRIDGE_ACCESSORIES: readonly BridgeAccessoryMeta[] = [
   { id: 'beads', label: '沉香手串', shortLabel: '手串' },
 ];
 
-export type BridgePosture =
-  | 'open'
-  | 'rail-over'
-  | 'rail-frozen'
-  | 'rail-side'
-  | 'elevated'
-  | 'rest'
-  | 'rest-spider';
+export type BridgePosture = 'open' | 'rail-over' | 'rail-frozen' | 'rail-side' | 'elevated' | 'rest' | 'rest-spider';
 
 export type RestPreference = 'auto' | 'rest' | 'hand';
 
@@ -44,13 +37,9 @@ export const BRIDGE_POSTURES: readonly BridgePostureMeta[] = [
   { id: 'rest-spider', label: '蜘蛛架杆器', isRest: true },
 ];
 
-const POSTURE_BY_ID = new Map<BridgePosture, BridgePostureMeta>(
-  BRIDGE_POSTURES.map((meta) => [meta.id, meta]),
-);
+const POSTURE_BY_ID = new Map<BridgePosture, BridgePostureMeta>(BRIDGE_POSTURES.map((meta) => [meta.id, meta]));
 
-const ACCESSORY_BY_ID = new Map<string, BridgeAccessoryMeta>(
-  BRIDGE_ACCESSORIES.map((meta) => [meta.id, meta]),
-);
+const ACCESSORY_BY_ID = new Map<string, BridgeAccessoryMeta>(BRIDGE_ACCESSORIES.map((meta) => [meta.id, meta]));
 
 const PREFERRED_DIST = 0.23;
 const FROZEN_RAIL_DIST = 0.145;
@@ -102,7 +91,7 @@ export const POSTURE_HYSTERESIS = {
   sideRailSwitchMargin: 0.012,
 } as const;
 const ARM_CORRIDOR_SAMPLES: readonly (readonly [number, number])[] = [
-  [-0.12, -0.10],
+  [-0.12, -0.1],
   [-0.19, -0.16],
   [-0.27, -0.22],
   [-0.36, -0.26],
@@ -119,10 +108,7 @@ export function isBridgeAccessoryId(value: unknown): value is BridgeAccessoryId 
   return typeof value === 'string' && ACCESSORY_BY_ID.has(value);
 }
 
-export function parseBridgeAccessory(
-  value: unknown,
-  fallback: BridgeAccessoryId = 'none',
-): BridgeAccessoryId {
+export function parseBridgeAccessory(value: unknown, fallback: BridgeAccessoryId = 'none'): BridgeAccessoryId {
   return isBridgeAccessoryId(value) ? value : fallback;
 }
 
@@ -136,7 +122,7 @@ export function getBridgeAccessoryMeta(id: BridgeAccessoryId): BridgeAccessoryMe
   return ACCESSORY_BY_ID.get(id) ?? BRIDGE_ACCESSORIES[0];
 }
 
-export interface BridgePostureMemory {
+interface BridgePostureMemory {
   readonly posture: BridgePosture;
   readonly railSide: -1 | 0 | 1;
   readonly usingRest?: boolean;
@@ -201,7 +187,7 @@ export function createBridgeLocalSurfaceFn(
   const baseX = placement.x;
   const baseZ = placement.z;
   const baseY = placement.surfaceY;
-  const minDrop = placement.onRail ? -0.020 : -0.008;
+  const minDrop = placement.onRail ? -0.02 : -0.008;
   return (localX: number, localZ: number): number => {
     const wx = baseX + localX * cosY - localZ * sinY;
     const wz = baseZ + localX * sinY + localZ * cosY;
@@ -210,7 +196,7 @@ export function createBridgeLocalSurfaceFn(
   };
 }
 
-export function computeArmFloorY(
+function computeArmFloorY(
   x: number,
   z: number,
   surfaceY: number,
@@ -264,14 +250,7 @@ function tableOut(x: number, z: number, spec: TableSpec): number {
   return Math.max(Math.abs(x) - spec.hl, Math.abs(z) - spec.hw);
 }
 
-function rayDistToCushionRect(
-  ox: number,
-  oz: number,
-  dirx: number,
-  dirz: number,
-  hl: number,
-  hw: number,
-): number {
+function rayDistToCushionRect(ox: number, oz: number, dirx: number, dirz: number, hl: number, hw: number): number {
   if (Math.abs(ox) >= hl || Math.abs(oz) >= hw) return 0;
   let dist = Infinity;
   if (dirx > 1e-9) {
@@ -350,11 +329,7 @@ function shouldUseRest(
   return reachDist > reachThresh || (reachDist > blockedThresh && forearmBlocked);
 }
 
-function pullInwardFromRailEdge(
-  preferredDist: number,
-  maxOut: number,
-  pointOut: (s: number) => number,
-): number {
+function pullInwardFromRailEdge(preferredDist: number, maxOut: number, pointOut: (s: number) => number): number {
   if (pointOut(preferredDist) <= maxOut) return preferredDist;
   for (let s = preferredDist - INWARD_STEP; s >= MIN_INWARD_DIST - 1e-9; s -= INWARD_STEP) {
     const clampedS = Math.max(MIN_INWARD_DIST, s);
@@ -433,7 +408,8 @@ export function computeBridgePlacement(q: BridgeQuery): BridgePlacement {
   const wasOnRail = prev !== undefined && (prev.posture === 'rail-over' || prev.posture === 'rail-frozen');
   const wasFrozen = prev !== undefined && prev.posture === 'rail-frozen';
   const wasElevated = prev !== undefined && prev.posture === 'elevated';
-  const wasUsingRest = prev !== undefined && (prev.usingRest ?? (prev.posture === 'rest' || prev.posture === 'rest-spider'));
+  const wasUsingRest =
+    prev !== undefined && (prev.usingRest ?? (prev.posture === 'rest' || prev.posture === 'rest-spider'));
   const wasSpider = prev !== undefined && prev.posture === 'rest-spider';
   const wasSideLeft = prev !== undefined && prev.posture === 'rail-side' && prev.railSide === -1;
   const wasSideRight = prev !== undefined && prev.posture === 'rail-side' && prev.railSide === 1;
@@ -509,10 +485,7 @@ export function computeBridgePlacement(q: BridgeQuery): BridgePlacement {
 
   if (usingRest) {
     const spiderElThresh = wasSpider ? POSTURE_HYSTERESIS.elevatedCueExit : POSTURE_HYSTERESIS.elevatedCueEnter;
-    posture =
-      raised || obstructed || archHeight > spiderArchThresh || q.el > spiderElThresh
-        ? 'rest-spider'
-        : 'rest';
+    posture = raised || obstructed || archHeight > spiderArchThresh || q.el > spiderElThresh ? 'rest-spider' : 'rest';
   } else if (onRail && behindRailDist < frozenThresh) {
     posture = 'rail-frozen';
   } else if (onRail) {

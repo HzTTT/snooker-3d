@@ -1,8 +1,4 @@
-import {
-  FLUKE_ACK_WINDOW_MS,
-  applyEtiquetteOutcome,
-  createDefaultSportsmanship,
-} from '../shared/etiquette.ts';
+import { FLUKE_ACK_WINDOW_MS, applyEtiquetteOutcome, createDefaultSportsmanship } from '../shared/etiquette.ts';
 import type {
   EtiquetteResolutionKind,
   FlukeAssessment,

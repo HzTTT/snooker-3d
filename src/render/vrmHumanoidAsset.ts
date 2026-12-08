@@ -16,7 +16,7 @@ export interface SpringColliderDef {
   readonly radius: number;
 }
 
-export interface SpringJointDef {
+interface SpringJointDef {
   readonly boneName: string;
   readonly hitRadius: number;
   readonly stiffness: number;
@@ -25,14 +25,14 @@ export interface SpringJointDef {
   readonly dragForce: number;
 }
 
-export interface SpringChainDef {
+interface SpringChainDef {
   readonly name: string;
   readonly centerBoneName: string | null;
   readonly colliders: readonly SpringColliderDef[];
   readonly joints: readonly SpringJointDef[];
 }
 
-export interface RetargetBoneBinding {
+interface RetargetBoneBinding {
   readonly bone: THREE.Bone;
   readonly restLocalPos: THREE.Vector3;
   readonly restLocalQuat: THREE.Quaternion;
@@ -40,7 +40,7 @@ export interface RetargetBoneBinding {
   readonly solverToBindQuat: THREE.Quaternion;
 }
 
-export interface MorphBinding {
+interface MorphBinding {
   readonly mesh: THREE.SkinnedMesh;
   readonly index: number;
   readonly weight: number;
@@ -76,7 +76,9 @@ export interface RiggedHumanoidAsset {
   readonly allBonesByName: ReadonlyMap<string, THREE.Bone>;
   readonly springChains: readonly SpringChainDef[];
   readonly expressions: Readonly<Record<ExpressionChannelName, readonly MorphBinding[]>>;
-  readonly psdBindings: Readonly<Record<BodyPsdMorphName, readonly { readonly mesh: THREE.SkinnedMesh; readonly index: number }[]>>;
+  readonly psdBindings: Readonly<
+    Record<BodyPsdMorphName, readonly { readonly mesh: THREE.SkinnedMesh; readonly index: number }[]>
+  >;
   dispose(): void;
 }
 
@@ -103,13 +105,15 @@ interface ParsedNodeDef {
   readonly isBone: boolean;
 }
 
-export interface ParsedHumanoidTemplate {
+interface ParsedHumanoidTemplate {
   readonly nodes: readonly ParsedNodeDef[];
   readonly rootChildNames: readonly string[];
   readonly meshes: readonly ParsedMeshData[];
   readonly humanBoneNodeNames: Readonly<Partial<Record<HumanoidBoneName, string>>>;
   readonly springChains: readonly SpringChainDef[];
-  readonly exprPresets: Readonly<Record<ExpressionChannelName, readonly { meshName: string; index: number; weight: number }[]>>;
+  readonly exprPresets: Readonly<
+    Record<ExpressionChannelName, readonly { meshName: string; index: number; weight: number }[]>
+  >;
   readonly psdPresets: Readonly<Record<BodyPsdMorphName, readonly { meshName: string; index: number }[]>>;
   readonly ownedTextures: readonly THREE.Texture[];
 }
@@ -240,7 +244,7 @@ function parseSpringBoneExtension(json: any): SpringChainDef[] {
   return chains;
 }
 
-export function parseHumanoidTemplateFromGltf(gltf: any): ParsedHumanoidTemplate {
+function parseHumanoidTemplateFromGltf(gltf: any): ParsedHumanoidTemplate {
   const json = gltf.parser?.json ?? {};
   const scene: THREE.Object3D = gltf.scene;
   scene.updateMatrixWorld(true);
@@ -385,13 +389,19 @@ export function parseHumanoidTemplateFromGltf(gltf: any): ParsedHumanoidTemplate
       }
       const lower = mName.toLowerCase();
       if (lower === 'blink') exprPresets.blink.push({ meshName: m.name, index: idx, weight: 1 });
-      else if (lower === 'blinkleft' || lower === 'blink_left') exprPresets.blinkLeft.push({ meshName: m.name, index: idx, weight: 1 });
-      else if (lower === 'blinkright' || lower === 'blink_right') exprPresets.blinkRight.push({ meshName: m.name, index: idx, weight: 1 });
-      else if (lower === 'smile' || lower === 'happy') exprPresets.smile.push({ meshName: m.name, index: idx, weight: 1 });
-      else if (lower === 'attentive' || lower === 'neutral' || lower === 'relaxed') exprPresets.attentive.push({ meshName: m.name, index: idx, weight: 1 });
-      else if (lower === 'browdown' || lower === 'angry' || lower === 'focus') exprPresets.browDown.push({ meshName: m.name, index: idx, weight: 1 });
+      else if (lower === 'blinkleft' || lower === 'blink_left')
+        exprPresets.blinkLeft.push({ meshName: m.name, index: idx, weight: 1 });
+      else if (lower === 'blinkright' || lower === 'blink_right')
+        exprPresets.blinkRight.push({ meshName: m.name, index: idx, weight: 1 });
+      else if (lower === 'smile' || lower === 'happy')
+        exprPresets.smile.push({ meshName: m.name, index: idx, weight: 1 });
+      else if (lower === 'attentive' || lower === 'neutral' || lower === 'relaxed')
+        exprPresets.attentive.push({ meshName: m.name, index: idx, weight: 1 });
+      else if (lower === 'browdown' || lower === 'angry' || lower === 'focus')
+        exprPresets.browDown.push({ meshName: m.name, index: idx, weight: 1 });
       else if (lower === 'cheeksquint') exprPresets.cheekSquint.push({ meshName: m.name, index: idx, weight: 1 });
-      else if (lower === 'jawopen' || lower === 'aa') exprPresets.jawOpen.push({ meshName: m.name, index: idx, weight: 1 });
+      else if (lower === 'jawopen' || lower === 'aa')
+        exprPresets.jawOpen.push({ meshName: m.name, index: idx, weight: 1 });
     });
   }
 
@@ -436,7 +446,8 @@ function computeSolverToBindQuat(
       const limbDir = cPos.sub(pPos);
       if (limbDir.lengthSq() > 1e-8) {
         limbDir.normalize();
-        const isArm = hb === 'leftUpperArm' || hb === 'leftLowerArm' || hb === 'rightUpperArm' || hb === 'rightLowerArm';
+        const isArm =
+          hb === 'leftUpperArm' || hb === 'leftLowerArm' || hb === 'rightUpperArm' || hb === 'rightLowerArm';
         const isLeftArm = hb === 'leftUpperArm' || hb === 'leftLowerArm';
         let hintX: THREE.Vector3;
         if (isArm) {
@@ -477,7 +488,7 @@ function computeSolverToBindQuat(
   return bindWorldQuat.clone();
 }
 
-export function instantiateHumanoidTemplate(
+function instantiateHumanoidTemplate(
   template: ParsedHumanoidTemplate,
   convention: SolverConvention = 'referee',
   rootName = 'VrmHumanoidRoot',
@@ -638,13 +649,16 @@ export function instantiateHumanoidTemplate(
   };
 }
 
-export async function loadHumanoidTemplate(url: string): Promise<ParsedHumanoidTemplate> {
+async function loadHumanoidTemplate(url: string): Promise<ParsedHumanoidTemplate> {
   let promise = templateCache.get(url);
   if (!promise) {
-    promise = createNodeSafeGltfLoader().loadAsync(url).then(parseHumanoidTemplateFromGltf).catch((err) => {
-      templateCache.delete(url);
-      throw err;
-    });
+    promise = createNodeSafeGltfLoader()
+      .loadAsync(url)
+      .then(parseHumanoidTemplateFromGltf)
+      .catch((err) => {
+        templateCache.delete(url);
+        throw err;
+      });
     templateCache.set(url, promise);
   }
   return promise;

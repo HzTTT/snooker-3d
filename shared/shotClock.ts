@@ -20,11 +20,7 @@ export function parseShotClockSec(v: unknown, fallback: ShotClockSec = DEFAULT_S
   return isShotClockSec(v) ? v : fallback;
 }
 
-export function createShotClockState(
-  seat: number,
-  startedAt: number,
-  clockSec: ShotClockSec,
-): ShotClockState | null {
+export function createShotClockState(seat: number, startedAt: number, clockSec: ShotClockSec): ShotClockState | null {
   if (clockSec <= 0 || !Number.isInteger(seat) || seat < 0 || !Number.isFinite(startedAt)) {
     return null;
   }

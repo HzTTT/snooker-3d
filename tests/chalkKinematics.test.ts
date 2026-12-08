@@ -99,11 +99,11 @@ test('solveChalkPinchSkeleton maintains ergonomic tripod pinch around the 23mm c
 
       const pinchDist = thumbPad.distanceTo(fingerMid);
       assert.ok(
-        pinchDist >= 0.015 && pinchDist <= 0.040,
+        pinchDist >= 0.015 && pinchDist <= 0.04,
         `swipe=${swipeIndex} p=${swipeProgress}: expected tripod pinch distance in [0.015, 0.040], got ${pinchDist.toFixed(4)}`,
       );
       assert.ok(
-        pinchDist >= 0.020 && pinchDist <= 0.032,
+        pinchDist >= 0.02 && pinchDist <= 0.032,
         `swipe=${swipeIndex} p=${swipeProgress}: expected ergonomic 23mm pinch span in [0.020, 0.032], got ${pinchDist.toFixed(4)}`,
       );
 
@@ -129,8 +129,7 @@ test('solveChalkPinchSkeleton maintains ergonomic tripod pinch around the 23mm c
       const invCubeQ = solved.chalkCube.quaternion.clone().invert();
       for (const curledTip of ['ring-finger-tip', 'pinky-finger-tip'] as const) {
         const localTip = positions[curledTip].clone().sub(solved.chalkCube.position).applyQuaternion(invCubeQ);
-        const outside =
-          Math.abs(localTip.x) > half || Math.abs(localTip.y) > half || Math.abs(localTip.z) > half;
+        const outside = Math.abs(localTip.x) > half || Math.abs(localTip.y) > half || Math.abs(localTip.z) > half;
         assert.equal(outside, true, `${curledTip} must stay clear of chalk cube interior`);
       }
     }
@@ -227,10 +226,7 @@ test('solveChalkPinchSkeleton bent arm IK preserves segment lengths and stays no
         );
 
         const elbowDeg = THREE.MathUtils.radToDeg(arm.elbowAngleRad);
-        assert.ok(
-          elbowDeg >= 95 && elbowDeg <= 155,
-          `expected bent elbow in [95°, 155°], got ${elbowDeg.toFixed(2)}°`,
-        );
+        assert.ok(elbowDeg >= 95 && elbowDeg <= 155, `expected bent elbow in [95°, 155°], got ${elbowDeg.toFixed(2)}°`);
 
         const vecA = new THREE.Vector3().subVectors(arm.wrist, arm.elbow).normalize();
         const vecB = new THREE.Vector3().subVectors(arm.shoulder, arm.elbow).normalize();
@@ -283,10 +279,7 @@ test('BridgeHandView addressChalking anchors handRoot, shows chalk cube, preserv
     assert.equal(view.isVisible(), true, 'view must be visible during chalking');
     assert.equal(handRoot.visible, true, 'handRoot must be visible during chalking');
     assert.equal(chalkCubeGroup.visible, true, 'chalkCubeGroup must be visible during chalking');
-    assert.ok(
-      handRoot.position.distanceTo(tipWorld) < 1e-6,
-      'handRoot must anchor to tipWorld',
-    );
+    assert.ok(handRoot.position.distanceTo(tipWorld) < 1e-6, 'handRoot must anchor to tipWorld');
     assertUnitQuat(handRoot.quaternion, 'handRoot.quaternion');
     assert.notEqual(view.getShadowSalt(), saltBefore, 'addressChalking must bump shadow salt');
 

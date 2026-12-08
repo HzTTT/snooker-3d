@@ -118,7 +118,10 @@ test('snooker multi-shot & multi-frame recording replays bit-exact with chalk, m
   liveHashes.push(r2.hash);
 
   // Shot 3: another intentional foul/miss -> test decide('putBack') if available
-  const r3 = recorder.shoot(recorder.state.turn, aimedShot(recorder.state, { speed: 0.9, angleOffset: Math.PI * 0.72 }));
+  const r3 = recorder.shoot(
+    recorder.state.turn,
+    aimedShot(recorder.state, { speed: 0.9, angleOffset: Math.PI * 0.72 }),
+  );
   assert.ok(r3);
   liveHashes.push(r3.hash);
   if (recorder.state.canPutBack) {
@@ -309,9 +312,7 @@ test('replayRecording detects tampered expectedHash, physics command mutation, a
   const tamperedHashes: MatchRecording = {
     ...clean,
     actions: clean.actions.map((act, idx) =>
-      act.t === 'shoot' && idx >= 1
-        ? { ...act, expectedHash: ((act.expectedHash ?? 0) ^ 0xdeadbeef) >>> 0 }
-        : act,
+      act.t === 'shoot' && idx >= 1 ? { ...act, expectedHash: ((act.expectedHash ?? 0) ^ 0xdeadbeef) >>> 0 } : act,
     ),
   };
   const hashRes = replayRecording(tamperedHashes);
@@ -422,7 +423,12 @@ test('parseRecording strictly rejects malformed, non-finite, array-as-object, ba
     { ...valid, options: { variant: 'snooker', setupMode: 'chaos' } },
     { ...valid, options: { seatBags: 'not-array' } },
     { ...valid, options: { seatBags: [[]] } },
-    { ...valid, options: { seatBags: [{ cueStyle: 'bogus', breakCue: 'house_break', tipId: 'medium_standard', chalkId: 'club_blue' }] } },
+    {
+      ...valid,
+      options: {
+        seatBags: [{ cueStyle: 'bogus', breakCue: 'house_break', tipId: 'medium_standard', chalkId: 'club_blue' }],
+      },
+    },
     { ...valid, options: { seatMaintenance: [{ chalkCondition: Number.NaN, tipHealth: 100 }] } },
     { ...valid, options: { seatMaintenance: [{ chalkCondition: 101, tipHealth: 100 }] } },
     { ...valid, options: { startingScores: [Number.POSITIVE_INFINITY, 0] } },

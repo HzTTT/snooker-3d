@@ -1,14 +1,14 @@
 import type { GameVariant } from '../variants.ts';
 
-export const CUE_STYLE_IDS = ['classic', 'maple', 'rosewood', 'carbon', 'ivory', 'imperial'] as const;
+const CUE_STYLE_IDS = ['classic', 'maple', 'rosewood', 'carbon', 'ivory', 'imperial'] as const;
 export type CueStyleId = (typeof CUE_STYLE_IDS)[number];
 
 export type CueVisualPattern = 'ash4' | 'maple4' | 'rosewood4' | 'carbon' | 'ivory6' | 'imperial6';
 
-export const HAND_GESTURE_IDS = ['classic-open', 'closed-loop', 'rhythm-tap', 'master-arch'] as const;
+const HAND_GESTURE_IDS = ['classic-open', 'closed-loop', 'rhythm-tap', 'master-arch'] as const;
 export type HandGestureId = (typeof HAND_GESTURE_IDS)[number];
 
-export const HAND_ACCESSORY_IDS = ['none', 'glove', 'watch', 'beads'] as const;
+const HAND_ACCESSORY_IDS = ['none', 'glove', 'watch', 'beads'] as const;
 export type HandAccessoryId = (typeof HAND_ACCESSORY_IDS)[number];
 
 const CUE_STYLE_ID_SET: ReadonlySet<string> = new Set(CUE_STYLE_IDS);

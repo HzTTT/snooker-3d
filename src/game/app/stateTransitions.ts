@@ -9,7 +9,7 @@ import type { GameVariant, InHandZone, TableSpec, VariantSpec } from '../../../s
 import type { SoundEngine } from '../../audio/sound.ts';
 import type { Engine } from '../../render/engine.ts';
 import type { Stage } from '../../render/stage.ts';
-import type { BridgePosture, RestPreference } from '../bridge.ts';
+import type { BridgePosture, RestPreference } from '../../../shared/bridge.ts';
 import {
   deriveAimYawFromWalk,
   normalizeWatchStance,
@@ -113,12 +113,7 @@ export function enterAimPhase(host: StateTransitionHost, state: GameState, reset
   host.aim.oa = 0;
   host.aim.ob = 0;
   host.aim.nominated = -1;
-  host.aim.power =
-    state.shotNo === 0
-      ? spec.family === 'snooker'
-        ? 2.5
-        : Math.min(maxSpeed * 0.72, 5.4)
-      : 1.9;
+  host.aim.power = state.shotNo === 0 ? (spec.family === 'snooker' ? 2.5 : Math.min(maxSpeed * 0.72, 5.4)) : 1.9;
   host.aim.yaw = initialYaw;
   host.recomputeMinElevation();
   host.aim.el = Math.max(0.04, host.aim.minEl + 0.008);
@@ -140,11 +135,7 @@ export function enterAimPhase(host: StateTransitionHost, state: GameState, reset
   host.syncHud();
 }
 
-export function applyAuthoritativeState(
-  host: StateTransitionHost,
-  state: GameState,
-  resetCamera: boolean,
-): void {
+export function applyAuthoritativeState(host: StateTransitionHost, state: GameState, resetCamera: boolean): void {
   if (state.variant !== host.getVariant() || state.playerCount !== host.getPlayerCount()) {
     host.setActiveVariant(state.variant, state.playerCount, host.getActiveTableTier());
   }
@@ -249,13 +240,7 @@ export function applyAuthoritativeState(
     return;
   }
 
-  if (
-    state.canPutBack &&
-    mode !== 'practice' &&
-    mode !== 'exam' &&
-    mode !== 'ghost' &&
-    mode !== 'daily'
-  ) {
+  if (state.canPutBack && mode !== 'practice' && mode !== 'exam' && mode !== 'ghost' && mode !== 'daily') {
     host.chalkMotion.stopImmediate();
     host.setChalkDustAccum(0);
     host.setPhase({ kind: 'decide', canPutBack: state.canPutBack, missed: state.missed });

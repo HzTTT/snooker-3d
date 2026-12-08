@@ -65,7 +65,7 @@ export class SmokeViewmodel {
   private buildFingers(): void {
     this.fingerGroup.name = 'smoke-viewmodel-fingers';
     const indexGeo = new THREE.CapsuleGeometry(0.0072, 0.052, 6, 12);
-    const middleGeo = new THREE.CapsuleGeometry(0.0070, 0.056, 6, 12);
+    const middleGeo = new THREE.CapsuleGeometry(0.007, 0.056, 6, 12);
     const palmGeo = new THREE.CapsuleGeometry(0.018, 0.068, 6, 12);
     this.geometries.push(indexGeo, middleGeo, palmGeo);
 

@@ -1,0 +1,28 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "src/main.ts",
+    "server/index.ts",
+    "tools/*.ts",
+    "tools/*.mjs",
+    "tests/**/*.test.ts",
+    "vite.config.ts"
+  ],
+  "project": [
+    "shared/**/*.ts",
+    "server/**/*.ts",
+    "src/**/*.ts",
+    "tests/**/*.ts",
+    "tools/**/*.ts",
+    "tools/**/*.mjs",
+    "vite.config.ts"
+  ],
+  "ignore": [
+    "tools/.asset-cache/**",
+    "dist/**",
+    "data/**"
+  ],
+  "ignoreBinaries": [
+    "java"
+  ]
+}

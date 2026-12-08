@@ -3,9 +3,7 @@ import { CUE, TOUCH_EPS, isColour } from './constants.ts';
 import { classifyFlukeShot } from './etiquette.ts';
 import type { FlukeAssessment } from './etiquette.ts';
 import type { ShotCmd } from './shotTypes.ts';
-import {
-  EV_BALL, EV_CUSHION, EV_JUMP, EV_MISCUE, EV_POCKET, EV_POT, ST_OFF, ST_REST,
-} from './physics.ts';
+import { EV_BALL, EV_CUSHION, EV_JUMP, EV_MISCUE, EV_POCKET, EV_POT, ST_OFF, ST_REST } from './physics.ts';
 import type { Shot, World } from './physics.ts';
 import { ballsOn, isSnookered } from './rules.ts';
 import type { Call, GameState, ShotOutcome } from './rules.ts';
@@ -246,12 +244,7 @@ export function observeShot(world: World, pre: GameState, nominated: number, sho
         if (ballHitCushion.has(e.a) && !pottedCushionBeforePot.includes(e.a)) {
           pottedCushionBeforePot.push(e.a);
         }
-        if (
-          firstHit >= 0 &&
-          e.a !== firstHit &&
-          reachedFromFirstHit.has(e.a) &&
-          !pottedPlantBalls.includes(e.a)
-        ) {
+        if (firstHit >= 0 && e.a !== firstHit && reachedFromFirstHit.has(e.a) && !pottedPlantBalls.includes(e.a)) {
           pottedPlantBalls.push(e.a);
         }
       }
@@ -364,9 +357,7 @@ function getLegalPottedBalls(pre: GameState, outcome: ShotOutcome, hadFoul: bool
         }
       }
       if (!ownRemaining) return outcome.potted.filter((b) => b === 8);
-      return outcome.potted.filter((b) =>
-        mySuit === 'solids' ? b >= 1 && b <= 7 : b >= 9 && b <= 15,
-      );
+      return outcome.potted.filter((b) => (mySuit === 'solids' ? b >= 1 && b <= 7 : b >= 9 && b <= 15));
     }
   }
   return outcome.potted.slice();
@@ -484,20 +475,16 @@ export function classifyShotTelemetry(
       if (d < minPostTargetDist) minPostTargetDist = d;
     }
   }
-  const behindBaulk =
-    raw.cueOnPost && raw.cuePostX <= tableGeo.spec.lineX && minPostTargetDist >= 0.65;
-  const farFromTarget =
-    raw.cueOnPost && minPostTargetDist >= (pre.variant === 'snooker' ? 1.45 : 1.05);
+  const behindBaulk = raw.cueOnPost && raw.cuePostX <= tableGeo.spec.lineX && minPostTargetDist >= 0.65;
+  const farFromTarget = raw.cueOnPost && minPostTargetDist >= (pre.variant === 'snooker' ? 1.45 : 1.05);
   const cueEndedFarFromTargetOrBehindBaulk =
     post.phase !== 'over' && post.turn !== pre.turn && (behindBaulk || farFromTarget);
 
   const safetySuccess =
     safetyAttempt && !hadFoul && legalPots === 0 && (snookerLaid || cueEndedFarFromTargetOrBehindBaulk);
 
-  const bankShot =
-    !hadFoul && legalPots > 0 && raw.pottedCushionBeforePot.some((b) => legalPottedBalls.includes(b));
-  const plantCombo =
-    !hadFoul && legalPots > 0 && raw.pottedPlantBalls.some((b) => legalPottedBalls.includes(b));
+  const bankShot = !hadFoul && legalPots > 0 && raw.pottedCushionBeforePot.some((b) => legalPottedBalls.includes(b));
+  const plantCombo = !hadFoul && legalPots > 0 && raw.pottedPlantBalls.some((b) => legalPottedBalls.includes(b));
   const thinCut = !hadFoul && legalPots > 0 && cutAngleDeg >= 52;
   const snookerEscaped = raw.wasSnookered && !hadFoul && outcome.firstHit > 0;
   const kickEscape = snookerEscaped && raw.cueCushionsBeforeFirstHit >= 1;
@@ -532,15 +519,9 @@ export function classifyShotTelemetry(
       post.turnChanges === 1 &&
       post.breaker !== pre.turn &&
       post.breakPts >= 8);
-  const screwProjection =
-    (raw.cuePostX - raw.firstHitPreX) * ax + (raw.cuePostZ - raw.firstHitPreZ) * az;
+  const screwProjection = (raw.cuePostX - raw.firstHitPreX) * ax + (raw.cuePostZ - raw.firstHitPreZ) * az;
   const powerScrew =
-    !hadFoul &&
-    legalPots > 0 &&
-    cmd.shot.ob <= -0.35 &&
-    raw.cueOnPost &&
-    aimLen > 1e-9 &&
-    screwProjection <= -0.22;
+    !hadFoul && legalPots > 0 && cmd.shot.ob <= -0.35 && raw.cueOnPost && aimLen > 1e-9 && screwProjection <= -0.22;
   const comebackSnookers = Boolean(
     context?.trailedNeedingSnookers && post.phase === 'over' && post.winner === pre.turn,
   );
@@ -569,12 +550,9 @@ export function classifyShotTelemetry(
   if (comebackSnookers) tags.push('comeback_snookers');
 
   const tpaMade = legalPots;
-  const failedSafetyError =
-    safetyAttempt && !safetySuccess && !raw.wasSnookered && minPostTargetDist < 0.65;
+  const failedSafetyError = safetyAttempt && !safetySuccess && !raw.wasSnookered && minPostTargetDist < 0.65;
   const tpaErrors =
-    hadFoul || (raw.miscued && legalPots === 0) || (isPotAttempt && legalPots === 0) || failedSafetyError
-      ? 1
-      : 0;
+    hadFoul || (raw.miscued && legalPots === 0) || (isPotAttempt && legalPots === 0) || failedSafetyError ? 1 : 0;
 
   const fluke = classifyFlukeShot({
     pre,

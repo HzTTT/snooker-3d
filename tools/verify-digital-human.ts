@@ -162,9 +162,9 @@ async function run(): Promise<void> {
       () => {
         const s = (window as any).__snooker;
         return (
-          s?.stage?.avatars?.isAssetLoaded?.() === true
-          && s?.stage?.referee?.isAssetLoaded?.() === true
-          && s?.diag?.()?.vrmaLoaded === true
+          s?.stage?.avatars?.isAssetLoaded?.() === true &&
+          s?.stage?.referee?.isAssetLoaded?.() === true &&
+          s?.diag?.()?.vrmaLoaded === true
         );
       },
       { timeout: 30000, polling: 100 },
@@ -283,7 +283,13 @@ async function run(): Promise<void> {
       .waitForFunction(
         () => {
           const d = (window as any).__snooker?.diag();
-          return d && d.turn === 1 && (d.avatarActivities?.['1'] === 'aiming' || d.avatarActivities?.['1'] === 'feathering' || d.avatarActivities?.['1'] === 'stroking');
+          return (
+            d &&
+            d.turn === 1 &&
+            (d.avatarActivities?.['1'] === 'aiming' ||
+              d.avatarActivities?.['1'] === 'feathering' ||
+              d.avatarActivities?.['1'] === 'stroking')
+          );
         },
         { timeout: 45000, polling: 100 },
       )
@@ -310,7 +316,7 @@ async function run(): Promise<void> {
       await renderInspectionShot(
         page,
         path.join(OUT_DIR, 'dh-player-aim-lean-high.png'),
-        [aimSnap.hips[0] + fx * 0.45 - fz * 1.4, aimSnap.hips[1] + 0.50, aimSnap.hips[2] + fz * 0.45 + fx * 1.4],
+        [aimSnap.hips[0] + fx * 0.45 - fz * 1.4, aimSnap.hips[1] + 0.5, aimSnap.hips[2] + fz * 0.45 + fx * 1.4],
         [aimSnap.hips[0] + fx * 0.25, aimSnap.hips[1] + 0.16, aimSnap.hips[2] + fz * 0.25],
         38,
       );
@@ -345,7 +351,7 @@ async function run(): Promise<void> {
     await renderInspectionShot(
       page,
       path.join(OUT_DIR, 'dh-referee-respot-high.png'),
-      [refAct.hips[0] - rx * 1.55 - rz * 1.10, refAct.head[1] + 0.35, refAct.hips[2] - rz * 1.55 + rx * 1.10],
+      [refAct.hips[0] - rx * 1.55 - rz * 1.1, refAct.head[1] + 0.35, refAct.hips[2] - rz * 1.55 + rx * 1.1],
       [refAct.hips[0] * 0.78, refAct.hips[1] + 0.12, refAct.hips[2] * 0.78],
       42,
     );
@@ -353,31 +359,37 @@ async function run(): Promise<void> {
       (window as any).__snooker.cancelReferee();
     });
 
-    const tierMetrics: Record<string, { calls: number; triangles: number; programs: number; avgFrameMs: number; estFps: number }> = {};
+    const tierMetrics: Record<
+      string,
+      { calls: number; triangles: number; programs: number; avgFrameMs: number; estFps: number }
+    > = {};
     for (const qName of ['low', 'medium', 'high', 'ultra'] as const) {
       await page.evaluate((q) => {
         (window as any).__snooker.app.updateSettings({ quality: q });
       }, qName);
       await waitFrames(page, CDP_URL ? 20 : 8);
 
-      const sample = await page.evaluate(async (sampleCount) => {
-        const s = (window as any).__snooker;
-        const times: number[] = [];
-        for (let i = 0; i < sampleCount; i++) {
-          const t0 = performance.now();
-          await new Promise((r) => requestAnimationFrame(r));
-          times.push(performance.now() - t0);
-        }
-        const info = s.stage.engine.renderer.info;
-        const avg = times.reduce((a, b) => a + b, 0) / times.length;
-        return {
-          calls: info.render.calls,
-          triangles: info.render.triangles,
-          programs: info.programs?.length ?? 0,
-          avgFrameMs: Number(avg.toFixed(2)),
-          estFps: Number((1000 / Math.max(avg, 0.1)).toFixed(1)),
-        };
-      }, CDP_URL ? 30 : 6);
+      const sample = await page.evaluate(
+        async (sampleCount) => {
+          const s = (window as any).__snooker;
+          const times: number[] = [];
+          for (let i = 0; i < sampleCount; i++) {
+            const t0 = performance.now();
+            await new Promise((r) => requestAnimationFrame(r));
+            times.push(performance.now() - t0);
+          }
+          const info = s.stage.engine.renderer.info;
+          const avg = times.reduce((a, b) => a + b, 0) / times.length;
+          return {
+            calls: info.render.calls,
+            triangles: info.render.triangles,
+            programs: info.programs?.length ?? 0,
+            avgFrameMs: Number(avg.toFixed(2)),
+            estFps: Number((1000 / Math.max(avg, 0.1)).toFixed(1)),
+          };
+        },
+        CDP_URL ? 30 : 6,
+      );
       tierMetrics[qName] = sample;
       await page.screenshot({ path: path.join(OUT_DIR, `dh-tier-${qName}.png`) });
     }
@@ -402,7 +414,10 @@ async function run(): Promise<void> {
     });
     assert.equal(liveFacialCheck.playerHasMorphs, true, 'expected PlayerFaceMesh facial morph targets live');
     assert.equal(liveFacialCheck.refHasMorphs, true, 'expected RefereeFaceMesh facial morph targets live');
-    assert.ok(liveFacialCheck.playerMorphSum > 0.01 || liveFacialCheck.refMorphSum > 0.01, `expected active facial morph weights: ${JSON.stringify(liveFacialCheck)}`);
+    assert.ok(
+      liveFacialCheck.playerMorphSum > 0.01 || liveFacialCheck.refMorphSum > 0.01,
+      `expected active facial morph weights: ${JSON.stringify(liveFacialCheck)}`,
+    );
 
     assert.equal(errors.length, 0, `Runtime errors detected:\n${errors.join('\n')}`);
     assert.equal(webglWarnings.length, 0, `WebGL shader warnings detected:\n${webglWarnings.join('\n')}`);

@@ -155,12 +155,7 @@ export function isPointInSightlineCone(px: number, pz: number, sight: SightlineQ
   return false;
 }
 
-export function clampOutsideTable(
-  x: number,
-  z: number,
-  spec: TableSpec,
-  margin = 0.14,
-): [number, number] {
+export function clampOutsideTable(x: number, z: number, spec: TableSpec, margin = 0.14): [number, number] {
   const limX = ROOM_HX - ROOM_WALL_MARGIN;
   const limZ = ROOM_HZ - ROOM_WALL_MARGIN;
   let cx = clamp(Number.isFinite(x) ? x : 0, -limX, limX);
@@ -242,12 +237,12 @@ export class SmartZoneAllocator {
 
     const slotById = new Map<string, SmartSlot>(slots.map((s) => [s.id, s]));
     const hasSafePeripheralArmchair =
-      sight.active
-      && slots.some(
+      sight.active &&
+      slots.some(
         (s) =>
-          s.kind === 'armchair'
-          && !isPointInSightlineCone(s.x, s.z, sight)
-          && forwardPeripheralBonus(s.x, s.z, sight) > 0,
+          s.kind === 'armchair' &&
+          !isPointInSightlineCone(s.x, s.z, sight) &&
+          forwardPeripheralBonus(s.x, s.z, sight) > 0,
       );
     const unresolved: number[] = [];
 
@@ -258,30 +253,25 @@ export class SmartZoneAllocator {
       const keepArmchairPref = !sight.active || explicitPref === 'armchair' || hasSafePeripheralArmchair;
       const prevSlot = prevId ? slotById.get(prevId) : undefined;
       if (
-        prevSlot
-        && !usedIds.has(prevSlot.id)
-        && !isPointInSightlineCone(prevSlot.x, prevSlot.z, sight)
-        && (explicitPref === undefined || prevSlot.kind === prefKind)
+        prevSlot &&
+        !usedIds.has(prevSlot.id) &&
+        !isPointInSightlineCone(prevSlot.x, prevSlot.z, sight) &&
+        (explicitPref === undefined || prevSlot.kind === prefKind)
       ) {
         const prevPeriph = forwardPeripheralBonus(prevSlot.x, prevSlot.z, sight);
         const wantsPeripheralUpgrade =
-          sight.active
-          && prevPeriph <= 0
-          && slots.some((s) => {
+          sight.active &&
+          prevPeriph <= 0 &&
+          slots.some((s) => {
             if (usedIds.has(s.id) || isPointInSightlineCone(s.x, s.z, sight)) return false;
             if (forwardPeripheralBonus(s.x, s.z, sight) <= 0) return false;
             if (explicitPref !== undefined) return s.kind === explicitPref;
             return keepArmchairPref ? s.kind === 'armchair' : true;
           });
         const anySafePreferred =
-          !keepArmchairPref
-          || prevSlot.kind === prefKind
-          || !slots.some(
-            (s) =>
-              s.kind === prefKind
-              && !usedIds.has(s.id)
-              && !isPointInSightlineCone(s.x, s.z, sight),
-          );
+          !keepArmchairPref ||
+          prevSlot.kind === prefKind ||
+          !slots.some((s) => s.kind === prefKind && !usedIds.has(s.id) && !isPointInSightlineCone(s.x, s.z, sight));
         if (anySafePreferred && !wantsPeripheralUpgrade) {
           assigned.set(seat, prevSlot);
           usedIds.add(prevSlot.id);
@@ -298,8 +288,8 @@ export class SmartZoneAllocator {
       const prevSlotMem = prevId ? slotById.get(prevId) : undefined;
       const chairOrder = CHAIR_ORDER_BY_SEAT[seat % CHAIR_ORDER_BY_SEAT.length];
       const hasPeripheralChoice =
-        sight.active
-        && slots.some((s) => {
+        sight.active &&
+        slots.some((s) => {
           if (usedIds.has(s.id) || isPointInSightlineCone(s.x, s.z, sight)) return false;
           if (forwardPeripheralBonus(s.x, s.z, sight) <= 0) return false;
           return explicitPref === undefined || s.kind === explicitPref;

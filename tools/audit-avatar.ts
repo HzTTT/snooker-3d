@@ -59,9 +59,17 @@ function allBonesFinite(pose: SolvedAvatarPose): boolean {
     const q = pose.boneWorldQuat[name];
     const lq = pose.boneLocalQuat[name];
     if (
-      !Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z)
-      || !Number.isFinite(q.x) || !Number.isFinite(q.y) || !Number.isFinite(q.z) || !Number.isFinite(q.w)
-      || !Number.isFinite(lq.x) || !Number.isFinite(lq.y) || !Number.isFinite(lq.z) || !Number.isFinite(lq.w)
+      !Number.isFinite(p.x) ||
+      !Number.isFinite(p.y) ||
+      !Number.isFinite(p.z) ||
+      !Number.isFinite(q.x) ||
+      !Number.isFinite(q.y) ||
+      !Number.isFinite(q.z) ||
+      !Number.isFinite(q.w) ||
+      !Number.isFinite(lq.x) ||
+      !Number.isFinite(lq.y) ||
+      !Number.isFinite(lq.z) ||
+      !Number.isFinite(lq.w)
     ) {
       return false;
     }
@@ -118,7 +126,15 @@ const POSE_CASES: readonly PoseAuditCase[] = [
     id: 5,
     label: 'snooker12 feathering',
     spec: TABLE_SPECS.snooker12,
-    motion: makeMotion({ activity: 'feathering', aimCueX: -1.35, aimCueZ: 0, aimDirX: 1, aimDirZ: 0, aimEl: 0.04, pull: 0.09 }),
+    motion: makeMotion({
+      activity: 'feathering',
+      aimCueX: -1.35,
+      aimCueZ: 0,
+      aimDirX: 1,
+      aimDirZ: 0,
+      aimEl: 0.04,
+      pull: 0.09,
+    }),
     bareHand: true,
     isRest: false,
   },
@@ -126,7 +142,15 @@ const POSE_CASES: readonly PoseAuditCase[] = [
     id: 6,
     label: 'snooker12 stroking',
     spec: TABLE_SPECS.snooker12,
-    motion: makeMotion({ activity: 'stroking', aimCueX: -1.35, aimCueZ: 0, aimDirX: 1, aimDirZ: 0, aimEl: 0.04, pull: 0.16 }),
+    motion: makeMotion({
+      activity: 'stroking',
+      aimCueX: -1.35,
+      aimCueZ: 0,
+      aimDirX: 1,
+      aimDirZ: 0,
+      aimEl: 0.04,
+      pull: 0.16,
+    }),
     bareHand: true,
     isRest: false,
   },
@@ -331,11 +355,7 @@ function runAudit(): void {
       if (pose.spinePitchRad > maxRestSpinePitch) maxRestSpinePitch = pose.spinePitchRad;
     }
 
-    const rowOk =
-      finite
-      && !floorBad
-      && !tableClip
-      && (!c.bareHand || (bridgeErrMm <= 15 && gripErrMm <= 15));
+    const rowOk = finite && !floorBad && !tableClip && (!c.bareHand || (bridgeErrMm <= 15 && gripErrMm <= 15));
 
     console.log(
       [
@@ -422,7 +442,9 @@ function runAudit(): void {
   console.log(
     `  maxInterruptStepDeg   = ${maxInterruptStepDeg.toFixed(2)} deg (taunt->aim: ${stepTauntToAim.toFixed(2)}, aim->chalk: ${stepAimToChalk.toFixed(2)}, req: <= 15.00)`,
   );
-  console.log(`  3P SmartZone          = duplicateSlots:${duplicateSlots}, sightlineViolations:${sightlineViolations} (req: 0/0)`);
+  console.log(
+    `  3P SmartZone          = duplicateSlots:${duplicateSlots}, sightlineViolations:${sightlineViolations} (req: 0/0)`,
+  );
 
   const failures: string[] = [];
   if (floorViolations > 0) failures.push(`floorViolations=${floorViolations}`);
@@ -432,7 +454,9 @@ function runAudit(): void {
   if (maxBareHandGripErrMm > 15) failures.push(`bareHandGripErrMm=${maxBareHandGripErrMm.toFixed(2)}`);
   if (chalkTipErrMm > 36) failures.push(`chalkTipErrMm=${chalkTipErrMm.toFixed(2)}`);
   if (!(maxRestSpinePitch < minBareHandSpinePitch - 0.22)) {
-    failures.push(`restSpinePitch=${maxRestSpinePitch.toFixed(3)} not < bare=${minBareHandSpinePitch.toFixed(3)} - 0.22`);
+    failures.push(
+      `restSpinePitch=${maxRestSpinePitch.toFixed(3)} not < bare=${minBareHandSpinePitch.toFixed(3)} - 0.22`,
+    );
   }
   if (maxInterruptStepDeg > 15) failures.push(`maxInterruptStepDeg=${maxInterruptStepDeg.toFixed(2)}`);
   if (duplicateSlots > 0) failures.push(`duplicateSlots=${duplicateSlots}`);

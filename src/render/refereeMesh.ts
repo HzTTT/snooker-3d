@@ -1,21 +1,14 @@
 import * as THREE from 'three';
 
 import { BED_HEIGHT } from '../../shared/constants.ts';
-import type { TriangleStyle } from '../game/refereeQueue.ts';
+import type { TriangleStyle } from '../../shared/renderTypes.ts';
 import { HUMANOID_BONES, HUMANOID_PARENTS } from './humanoidSkeleton.ts';
 import type { HumanoidBoneName } from './humanoidSkeleton.ts';
-import {
-  applyBayerDitherShader,
-  shouldAvatarCastShadow,
-} from './avatarMesh.ts';
+import { applyBayerDitherShader, shouldAvatarCastShadow } from './avatarMesh.ts';
 import type { BayerFadeUniforms } from './avatarMesh.ts';
 import type { MaterialTier, QualityName } from './engine.ts';
 import { SHADOW_FADE_CUTOFF } from './kinematicsMath.ts';
-import {
-  REFEREE_MODEL_URL,
-  loadRiggedReferee,
-  parseRefereeGlbBuffer,
-} from './refereeAssets.ts';
+import { REFEREE_MODEL_URL, loadRiggedReferee, parseRefereeGlbBuffer } from './refereeAssets.ts';
 import type { PbrTextureBundle, RiggedRefereeAsset } from './refereeAssets.ts';
 import { SpringBoneSolver } from './refereeKinematics.ts';
 import type { SolvedRefereePose } from './refereeKinematics.ts';
@@ -44,20 +37,149 @@ interface MatSpec {
 }
 
 const REFEREE_MAT_SPECS: Readonly<Record<string, MatSpec>> = {
-  waistcoat: { color: 0x222630, texturedColor: 0xffffff, roughness: 0.82, metalness: 0.0, sheen: 0.48, sheenColor: 0x626b80, sheenRoughness: 0.56, shininess: 22, envMapIntensity: 0.30 },
-  lapel: { color: 0x101218, texturedColor: 0x303440, roughness: 0.34, metalness: 0.06, sheen: 0.42, sheenColor: 0x6b7488, sheenRoughness: 0.34, shininess: 52, envMapIntensity: 0.48 },
-  blouse: { color: 0xe6e2da, texturedColor: 0xe2ded6, roughness: 0.84, metalness: 0.0, sheen: 0.10, sheenColor: 0xe8e4dc, sheenRoughness: 0.78, shininess: 14, envMapIntensity: 0.18 },
-  collarTie: { color: 0xe6e2da, texturedColor: 0xffffff, roughness: 0.72, metalness: 0.0, sheen: 0.14, sheenColor: 0xe8e4dc, sheenRoughness: 0.62, shininess: 32, envMapIntensity: 0.24 },
-  bowtie: { color: 0x7c1524, texturedColor: 0x8e1b2c, roughness: 0.32, metalness: 0.06, sheen: 0.46, sheenColor: 0xd45a6c, sheenRoughness: 0.30, shininess: 56, envMapIntensity: 0.50 },
-  trousers: { color: 0x1c1e26, texturedColor: 0xffffff, roughness: 0.84, metalness: 0.0, sheen: 0.30, sheenColor: 0x525868, sheenRoughness: 0.64, shininess: 16, envMapIntensity: 0.24 },
-  shoes: { color: 0x121014, texturedColor: 0xffffff, roughness: 0.28, metalness: 0.06, clearcoat: 0.45, clearcoatRoughness: 0.22, shininess: 78, envMapIntensity: 0.62 },
-  glove: { color: 0xe4e0d8, texturedColor: 0xe6e2da, roughness: 0.86, metalness: 0.0, sheen: 0.14, sheenColor: 0xeae6de, sheenRoughness: 0.78, shininess: 12, envMapIntensity: 0.18 },
-  skin: { color: 0xedc1a3, texturedColor: 0xffffff, roughness: 0.60, metalness: 0.0, sheen: 0.20, sheenColor: 0xffcbb0, sheenRoughness: 0.72, shininess: 16, envMapIntensity: 0.24 },
-  lip: { color: 0xc95a62, texturedColor: 0xffffff, roughness: 0.40, metalness: 0.0, shininess: 40, envMapIntensity: 0.32 },
-  hair: { color: 0x241612, texturedColor: 0xffffff, roughness: 0.68, metalness: 0.0, sheen: 0.14, sheenColor: 0x6c4e3e, sheenRoughness: 0.62, shininess: 24, envMapIntensity: 0.24 },
-  eye: { color: 0xf6f5f0, texturedColor: 0xffffff, roughness: 0.12, metalness: 0.0, clearcoat: 0.78, clearcoatRoughness: 0.08, shininess: 96, envMapIntensity: 0.42 },
-  eyebrow: { color: 0x241612, texturedColor: 0x3b2a22, roughness: 0.70, metalness: 0.0, shininess: 14, envMapIntensity: 0.20 },
-  eyelash: { color: 0x16100e, texturedColor: 0x221815, roughness: 0.60, metalness: 0.0, shininess: 18, envMapIntensity: 0.20 },
+  waistcoat: {
+    color: 0x222630,
+    texturedColor: 0xffffff,
+    roughness: 0.82,
+    metalness: 0.0,
+    sheen: 0.48,
+    sheenColor: 0x626b80,
+    sheenRoughness: 0.56,
+    shininess: 22,
+    envMapIntensity: 0.3,
+  },
+  lapel: {
+    color: 0x101218,
+    texturedColor: 0x303440,
+    roughness: 0.34,
+    metalness: 0.06,
+    sheen: 0.42,
+    sheenColor: 0x6b7488,
+    sheenRoughness: 0.34,
+    shininess: 52,
+    envMapIntensity: 0.48,
+  },
+  blouse: {
+    color: 0xe6e2da,
+    texturedColor: 0xe2ded6,
+    roughness: 0.84,
+    metalness: 0.0,
+    sheen: 0.1,
+    sheenColor: 0xe8e4dc,
+    sheenRoughness: 0.78,
+    shininess: 14,
+    envMapIntensity: 0.18,
+  },
+  collarTie: {
+    color: 0xe6e2da,
+    texturedColor: 0xffffff,
+    roughness: 0.72,
+    metalness: 0.0,
+    sheen: 0.14,
+    sheenColor: 0xe8e4dc,
+    sheenRoughness: 0.62,
+    shininess: 32,
+    envMapIntensity: 0.24,
+  },
+  bowtie: {
+    color: 0x7c1524,
+    texturedColor: 0x8e1b2c,
+    roughness: 0.32,
+    metalness: 0.06,
+    sheen: 0.46,
+    sheenColor: 0xd45a6c,
+    sheenRoughness: 0.3,
+    shininess: 56,
+    envMapIntensity: 0.5,
+  },
+  trousers: {
+    color: 0x1c1e26,
+    texturedColor: 0xffffff,
+    roughness: 0.84,
+    metalness: 0.0,
+    sheen: 0.3,
+    sheenColor: 0x525868,
+    sheenRoughness: 0.64,
+    shininess: 16,
+    envMapIntensity: 0.24,
+  },
+  shoes: {
+    color: 0x121014,
+    texturedColor: 0xffffff,
+    roughness: 0.28,
+    metalness: 0.06,
+    clearcoat: 0.45,
+    clearcoatRoughness: 0.22,
+    shininess: 78,
+    envMapIntensity: 0.62,
+  },
+  glove: {
+    color: 0xe4e0d8,
+    texturedColor: 0xe6e2da,
+    roughness: 0.86,
+    metalness: 0.0,
+    sheen: 0.14,
+    sheenColor: 0xeae6de,
+    sheenRoughness: 0.78,
+    shininess: 12,
+    envMapIntensity: 0.18,
+  },
+  skin: {
+    color: 0xedc1a3,
+    texturedColor: 0xffffff,
+    roughness: 0.6,
+    metalness: 0.0,
+    sheen: 0.2,
+    sheenColor: 0xffcbb0,
+    sheenRoughness: 0.72,
+    shininess: 16,
+    envMapIntensity: 0.24,
+  },
+  lip: {
+    color: 0xc95a62,
+    texturedColor: 0xffffff,
+    roughness: 0.4,
+    metalness: 0.0,
+    shininess: 40,
+    envMapIntensity: 0.32,
+  },
+  hair: {
+    color: 0x241612,
+    texturedColor: 0xffffff,
+    roughness: 0.68,
+    metalness: 0.0,
+    sheen: 0.14,
+    sheenColor: 0x6c4e3e,
+    sheenRoughness: 0.62,
+    shininess: 24,
+    envMapIntensity: 0.24,
+  },
+  eye: {
+    color: 0xf6f5f0,
+    texturedColor: 0xffffff,
+    roughness: 0.12,
+    metalness: 0.0,
+    clearcoat: 0.78,
+    clearcoatRoughness: 0.08,
+    shininess: 96,
+    envMapIntensity: 0.42,
+  },
+  eyebrow: {
+    color: 0x241612,
+    texturedColor: 0x3b2a22,
+    roughness: 0.7,
+    metalness: 0.0,
+    shininess: 14,
+    envMapIntensity: 0.2,
+  },
+  eyelash: {
+    color: 0x16100e,
+    texturedColor: 0x221815,
+    roughness: 0.6,
+    metalness: 0.0,
+    shininess: 18,
+    envMapIntensity: 0.2,
+  },
   eyeWhite: { color: 0xf6f5f0, roughness: 0.14, metalness: 0.0, shininess: 90, envMapIntensity: 0.72 },
   iris: { color: 0x39506b, roughness: 0.14, metalness: 0.0, shininess: 100, envMapIntensity: 0.78 },
   pupil: { color: 0x0a0a0c, roughness: 0.08, metalness: 0.0, shininess: 120, envMapIntensity: 0.82 },
@@ -81,21 +203,22 @@ function createRefereeMaterial(
 
   let mat: THREE.Material;
   if (tier === 'fast') {
-    mat = spec.metalness > 0.3 || (spec.shininess ?? 0) >= 34
-      ? new THREE.MeshPhongMaterial({
-          color,
-          map: textures?.map ?? null,
-          specular: spec.metalness > 0.3 ? 0xffeeb4 : 0x3a3a3e,
-          shininess: spec.shininess ?? 42,
-          alphaTest,
-          side,
-        })
-      : new THREE.MeshLambertMaterial({
-          color,
-          map: textures?.map ?? null,
-          alphaTest,
-          side,
-        });
+    mat =
+      spec.metalness > 0.3 || (spec.shininess ?? 0) >= 34
+        ? new THREE.MeshPhongMaterial({
+            color,
+            map: textures?.map ?? null,
+            specular: spec.metalness > 0.3 ? 0xffeeb4 : 0x3a3a3e,
+            shininess: spec.shininess ?? 42,
+            alphaTest,
+            side,
+          })
+        : new THREE.MeshLambertMaterial({
+            color,
+            map: textures?.map ?? null,
+            alphaTest,
+            side,
+          });
   } else if (tier === 'standard' || (spec.sheen === undefined && spec.clearcoat === undefined)) {
     mat = new THREE.MeshStandardMaterial({
       color,
@@ -198,8 +321,8 @@ function buildTriangleGeometry(style: TriangleStyle, ballR: number): THREE.Buffe
   } else {
     const rows = style === 'triangle15' ? 5 : 3;
     const apexX = -((rows - 1) * rowStep) * 0.5 - ballR * 1.45;
-    const baseX = ((rows - 1) * rowStep) * 0.5 + ballR * 1.35;
-    const halfLat = ((rows - 1) * pitch) * 0.5 + ballR * 1.45;
+    const baseX = (rows - 1) * rowStep * 0.5 + ballR * 1.35;
+    const halfLat = (rows - 1) * pitch * 0.5 + ballR * 1.45;
     verts = [
       [apexX, 0],
       [baseX, -halfLat],
@@ -270,11 +393,7 @@ export class RefereeView {
   private shadowSalt = 0;
   private disposed = false;
 
-  constructor(
-    tier: MaterialTier = 'physical',
-    _textureScale: 0.5 | 1 = 1,
-    quality: QualityName = 'high',
-  ) {
+  constructor(tier: MaterialTier = 'physical', _textureScale: 0.5 | 1 = 1, quality: QualityName = 'high') {
     this.group.name = 'referee';
     this.group.visible = false;
     this.tier = tier;
@@ -456,7 +575,10 @@ export class RefereeView {
         }
       }
 
-      const applyExpr = (list: readonly { mesh: THREE.SkinnedMesh; index: number; weight: number }[], val: number): void => {
+      const applyExpr = (
+        list: readonly { mesh: THREE.SkinnedMesh; index: number; weight: number }[],
+        val: number,
+      ): void => {
         for (const b of list) {
           if (b.mesh.morphTargetInfluences && b.index < b.mesh.morphTargetInfluences.length) {
             b.mesh.morphTargetInfluences[b.index] = val * b.weight;
@@ -466,7 +588,9 @@ export class RefereeView {
       applyExpr(this.asset.expressions.blink, pose.expressions.blink);
       applyExpr(this.asset.expressions.smile, pose.expressions.smile);
       applyExpr(this.asset.expressions.attentive, pose.expressions.attentive);
-      const exprExtra = pose.expressions as Partial<Record<'browDown' | 'cheekSquint' | 'blinkLeft' | 'blinkRight' | 'jawOpen', number>>;
+      const exprExtra = pose.expressions as Partial<
+        Record<'browDown' | 'cheekSquint' | 'blinkLeft' | 'blinkRight' | 'jawOpen', number>
+      >;
       if (exprExtra.browDown !== undefined) applyExpr(this.asset.expressions.browDown, exprExtra.browDown);
       if (exprExtra.cheekSquint !== undefined) applyExpr(this.asset.expressions.cheekSquint, exprExtra.cheekSquint);
       if (exprExtra.blinkLeft !== undefined) applyExpr(this.asset.expressions.blinkLeft, exprExtra.blinkLeft);
@@ -495,12 +619,12 @@ export class RefereeView {
     const lh = pose.boneWorldPos.leftHand;
     const rh = pose.boneWorldPos.rightHand;
     const raw =
-      Math.round(r.x * 50) * 73856093
-      ^ Math.round(r.z * 50) * 19349663
-      ^ Math.round(h.x * 50) * 83492791
-      ^ Math.round((lh.x + rh.x) * 50) * 2971215073
-      ^ (pose.triangleProp.visible ? 131071 : 0);
-    this.shadowSalt = this.effectiveCastShadow ? (raw >>> 0) || 1 : 0;
+      (Math.round(r.x * 50) * 73856093) ^
+      (Math.round(r.z * 50) * 19349663) ^
+      (Math.round(h.x * 50) * 83492791) ^
+      (Math.round((lh.x + rh.x) * 50) * 2971215073) ^
+      (pose.triangleProp.visible ? 131071 : 0);
+    this.shadowSalt = this.effectiveCastShadow ? raw >>> 0 || 1 : 0;
   }
 
   getBoneWorldPosition(name: HumanoidBoneName, out = new THREE.Vector3()): THREE.Vector3 | null {

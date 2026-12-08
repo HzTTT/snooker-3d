@@ -247,9 +247,7 @@ export class ChalkHud {
     if (!helpEl || helpEl.classList.contains('hidden')) return;
 
     const kbdText = this.lastTouchUi ? '巧粉' : 'T';
-    const descText = this.lastTouchUi
-      ? '点击擦粉，节奏再点或划动按钮加速'
-      : '擦巧粉（节奏再按加速，拉杆或移动即取消）';
+    const descText = this.lastTouchUi ? '点击擦粉，节奏再点或划动按钮加速' : '擦巧粉（节奏再按加速，拉杆或移动即取消）';
 
     const existingKbd = helpEl.querySelector<HTMLElement>('[data-chalk-help]');
     if (existingKbd) {
@@ -289,8 +287,7 @@ export class ChalkHud {
     if (btn) {
       try {
         btn.setPointerCapture(ev.pointerId);
-      } catch {
-      }
+      } catch {}
     }
   }
 
@@ -311,8 +308,7 @@ export class ChalkHud {
     if (btn && btn.hasPointerCapture(ev.pointerId)) {
       try {
         btn.releasePointerCapture(ev.pointerId);
-      } catch {
-      }
+      } catch {}
     }
     if (this.scrubDragged) {
       this.suppressClickUntil = performance.now() + CLICK_SUPPRESS_MS;

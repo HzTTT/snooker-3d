@@ -1,3 +1,4 @@
+import { stripAsciiControlChars } from '../branded.ts';
 import { NAME_MAX } from '../constants.ts';
 import { createDefaultSportsmanship } from '../etiquette.ts';
 import { MEME_USERNAMES } from '../memeNames.ts';
@@ -28,7 +29,6 @@ import type {
 } from './types.ts';
 
 const UTF8_ENCODER = new TextEncoder();
-const CONTROL_CHARS_GLOBAL = /[\u0000-\u001f\u007f]/g;
 
 const RANDOM_USERNAME_MAX_ATTEMPTS = 16;
 
@@ -44,7 +44,7 @@ function defaultRandomUnit(): number {
 
 export function normalizeUsername(raw: unknown): NormalizedUser | null {
   if (typeof raw !== 'string') return null;
-  const cleaned = raw.replace(CONTROL_CHARS_GLOBAL, '').trim().replace(/\s+/g, ' ');
+  const cleaned = stripAsciiControlChars(raw).trim().replace(/\s+/g, ' ');
   const length = Array.from(cleaned).length;
   if (length === 0 || length > NAME_MAX) return null;
   return {
@@ -99,7 +99,7 @@ export function userKeyToFileSlug(key: UserKey): string {
   return hex;
 }
 
-export function createEmptyDisciplineRating(rating = INITIAL_RATING): DisciplineRating {
+function createEmptyDisciplineRating(rating = INITIAL_RATING): DisciplineRating {
   return {
     rating,
     rd: INITIAL_RD,
@@ -111,21 +111,22 @@ export function createEmptyDisciplineRating(rating = INITIAL_RATING): Discipline
 
 export function createEmptyRatingBook(seedRating = INITIAL_RATING): RatingBook {
   const makeSide = (): Record<GameVariant, DisciplineRating> =>
-    Object.fromEntries(
-      GAME_VARIANTS.map((variant) => [variant, createEmptyDisciplineRating(seedRating)]),
-    ) as Record<GameVariant, DisciplineRating>;
+    Object.fromEntries(GAME_VARIANTS.map((variant) => [variant, createEmptyDisciplineRating(seedRating)])) as Record<
+      GameVariant,
+      DisciplineRating
+    >;
   return {
     online: makeSide(),
     ai: makeSide(),
   };
 }
 
-
 export function cloneRatingBook(book: RatingBook): RatingBook {
   const cloneSide = (side: Record<GameVariant, DisciplineRating>): Record<GameVariant, DisciplineRating> =>
-    Object.fromEntries(
-      GAME_VARIANTS.map((variant) => [variant, { ...side[variant] }]),
-    ) as Record<GameVariant, DisciplineRating>;
+    Object.fromEntries(GAME_VARIANTS.map((variant) => [variant, { ...side[variant] }])) as Record<
+      GameVariant,
+      DisciplineRating
+    >;
   return {
     online: cloneSide(book.online),
     ai: cloneSide(book.ai),
@@ -148,7 +149,6 @@ export function createDefaultEconomy(): UserEconomy {
     activeTour: null,
   };
 }
-
 
 export function cloneEconomy(economy: UserEconomy): UserEconomy {
   const examBest: Partial<Record<ExamId, ExamBestRecord>> = {};
@@ -246,12 +246,7 @@ export function createDefaultProfile(normalized: NormalizedUser, now: number = D
   };
 }
 
-export function computeEloDelta(
-  playerRating: number,
-  opponentRating: number,
-  won: boolean,
-  kFactor = 32,
-): number {
+export function computeEloDelta(playerRating: number, opponentRating: number, won: boolean, kFactor = 32): number {
   const expected = 1 / (1 + 10 ** ((opponentRating - playerRating) / 400));
   const raw = Math.round(kFactor * ((won ? 1 : 0) - expected));
   if (won) {

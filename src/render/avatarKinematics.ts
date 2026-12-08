@@ -4,14 +4,11 @@ import { BED_HEIGHT } from '../../shared/constants.ts';
 import { CUE_LENGTH } from '../../shared/cue.ts';
 import { evaluateSmokePhase } from '../../shared/disruption.ts';
 import type { TableSpec } from '../../shared/variants.ts';
-import type { ResolvedSeatMotion } from '../game/avatarMotion.ts';
+import type { ResolvedSeatMotion } from '../../shared/renderTypes.ts';
 import { computeBridgePlacement } from '../../shared/bridge.ts';
 import type { BridgePlacement } from '../../shared/bridge.ts';
 import { ARMCHAIR_SEAT_H, clampOutsideTable } from '../../shared/smartZones.ts';
-import {
-  createEmptySampledClipPose,
-  getActiveHumanoidClipLibrary,
-} from './animationRetarget.ts';
+import { createEmptySampledClipPose, getActiveHumanoidClipLibrary } from './animationRetarget.ts';
 import type { SampledClipPose } from './animationRetarget.ts';
 import { evaluateStanceMotionWarp } from './humanoidAnimator.ts';
 import type { FootLockLocomotionSolver } from './humanoidAnimator.ts';
@@ -25,7 +22,8 @@ export type { HumanoidBoneName };
 let _vrmaSampleBuf: SampledClipPose | null = null;
 const _vrmaEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 function getVrmaSampleBuf(): SampledClipPose {
-  return (_vrmaSampleBuf ??= createEmptySampledClipPose());
+  if (!_vrmaSampleBuf) _vrmaSampleBuf = createEmptySampledClipPose();
+  return _vrmaSampleBuf;
 }
 
 export const UPPER_BODY_MASK: ReadonlySet<HumanoidBoneName> = new Set<HumanoidBoneName>([
@@ -91,7 +89,7 @@ export const HUMANOID_LOCAL_OFFSETS: Readonly<Record<HumanoidBoneName, readonly 
   rightFoot: [0, AVATAR_DIMENSIONS.shinLen, 0],
 };
 
-export type PropSpaceId = 'aimSlide' | 'chalkUpright' | 'idleRest' | 'chairSide';
+type PropSpaceId = 'aimSlide' | 'chalkUpright' | 'idleRest' | 'chairSide';
 
 export interface PropSpaceWeights {
   readonly aimSlide: number;
@@ -100,7 +98,7 @@ export interface PropSpaceWeights {
   readonly chairSide: number;
 }
 
-export interface SolvedPropTransform {
+interface SolvedPropTransform {
   readonly pos: THREE.Vector3;
   readonly quat: THREE.Quaternion;
   readonly visible: boolean;
@@ -153,9 +151,7 @@ const MOUTH_SOCKET_LOCAL_QUAT = new THREE.Quaternion().setFromUnitVectors(
   new THREE.Vector3(0.28, -0.06, 0.96).normalize(),
 );
 const HAND_CIG_LOCAL_POS = new THREE.Vector3(-0.012, 0.072, 0.016);
-const HAND_CIG_LOCAL_QUAT = new THREE.Quaternion().setFromEuler(
-  new THREE.Euler(Math.PI * 0.44, -0.18, 0.25),
-);
+const HAND_CIG_LOCAL_QUAT = new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI * 0.44, -0.18, 0.25));
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 
 function computeCigaretteTransforms(
@@ -513,9 +509,7 @@ function solveTorsoChain(
     .add(chestPos);
   const leftShoulderQuat = chestQuat.clone();
   const rightShoulderQuat = chestQuat.clone();
-  const leftUpperArmPos = new THREE.Vector3(CLAVICLE_LEN, 0, 0)
-    .applyQuaternion(leftShoulderQuat)
-    .add(leftShoulderPos);
+  const leftUpperArmPos = new THREE.Vector3(CLAVICLE_LEN, 0, 0).applyQuaternion(leftShoulderQuat).add(leftShoulderPos);
   const rightUpperArmPos = new THREE.Vector3(-CLAVICLE_LEN, 0, 0)
     .applyQuaternion(rightShoulderQuat)
     .add(rightShoulderPos);
@@ -549,9 +543,7 @@ function applyClavicleAdjustment(
   _tmpEuler.set(0, -sign * protractionRad, sign * elevationRad, 'YXZ');
   const localQ = _tmpQ1.setFromEuler(_tmpEuler);
   const shoulderQuat = chestQuat.clone().multiply(localQ).normalize();
-  const upperArmPos = new THREE.Vector3(sign * CLAVICLE_LEN, 0, 0)
-    .applyQuaternion(shoulderQuat)
-    .add(shoulderPos);
+  const upperArmPos = new THREE.Vector3(sign * CLAVICLE_LEN, 0, 0).applyQuaternion(shoulderQuat).add(shoulderPos);
   return { shoulderQuat, upperArmPos };
 }
 
@@ -560,7 +552,7 @@ export interface AvatarGazeOverride {
   readonly eyeTarget: THREE.Vector3;
 }
 
-export function solvePendulumRightArm(
+function solvePendulumRightArm(
   shoulderPos: THREE.Vector3,
   neutralGripPos: THREE.Vector3,
   liveGripPos: THREE.Vector3,
@@ -585,9 +577,10 @@ export function solvePendulumRightArm(
   );
   const toNeutralElbow = neutralIk.mid.clone().sub(shoulderPos);
   toNeutralElbow.addScaledVector(cueRight, -toNeutralElbow.dot(cueRight));
-  const pendulumPole = toNeutralElbow.lengthSq() > 1e-6
-    ? toNeutralElbow.normalize().multiplyScalar(0.82).addScaledVector(planeUp, 0.18).normalize()
-    : planeUp;
+  const pendulumPole =
+    toNeutralElbow.lengthSq() > 1e-6
+      ? toNeutralElbow.normalize().multiplyScalar(0.82).addScaledVector(planeUp, 0.18).normalize()
+      : planeUp;
   pendulumPole.addScaledVector(cueRight, -pendulumPole.dot(cueRight)).normalize();
 
   const ik = solveTwoBoneIK(
@@ -606,7 +599,8 @@ export function solvePendulumRightArm(
   const lowerArmQuat = quatFromYAndHintX(lowerDir, cueLeft);
 
   const wristPitch = clamp(wristCockRad !== 0 ? wristCockRad : pull * 0.26, -0.22, 0.16);
-  const handAxis = cueDir.clone()
+  const handAxis = cueDir
+    .clone()
     .multiplyScalar(0.78)
     .addScaledVector(WORLD_UP, -0.58 + wristPitch)
     .normalize();
@@ -621,7 +615,7 @@ export function solvePendulumRightArm(
   };
 }
 
-export function solveArmQuaternions(
+function solveArmQuaternions(
   shoulderPos: THREE.Vector3,
   targetPos: THREE.Vector3,
   poleHint: THREE.Vector3,
@@ -682,13 +676,7 @@ function solveLegQuaternions(
   footPos: THREE.Vector3;
   footQuat: THREE.Quaternion;
 } {
-  const ik = solveTwoBoneIK(
-    hipPos,
-    anklePos,
-    AVATAR_DIMENSIONS.thighLen,
-    AVATAR_DIMENSIONS.shinLen,
-    kneePoleHint,
-  );
+  const ik = solveTwoBoneIK(hipPos, anklePos, AVATAR_DIMENSIONS.thighLen, AVATAR_DIMENSIONS.shinLen, kneePoleHint);
   const thighDir = ik.mid.clone().sub(hipPos).normalize();
   const shinDir = ik.end.clone().sub(ik.mid).normalize();
 
@@ -748,14 +736,7 @@ function solveLegClearOfTable(
       .clone()
       .add(new THREE.Vector3(nx * 1.4, 0, nz * 1.4))
       .normalize();
-    curAnkle = clampFootToLegReach(
-      hipPos,
-      curAnkle.x + nx * push,
-      curAnkle.z + nz * push,
-      curAnkle.y,
-      spec,
-      0.10,
-    );
+    curAnkle = clampFootToLegReach(hipPos, curAnkle.x + nx * push, curAnkle.z + nz * push, curAnkle.y, spec, 0.1);
     leg = solveLegQuaternions(hipPos, curAnkle, curPole, bodyRightX, footFwdXZ);
   }
   return leg;
@@ -771,9 +752,7 @@ function applyProceduralLookAt(
 ): void {
   const chestQuat = boneWorldQuat.chest;
   const neckPos = boneWorldPos.neck;
-  const headEstPos = new THREE.Vector3(0, AVATAR_DIMENSIONS.neckLen + 0.08, 0)
-    .applyQuaternion(chestQuat)
-    .add(neckPos);
+  const headEstPos = new THREE.Vector3(0, AVATAR_DIMENSIONS.neckLen + 0.08, 0).applyQuaternion(chestQuat).add(neckPos);
 
   const baseFrame = chestQuat.clone();
   if (Math.abs(baseNeckPitch) > 1e-6) {
@@ -843,10 +822,7 @@ export function solveAvatarKinematics(
   locomotionSolver?: FootLockLocomotionSolver | null,
   gazeOverride?: AvatarGazeOverride | null,
 ): SolvedAvatarPose {
-  const isShooting =
-    motion.activity === 'aiming'
-    || motion.activity === 'feathering'
-    || motion.activity === 'stroking';
+  const isShooting = motion.activity === 'aiming' || motion.activity === 'feathering' || motion.activity === 'stroking';
   const isChalking = motion.activity === 'chalking';
   const isSeated = motion.activity === 'seated';
   const isWalking = motion.activity === 'walking';
@@ -873,7 +849,7 @@ export function solveAvatarKinematics(
 
   let targetPropSpace: PropSpaceId = 'idleRest';
   let cueRoll = 0;
-  let cueVisible = true;
+  const cueVisible = true;
   let cigSpaceWeightHand = 0;
   let cigEmberPulseBoost = 0;
 
@@ -892,8 +868,8 @@ export function solveAvatarKinematics(
     gazePoint = aimCueTip.clone().addScaledVector(aimCueDir, 1.45);
 
     const bp =
-      bridge
-      ?? computeBridgePlacement({
+      bridge ??
+      computeBridgePlacement({
         cueX: motion.aimCueX,
         cueZ: motion.aimCueZ,
         dx: ax,
@@ -911,20 +887,22 @@ export function solveAvatarKinematics(
     const clipLib = getActiveHumanoidClipLibrary();
     let vrmaShotPitchDelta = 0;
     if (clipLib) {
-      const clipName = (motion.standUpChestLead ?? 0) > 0.02
-        ? 'stand_up_staggered'
-        : motion.activity === 'stroking'
-          ? 'deliver_stroke'
-          : motion.activity === 'feathering'
-            ? 'feather_stroke'
-            : 'step_into_stance';
+      const clipName =
+        (motion.standUpChestLead ?? 0) > 0.02
+          ? 'stand_up_staggered'
+          : motion.activity === 'stroking'
+            ? 'deliver_stroke'
+            : motion.activity === 'feathering'
+              ? 'feather_stroke'
+              : 'step_into_stance';
       const clipData = clipLib.get(clipName);
       if (clipData) {
-        const tSample = clipName === 'stand_up_staggered'
-          ? clamp(motion.standUpChestLead ?? 0, 0, 1) * clipData.duration
-          : clipName === 'step_into_stance'
-            ? clipData.duration
-            : motion.idleClock;
+        const tSample =
+          clipName === 'stand_up_staggered'
+            ? clamp(motion.standUpChestLead ?? 0, 0, 1) * clipData.duration
+            : clipName === 'step_into_stance'
+              ? clipData.duration
+              : motion.idleClock;
         const sampleBuf = getVrmaSampleBuf();
         if (clipLib.sampleClip(clipName, tSample, sampleBuf)) {
           _vrmaEuler.setFromQuaternion(sampleBuf.boneLocalQuat.chest, 'YXZ');
@@ -952,25 +930,14 @@ export function solveAvatarKinematics(
         0.16,
       );
       const horizToBridge = Math.hypot(bridgeTarget.x - hx, bridgeTarget.z - hz);
-      let hipsY = clamp(-0.01 - 0.12 * Math.max(0, horizToBridge - 0.74), -0.10, 0.01);
-      let spinePitch = clamp(
-        0.84 + 0.42 * (horizToBridge - 0.74) - 0.26 * clamp(motion.aimEl, 0, 0.35),
-        0.74,
-        1.10,
-      );
+      let hipsY = clamp(-0.01 - 0.12 * Math.max(0, horizToBridge - 0.74), -0.1, 0.01);
+      let spinePitch = clamp(0.84 + 0.42 * (horizToBridge - 0.74) - 0.26 * clamp(motion.aimEl, 0, 0.35), 0.74, 1.1);
       let leftProtract = 0.14;
       let rightProtract = 0.06;
       const stanceTurn = 0.44;
 
       const hipsQuat = quatFromYAndHintZ(WORLD_UP, yawToBasis(aimYaw + 0.24).fwd);
-      let torso = solveTorsoChain(
-        new THREE.Vector3(hx, hipsY, hz),
-        hipsQuat,
-        spinePitch,
-        stanceTurn,
-        0,
-        aimFwd,
-      );
+      let torso = solveTorsoChain(new THREE.Vector3(hx, hipsY, hz), hipsQuat, spinePitch, stanceTurn, 0, aimFwd);
       let leftClav = applyClavicleAdjustment(torso.chestQuat, torso.leftShoulderPos, true, -0.05, leftProtract);
       let rightClav = applyClavicleAdjustment(torso.chestQuat, torso.rightShoulderPos, false, 0.04, rightProtract);
 
@@ -985,10 +952,10 @@ export function solveAvatarKinematics(
           neutralGripDist,
           MAX_ARM_LEN - 0.012,
         );
-        if (distL <= MAX_ARM_LEN - 0.010 && gripCheck.reachable) break;
+        if (distL <= MAX_ARM_LEN - 0.01 && gripCheck.reachable) break;
 
-        if (distL > MAX_ARM_LEN - 0.010) {
-          spinePitch = Math.min(1.20, spinePitch + 0.07);
+        if (distL > MAX_ARM_LEN - 0.01) {
+          spinePitch = Math.min(1.2, spinePitch + 0.07);
           leftProtract = Math.min(0.36, leftProtract + 0.07);
           hipsY = Math.max(-0.16, hipsY - 0.028);
           const pullFrac = Math.min(0.12, distL - (MAX_ARM_LEN - 0.018));
@@ -996,16 +963,11 @@ export function solveAvatarKinematics(
           const toBz = bridgeTarget.z - hz;
           const bLen = Math.hypot(toBx, toBz);
           if (bLen > 1e-4) {
-            [hx, hz] = clampOutsideTable(
-              hx + (toBx / bLen) * pullFrac,
-              hz + (toBz / bLen) * pullFrac,
-              spec,
-              0.15,
-            );
+            [hx, hz] = clampOutsideTable(hx + (toBx / bLen) * pullFrac, hz + (toBz / bLen) * pullFrac, spec, 0.15);
           }
         }
         if (!gripCheck.reachable) {
-          rightProtract = Math.min(0.30, rightProtract + 0.07);
+          rightProtract = Math.min(0.3, rightProtract + 0.07);
           const toGx = gripCheck.point.x - hx;
           const toGz = gripCheck.point.z - hz;
           const gLen = Math.hypot(toGx, toGz);
@@ -1016,14 +978,7 @@ export function solveAvatarKinematics(
           }
         }
 
-        torso = solveTorsoChain(
-          new THREE.Vector3(hx, hipsY, hz),
-          hipsQuat,
-          spinePitch,
-          stanceTurn,
-          0,
-          aimFwd,
-        );
+        torso = solveTorsoChain(new THREE.Vector3(hx, hipsY, hz), hipsQuat, spinePitch, stanceTurn, 0, aimFwd);
         leftClav = applyClavicleAdjustment(torso.chestQuat, torso.leftShoulderPos, true, -0.05, leftProtract);
         rightClav = applyClavicleAdjustment(torso.chestQuat, torso.rightShoulderPos, false, 0.04, rightProtract);
       }
@@ -1031,10 +986,11 @@ export function solveAvatarKinematics(
       const standChestLead = clamp(motion.standUpChestLead ?? 0, 0, 1);
       const standHipLead = clamp(motion.standUpHipLead ?? 0, 0, 1);
       const standCueLead = clamp(motion.standUpCueLead ?? 0, 0, 1);
-      const movingHoldBreath = motion.activity === 'stroking'
-        ? 0
-        : Math.sin(motion.idleClock * 1.55) * 0.004;
-      const effectiveSpinePitch = Math.max(0.18, spinePitch * (1 - standChestLead * 0.65) + movingHoldBreath + vrmaShotPitchDelta);
+      const movingHoldBreath = motion.activity === 'stroking' ? 0 : Math.sin(motion.idleClock * 1.55) * 0.004;
+      const effectiveSpinePitch = Math.max(
+        0.18,
+        spinePitch * (1 - standChestLead * 0.65) + movingHoldBreath + vrmaShotPitchDelta,
+      );
       const effectiveHipsY = hipsY + standHipLead * 0.065;
       if (standHipLead > 1e-4) {
         const warped = evaluateStanceMotionWarp({
@@ -1058,14 +1014,20 @@ export function solveAvatarKinematics(
         0,
         aimFwd,
       );
-      leftClav = applyClavicleAdjustment(torso.chestQuat, torso.leftShoulderPos, true, -0.05 + standCueLead * 0.12, leftProtract * (1 - standCueLead * 0.4));
+      leftClav = applyClavicleAdjustment(
+        torso.chestQuat,
+        torso.leftShoulderPos,
+        true,
+        -0.05 + standCueLead * 0.12,
+        leftProtract * (1 - standCueLead * 0.4),
+      );
 
       const subtleScapula = clamp(motion.pull * 0.16, -0.04, 0.07);
       rightClav = applyClavicleAdjustment(
         torso.chestQuat,
         torso.rightShoulderPos,
         false,
-        0.04 + clamp(motion.pull * 0.06, -0.02, 0.03) + standCueLead * 0.10,
+        0.04 + clamp(motion.pull * 0.06, -0.02, 0.03) + standCueLead * 0.1,
         rightProtract - subtleScapula,
       );
 
@@ -1088,12 +1050,14 @@ export function solveAvatarKinematics(
         MAX_ARM_LEN - 0.004,
       );
       const handLiftOffset = Math.max(standCueLead * 0.09, clamp(motion.handLift ?? 0, 0, 0.16));
-      const gripTarget = liveGripCheck.point.clone().addScaledVector(WORLD_UP, Math.max(standCueLead * 0.10, cueLiftAmount * 0.72));
+      const gripTarget = liveGripCheck.point
+        .clone()
+        .addScaledVector(WORLD_UP, Math.max(standCueLead * 0.1, cueLiftAmount * 0.72));
       const bridgeLiftTarget = bridgeTarget.clone().addScaledVector(WORLD_UP, handLiftOffset);
 
       rootPos = new THREE.Vector3(hx, effectiveHipsY, hz);
       const standHeadLag = clamp(motion.standUpHeadLag ?? 0, 0, 1);
-      baseNeckPitch = -clamp(effectiveSpinePitch * 0.42, 0.20, 0.48) * (1 - standHeadLag * 0.45);
+      baseNeckPitch = -clamp(effectiveSpinePitch * 0.42, 0.2, 0.48) * (1 - standHeadLag * 0.45);
 
       boneWorldPos.hips = rootPos.clone();
       boneWorldQuat.hips = hipsQuat;
@@ -1112,7 +1076,11 @@ export function solveAvatarKinematics(
       boneWorldQuat.rightShoulder = rightClav.shoulderQuat;
       boneWorldPos.rightUpperArm = rightClav.upperArmPos;
 
-      const leftElbowPole = aimLeft.clone().multiplyScalar(0.75).addScaledVector(aimFwd, -0.45).addScaledVector(WORLD_UP, -0.22);
+      const leftElbowPole = aimLeft
+        .clone()
+        .multiplyScalar(0.75)
+        .addScaledVector(aimFwd, -0.45)
+        .addScaledVector(WORLD_UP, -0.22);
       const leftBridgeHint = aimFwd.clone().multiplyScalar(0.85).addScaledVector(WORLD_UP, -0.35).normalize();
       const leftArm = solveArmQuaternions(leftClav.upperArmPos, bridgeLiftTarget, leftElbowPole, leftBridgeHint);
       const rightArm = solvePendulumRightArm(
@@ -1138,17 +1106,19 @@ export function solveAvatarKinematics(
       boneWorldQuat.rightHand = rightArm.handQuat;
 
       const leftHipPos = new THREE.Vector3(AVATAR_DIMENSIONS.hipHalfWidth, 0, 0).applyQuaternion(hipsQuat).add(rootPos);
-      const rightHipPos = new THREE.Vector3(-AVATAR_DIMENSIONS.hipHalfWidth, 0, 0).applyQuaternion(hipsQuat).add(rootPos);
+      const rightHipPos = new THREE.Vector3(-AVATAR_DIMENSIONS.hipHalfWidth, 0, 0)
+        .applyQuaternion(hipsQuat)
+        .add(rootPos);
       boneWorldPos.leftUpperLeg = leftHipPos;
       boneWorldPos.rightUpperLeg = rightHipPos;
 
       const leftFootTarget = clampFootToLegReach(
         leftHipPos,
-        rootPos.x + aimFwd.x * 0.20 + aimLeft.x * 0.22,
-        rootPos.z + aimFwd.z * 0.20 + aimLeft.z * 0.22,
+        rootPos.x + aimFwd.x * 0.2 + aimLeft.x * 0.22,
+        rootPos.z + aimFwd.z * 0.2 + aimLeft.z * 0.22,
         ANKLE_Y,
         spec,
-        0.10,
+        0.1,
       );
       const rightFootTarget = clampFootToLegReach(
         rightHipPos,
@@ -1156,12 +1126,19 @@ export function solveAvatarKinematics(
         rootPos.z - aimFwd.z * 0.22 + aimRight.z * 0.18,
         ANKLE_Y,
         spec,
-        0.10,
+        0.1,
       );
 
       const hipsBasis = yawToBasis(aimYaw + 0.24);
       const leftLeg = solveLegClearOfTable(leftHipPos, leftFootTarget, aimFwd, hipsBasis.right, aimFwd, spec);
-      const rightLeg = solveLegClearOfTable(rightHipPos, rightFootTarget, hipsBasis.fwd, hipsBasis.right, hipsBasis.fwd, spec);
+      const rightLeg = solveLegClearOfTable(
+        rightHipPos,
+        rightFootTarget,
+        hipsBasis.fwd,
+        hipsBasis.right,
+        hipsBasis.fwd,
+        spec,
+      );
 
       boneWorldQuat.leftUpperLeg = leftLeg.upperLegQuat;
       boneWorldPos.leftLowerLeg = leftLeg.lowerLegPos;
@@ -1177,7 +1154,7 @@ export function solveAvatarKinematics(
     } else {
       restPropVisible = true;
       restPropSpider = bp.posture === 'rest-spider';
-      const minRestTipY = bp.surfaceY + (restPropSpider ? 0.060 : 0.038);
+      const minRestTipY = bp.surfaceY + (restPropSpider ? 0.06 : 0.038);
       restTipPos = new THREE.Vector3(bridgeTarget.x, Math.max(bridgeTarget.y, minRestTipY), bridgeTarget.z);
 
       const sAng = 0.08;
@@ -1186,10 +1163,10 @@ export function solveAvatarKinematics(
       const restEl = Math.max(0.06, motion.aimEl * 0.65);
       restDir = new THREE.Vector3(Math.cos(restEl) * rAx, -Math.sin(restEl), Math.cos(restEl) * rAz).normalize();
 
-      const buttAnchor = neutralCueTip.clone().addScaledVector(aimCueDir, -1.20);
+      const buttAnchor = neutralCueTip.clone().addScaledVector(aimCueDir, -1.2);
       let [hx, hz] = clampOutsideTable(
-        buttAnchor.x - ax * 0.14 + az * 0.20,
-        buttAnchor.z - az * 0.14 - ax * 0.20,
+        buttAnchor.x - ax * 0.14 + az * 0.2,
+        buttAnchor.z - az * 0.14 - ax * 0.2,
         spec,
         0.16,
       );
@@ -1198,7 +1175,7 @@ export function solveAvatarKinematics(
       const stanceTurn = 0.24;
       const hipsQuat = quatFromYAndHintZ(WORLD_UP, yawToBasis(aimYaw + 0.16).fwd);
       let torso = solveTorsoChain(new THREE.Vector3(hx, hipsY, hz), hipsQuat, spinePitch, stanceTurn, 0, aimFwd);
-      let leftClav = applyClavicleAdjustment(torso.chestQuat, torso.leftShoulderPos, true, 0.02, 0.10);
+      let leftClav = applyClavicleAdjustment(torso.chestQuat, torso.leftShoulderPos, true, 0.02, 0.1);
       let rightClav = applyClavicleAdjustment(torso.chestQuat, torso.rightShoulderPos, false, 0.08, 0.08);
 
       const maxRestGripS = REST_SHAFT_LEN - 0.06;
@@ -1222,12 +1199,18 @@ export function solveAvatarKinematics(
           MAX_ARM_LEN - 0.02,
         );
         if (lProj.reachable && rProj.reachable) break;
-        const targetMidX = (!lProj.reachable && !rProj.reachable)
-          ? (lProj.point.x + rProj.point.x) * 0.5
-          : !lProj.reachable ? lProj.point.x : rProj.point.x;
-        const targetMidZ = (!lProj.reachable && !rProj.reachable)
-          ? (lProj.point.z + rProj.point.z) * 0.5
-          : !lProj.reachable ? lProj.point.z : rProj.point.z;
+        const targetMidX =
+          !lProj.reachable && !rProj.reachable
+            ? (lProj.point.x + rProj.point.x) * 0.5
+            : !lProj.reachable
+              ? lProj.point.x
+              : rProj.point.x;
+        const targetMidZ =
+          !lProj.reachable && !rProj.reachable
+            ? (lProj.point.z + rProj.point.z) * 0.5
+            : !lProj.reachable
+              ? lProj.point.z
+              : rProj.point.z;
         const dxM = targetMidX - hx;
         const dzM = targetMidZ - hz;
         const lenM = Math.hypot(dxM, dzM);
@@ -1260,11 +1243,7 @@ export function solveAvatarKinematics(
       boneWorldQuat.rightShoulder = rightClav.shoulderQuat;
       boneWorldPos.rightUpperArm = rightClav.upperArmPos;
 
-      const prefRestS = clamp(
-        restTipPos.clone().sub(leftClav.upperArmPos).dot(restDir) + 0.16,
-        0.55,
-        maxRestGripS,
-      );
+      const prefRestS = clamp(restTipPos.clone().sub(leftClav.upperArmPos).dot(restDir) + 0.16, 0.55, maxRestGripS);
       const leftTarget = projectReachablePointOnRay(
         leftClav.upperArmPos,
         restTipPos,
@@ -1275,11 +1254,7 @@ export function solveAvatarKinematics(
         MAX_ARM_LEN - 0.015,
       ).point;
 
-      const prefCueS = clamp(
-        aimCueTip.clone().sub(rightClav.upperArmPos).dot(aimCueDir) + 0.12,
-        0.78,
-        1.42,
-      );
+      const prefCueS = clamp(aimCueTip.clone().sub(rightClav.upperArmPos).dot(aimCueDir) + 0.12, 0.78, 1.42);
       const rightTarget = projectReachablePointOnRay(
         rightClav.upperArmPos,
         aimCueTip,
@@ -1290,8 +1265,15 @@ export function solveAvatarKinematics(
         MAX_ARM_LEN - 0.015,
       ).point;
 
-      const leftElbowPole = aimLeft.clone().multiplyScalar(0.65).addScaledVector(aimFwd, -0.55).addScaledVector(WORLD_UP, -0.35);
-      const rightElbowPole = WORLD_UP.clone().multiplyScalar(0.85).addScaledVector(aimFwd, -0.45).addScaledVector(aimRight, 0.28);
+      const leftElbowPole = aimLeft
+        .clone()
+        .multiplyScalar(0.65)
+        .addScaledVector(aimFwd, -0.55)
+        .addScaledVector(WORLD_UP, -0.35);
+      const rightElbowPole = WORLD_UP.clone()
+        .multiplyScalar(0.85)
+        .addScaledVector(aimFwd, -0.45)
+        .addScaledVector(aimRight, 0.28);
 
       const leftArm = solveArmQuaternions(leftClav.upperArmPos, leftTarget, leftElbowPole, restDir);
       const rightArm = solveArmQuaternions(rightClav.upperArmPos, rightTarget, rightElbowPole, aimCueDir);
@@ -1309,7 +1291,9 @@ export function solveAvatarKinematics(
       boneWorldQuat.rightHand = rightArm.handQuat;
 
       const leftHipPos = new THREE.Vector3(AVATAR_DIMENSIONS.hipHalfWidth, 0, 0).applyQuaternion(hipsQuat).add(rootPos);
-      const rightHipPos = new THREE.Vector3(-AVATAR_DIMENSIONS.hipHalfWidth, 0, 0).applyQuaternion(hipsQuat).add(rootPos);
+      const rightHipPos = new THREE.Vector3(-AVATAR_DIMENSIONS.hipHalfWidth, 0, 0)
+        .applyQuaternion(hipsQuat)
+        .add(rootPos);
       boneWorldPos.leftUpperLeg = leftHipPos;
       boneWorldPos.rightUpperLeg = rightHipPos;
 
@@ -1319,7 +1303,7 @@ export function solveAvatarKinematics(
         rootPos.z + aimFwd.z * 0.14 + aimLeft.z * 0.18,
         ANKLE_Y,
         spec,
-        0.10,
+        0.1,
       );
       const rightFootTarget = clampFootToLegReach(
         rightHipPos,
@@ -1327,12 +1311,19 @@ export function solveAvatarKinematics(
         rootPos.z - aimFwd.z * 0.16 + aimRight.z * 0.16,
         ANKLE_Y,
         spec,
-        0.10,
+        0.1,
       );
 
       const hipsBasis = yawToBasis(aimYaw + 0.16);
       const leftLeg = solveLegClearOfTable(leftHipPos, leftFootTarget, aimFwd, hipsBasis.right, aimFwd, spec);
-      const rightLeg = solveLegClearOfTable(rightHipPos, rightFootTarget, hipsBasis.fwd, hipsBasis.right, hipsBasis.fwd, spec);
+      const rightLeg = solveLegClearOfTable(
+        rightHipPos,
+        rightFootTarget,
+        hipsBasis.fwd,
+        hipsBasis.right,
+        hipsBasis.fwd,
+        spec,
+      );
 
       boneWorldQuat.leftUpperLeg = leftLeg.upperLegQuat;
       boneWorldPos.leftLowerLeg = leftLeg.lowerLegPos;
@@ -1362,23 +1353,24 @@ export function solveAvatarKinematics(
     if (!isWalking && locomotionSolver) {
       locomotionSolver.reset();
     }
-    const footLock = isWalking && locomotionSolver
-      ? locomotionSolver.step({
-          dt,
-          rootX: safeX,
-          rootZ: safeZ,
-          yaw: motion.yaw,
-          speed: motion.speed,
-          walkPhase: motion.walkPhase,
-          ankleY: ANKLE_Y,
-          stanceHalfWidth: 0.12,
-          strideScale: 0.23,
-          footLiftHeight: 0.058,
-          clipName: 'walk_male',
-          tableMargin: 0.10,
-          spec,
-        })
-      : null;
+    const footLock =
+      isWalking && locomotionSolver
+        ? locomotionSolver.step({
+            dt,
+            rootX: safeX,
+            rootZ: safeZ,
+            yaw: motion.yaw,
+            speed: motion.speed,
+            walkPhase: motion.walkPhase,
+            ankleY: ANKLE_Y,
+            stanceHalfWidth: 0.12,
+            strideScale: 0.23,
+            footLiftHeight: 0.058,
+            clipName: 'walk_male',
+            tableMargin: 0.1,
+            spec,
+          })
+        : null;
     const clipLib = getActiveHumanoidClipLibrary();
     let clipIdlePitch = 0;
     let clipIdleBob = 0;
@@ -1392,9 +1384,7 @@ export function solveAvatarKinematics(
         clipIdleBob = clamp(sampleBuf.hipsOffset.y * 0.15, -0.004, 0.004);
       }
     }
-    const walkBob = footLock
-      ? footLock.hipBobY
-      : (isWalking ? Math.abs(Math.cos(motion.walkPhase)) * 0.018 : 0);
+    const walkBob = footLock ? footLock.hipBobY : isWalking ? Math.abs(Math.cos(motion.walkPhase)) * 0.018 : 0;
 
     let hipsY: number;
     let baseSpinePitch: number;
@@ -1404,8 +1394,8 @@ export function solveAvatarKinematics(
       baseSpinePitch = -0.06 + breath * 0.01;
       targetPropSpace = 'chairSide';
     } else if (isChalking) {
-      hipsY = 0.030 + clipIdleBob;
-      baseSpinePitch = 0.10 + clipIdlePitch;
+      hipsY = 0.03 + clipIdleBob;
+      baseSpinePitch = 0.1 + clipIdlePitch;
       targetPropSpace = 'chalkUpright';
     } else if (isWalking) {
       hipsY = 0.014 + walkBob;
@@ -1418,9 +1408,10 @@ export function solveAvatarKinematics(
     }
 
     const swayLat = footLock ? footLock.hipSwayLat : 0;
-    const [rootSafeX, rootSafeZ] = swayLat !== 0
-      ? clampOutsideTable(safeX + left.x * swayLat, safeZ + left.z * swayLat, spec, 0.16)
-      : [safeX, safeZ];
+    const [rootSafeX, rootSafeZ] =
+      swayLat !== 0
+        ? clampOutsideTable(safeX + left.x * swayLat, safeZ + left.z * swayLat, spec, 0.16)
+        : [safeX, safeZ];
     rootPos = new THREE.Vector3(rootSafeX, hipsY, rootSafeZ);
     const hipsQuat = quatFromYAndHintZ(WORLD_UP, fwd);
 
@@ -1455,10 +1446,10 @@ export function solveAvatarKinematics(
         emoteSpineDelta += -0.04 * emoteWeight;
         leftShElev = 0.24 * emoteWeight;
         rightShElev = 0.24 * emoteWeight;
-        extraHeadRoll = 0.20 * emoteWeight;
+        extraHeadRoll = 0.2 * emoteWeight;
       } else if (emote.emote === 'apologize') {
         emoteSpineDelta += 0.06 * emoteWeight;
-        baseNeckPitch += 0.10 * emoteWeight;
+        baseNeckPitch += 0.1 * emoteWeight;
       }
     }
 
@@ -1502,7 +1493,7 @@ export function solveAvatarKinematics(
         rootPos.z + fwd.z * 0.44 + left.z * 0.14,
         ANKLE_Y,
         spec,
-        0.10,
+        0.1,
       );
       rightFootTarget = clampFootToLegReach(
         rightHipPos,
@@ -1510,14 +1501,14 @@ export function solveAvatarKinematics(
         rootPos.z + fwd.z * 0.44 + right.z * 0.14,
         ANKLE_Y,
         spec,
-        0.10,
+        0.1,
       );
     } else if (isWalking && footLock) {
       const keepLockedOrClamp = (hip: THREE.Vector3, target: THREE.Vector3, lockWeight: number): THREE.Vector3 => {
         if (lockWeight > 0.9 && hip.distanceTo(target) <= MAX_LEG_LEN * 0.995) {
           return target.clone();
         }
-        return clampFootToLegReach(hip, target.x, target.z, target.y, spec, 0.10);
+        return clampFootToLegReach(hip, target.x, target.z, target.y, spec, 0.1);
       };
       leftFootTarget = keepLockedOrClamp(leftHipPos, footLock.leftFootTarget, footLock.leftPlantWeight);
       rightFootTarget = keepLockedOrClamp(rightHipPos, footLock.rightFootTarget, footLock.rightPlantWeight);
@@ -1534,7 +1525,7 @@ export function solveAvatarKinematics(
         rootPos.z + fwd.z * lOff + left.z * 0.12,
         ANKLE_Y + lLift,
         spec,
-        0.10,
+        0.1,
       );
       rightFootTarget = clampFootToLegReach(
         rightHipPos,
@@ -1542,7 +1533,7 @@ export function solveAvatarKinematics(
         rootPos.z + fwd.z * rOff + right.z * 0.12,
         ANKLE_Y + rLift,
         spec,
-        0.10,
+        0.1,
       );
     } else {
       leftFootTarget = clampFootToLegReach(
@@ -1551,7 +1542,7 @@ export function solveAvatarKinematics(
         rootPos.z + fwd.z * 0.05 + left.z * 0.14,
         ANKLE_Y,
         spec,
-        0.10,
+        0.1,
       );
       rightFootTarget = clampFootToLegReach(
         rightHipPos,
@@ -1559,7 +1550,7 @@ export function solveAvatarKinematics(
         rootPos.z - fwd.z * 0.05 + right.z * 0.14,
         ANKLE_Y,
         spec,
-        0.10,
+        0.1,
       );
     }
 
@@ -1604,14 +1595,10 @@ export function solveAvatarKinematics(
           rootPos.z + fwd.z * 0.16 + right.z * 0.29,
         );
     idleDirAnchor = isStandingEmote
-      ? WORLD_UP.clone()
-          .multiplyScalar(0.985)
-          .addScaledVector(left, 0.10)
-          .addScaledVector(fwd, -0.06)
-          .normalize()
+      ? WORLD_UP.clone().multiplyScalar(0.985).addScaledVector(left, 0.1).addScaledVector(fwd, -0.06).normalize()
       : WORLD_UP.clone()
           .multiplyScalar(0.985)
-          .addScaledVector(fwd, isWalking ? 0.14 : -0.10)
+          .addScaledVector(fwd, isWalking ? 0.14 : -0.1)
           .addScaledVector(left, 0.05)
           .normalize();
     idleTipAnchor = idleButt.clone().addScaledVector(idleDirAnchor, CUE_LENGTH);
@@ -1622,7 +1609,7 @@ export function solveAvatarKinematics(
       .addScaledVector(left, 0.04)
       .addScaledVector(WORLD_UP, 0.14);
     chalkDirAnchor = WORLD_UP.clone()
-      .multiplyScalar(0.90)
+      .multiplyScalar(0.9)
       .addScaledVector(left, 0.32)
       .addScaledVector(fwd, -0.14)
       .normalize();
@@ -1630,19 +1617,16 @@ export function solveAvatarKinematics(
 
     let baseLeftHandTarget: THREE.Vector3;
     let baseRightHandTarget: THREE.Vector3;
-    let leftElbowPole = left.clone().multiplyScalar(0.65).addScaledVector(fwd, -0.60).addScaledVector(WORLD_UP, -0.35);
-    let rightElbowPole = right.clone().multiplyScalar(0.65).addScaledVector(fwd, -0.60).addScaledVector(WORLD_UP, -0.35);
+    let leftElbowPole = left.clone().multiplyScalar(0.65).addScaledVector(fwd, -0.6).addScaledVector(WORLD_UP, -0.35);
+    let rightElbowPole = right.clone().multiplyScalar(0.65).addScaledVector(fwd, -0.6).addScaledVector(WORLD_UP, -0.35);
 
     if (isChalking) {
       chalkVisible = true;
       cueRoll = motion.chalkPhase * Math.PI * 2;
       const rub = Math.sin(motion.chalkPhase * Math.PI * 6) * 0.016;
-      const chalkContact = chalkTip
-        .clone()
-        .addScaledVector(chalkDirAnchor, 0.014)
-        .addScaledVector(right, rub);
-      leftElbowPole = left.clone().multiplyScalar(0.75).addScaledVector(WORLD_UP, -0.55).addScaledVector(fwd, -0.30);
-      rightElbowPole = right.clone().multiplyScalar(0.75).addScaledVector(WORLD_UP, -0.55).addScaledVector(fwd, -0.30);
+      const chalkContact = chalkTip.clone().addScaledVector(chalkDirAnchor, 0.014).addScaledVector(right, rub);
+      leftElbowPole = left.clone().multiplyScalar(0.75).addScaledVector(WORLD_UP, -0.55).addScaledVector(fwd, -0.3);
+      rightElbowPole = right.clone().multiplyScalar(0.75).addScaledVector(WORLD_UP, -0.55).addScaledVector(fwd, -0.3);
       baseRightHandTarget = chalkTip.clone().addScaledVector(chalkDirAnchor, -0.36);
 
       const roughApproach = chalkContact.clone().sub(leftClav.upperArmPos).normalize();
@@ -1665,7 +1649,9 @@ export function solveAvatarKinematics(
     } else {
       const armSwing = footLock
         ? -footLock.leftArmSwing
-        : (isWalking ? Math.sin(motion.walkPhase) * 0.14 : breath * 0.014);
+        : isWalking
+          ? Math.sin(motion.walkPhase) * 0.14
+          : breath * 0.014;
       baseLeftHandTarget = leftClav.upperArmPos
         .clone()
         .addScaledVector(WORLD_UP, -0.49)
@@ -1674,8 +1660,8 @@ export function solveAvatarKinematics(
       baseRightHandTarget = idleButt.clone().addScaledVector(idleDirAnchor, 0.92);
     }
 
-    let leftHandTarget = baseLeftHandTarget.clone();
-    let rightHandTarget = baseRightHandTarget.clone();
+    const leftHandTarget = baseLeftHandTarget.clone();
+    const rightHandTarget = baseRightHandTarget.clone();
 
     if (emote && emoteWeight > 0) {
       const p = emote.phase;
@@ -1690,11 +1676,8 @@ export function solveAvatarKinematics(
           .addScaledVector(left, 0.07)
           .addScaledVector(WORLD_UP, 0.12);
         const tapLift = 0.04 + Math.abs(Math.sin(p * Math.PI * 6)) * 0.048;
-        emoteRight = emoteLeft
-          .clone()
-          .addScaledVector(WORLD_UP, tapLift)
-          .addScaledVector(right, 0.03);
-        leftElbowPole = left.clone().multiplyScalar(0.65).addScaledVector(WORLD_UP, -0.70);
+        emoteRight = emoteLeft.clone().addScaledVector(WORLD_UP, tapLift).addScaledVector(right, 0.03);
+        leftElbowPole = left.clone().multiplyScalar(0.65).addScaledVector(WORLD_UP, -0.7);
         rightElbowPole = right.clone().multiplyScalar(0.65).addScaledVector(WORLD_UP, -0.55);
       } else if (emote.emote === 'taunt') {
         const wave = Math.sin(p * Math.PI * 4) * 0.085;
@@ -1712,23 +1695,16 @@ export function solveAvatarKinematics(
         rightElbowPole = right.clone().multiplyScalar(0.65).addScaledVector(WORLD_UP, -0.72);
       } else if (emote.emote === 'applaud') {
         const sep = 0.022 + Math.abs(Math.sin(p * Math.PI * 6)) * 0.095;
-        const center = chest
-          .clone()
-          .addScaledVector(fwd, 0.33)
-          .addScaledVector(WORLD_UP, 0.09);
+        const center = chest.clone().addScaledVector(fwd, 0.33).addScaledVector(WORLD_UP, 0.09);
         emoteLeft = center.clone().addScaledVector(left, sep);
         emoteRight = center.clone().addScaledVector(right, sep);
-        leftElbowPole = left.clone().multiplyScalar(0.70).addScaledVector(WORLD_UP, -0.68);
-        rightElbowPole = right.clone().multiplyScalar(0.70).addScaledVector(WORLD_UP, -0.68);
+        leftElbowPole = left.clone().multiplyScalar(0.7).addScaledVector(WORLD_UP, -0.68);
+        rightElbowPole = right.clone().multiplyScalar(0.7).addScaledVector(WORLD_UP, -0.68);
       } else if (emote.emote === 'shrug') {
-        emoteLeft = chest
-          .clone()
-          .addScaledVector(fwd, 0.20)
-          .addScaledVector(left, 0.34)
-          .addScaledVector(WORLD_UP, 0.08);
+        emoteLeft = chest.clone().addScaledVector(fwd, 0.2).addScaledVector(left, 0.34).addScaledVector(WORLD_UP, 0.08);
         emoteRight = chest
           .clone()
-          .addScaledVector(fwd, 0.20)
+          .addScaledVector(fwd, 0.2)
           .addScaledVector(right, 0.34)
           .addScaledVector(WORLD_UP, 0.08);
         leftElbowPole = left.clone().multiplyScalar(0.55).addScaledVector(WORLD_UP, -0.82);
@@ -1764,9 +1740,7 @@ export function solveAvatarKinematics(
 
     let chalkDustBlend = 0;
     if (smokeEval) {
-      const mouthWorld = MOUTH_SOCKET_LOCAL_POS.clone()
-        .applyQuaternion(boneWorldQuat.head)
-        .add(boneWorldPos.head);
+      const mouthWorld = MOUTH_SOCKET_LOCAL_POS.clone().applyQuaternion(boneWorldQuat.head).add(boneWorldPos.head);
       const mouthHoldTarget = mouthWorld
         .clone()
         .addScaledVector(fwd, 0.025)
@@ -1801,14 +1775,10 @@ export function solveAvatarKinematics(
       const dustTarget = torso.chestPos
         .clone()
         .addScaledVector(fwd, 0.34)
-        .addScaledVector(left, 0.10 + 0.018 * rub)
+        .addScaledVector(left, 0.1 + 0.018 * rub)
         .addScaledVector(WORLD_UP, -0.08 + 0.052 * rub);
       leftHandTarget.lerp(dustTarget, chalkDustBlend);
-      const dustPole = left
-        .clone()
-        .multiplyScalar(0.75)
-        .addScaledVector(fwd, -0.42)
-        .addScaledVector(WORLD_UP, -0.48);
+      const dustPole = left.clone().multiplyScalar(0.75).addScaledVector(fwd, -0.42).addScaledVector(WORLD_UP, -0.48);
       leftElbowPole.lerp(dustPole, chalkDustBlend);
     }
 
@@ -2102,9 +2072,7 @@ export class SkeletonInertializer {
       const inActiveCut = this.transitionRemaining > 0 || maxRotAngle > 0.22 || rootDist > 0.05;
       const steadyHl = 0.014;
       const baseHl = inActiveCut ? this.activeHalfLife : steadyHl;
-      const posHalfLife = inActiveCut
-        ? Math.max(baseHl, Math.min(0.20, rootDist * 0.04))
-        : steadyHl;
+      const posHalfLife = inActiveCut ? Math.max(baseHl, Math.min(0.2, rootDist * 0.04)) : steadyHl;
       decaySpringVec3(this.rootOff, this.rootVel, posHalfLife, safeDt);
       this.curRootPos.copy(target.rootPos).add(this.rootOff);
       if (spec) {

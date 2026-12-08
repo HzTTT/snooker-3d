@@ -146,7 +146,12 @@ export function clothTextures(scale: 0.5 | 1 = 1, withNormal = true): SurfaceTex
 
 /** Polished hardwood with the grain running along u. */
 export function woodTextures(
-  seed: number, dark: number, light: number, rings = 9, scale: 0.5 | 1 = 1, withNormal = true,
+  seed: number,
+  dark: number,
+  light: number,
+  rings = 9,
+  scale: 0.5 | 1 = 1,
+  withNormal = true,
 ): SurfaceTextures {
   const w = dim(1024, scale);
   const h = dim(512, scale);
@@ -247,7 +252,12 @@ export function joyBadgeTexture(): THREE.Texture {
 
   // Subtle metallic corner accents
   ctx.fillStyle = goldGrad;
-  for (const [rx, ry] of [[28, 28], [w - 28, 28], [28, h - 28], [w - 28, h - 28]] as const) {
+  for (const [rx, ry] of [
+    [28, 28],
+    [w - 28, 28],
+    [28, h - 28],
+    [w - 28, h - 28],
+  ] as const) {
     ctx.beginPath();
     ctx.arc(rx, ry, 3.2, 0, 2 * Math.PI);
     ctx.fill();
@@ -260,7 +270,7 @@ export function joyBadgeTexture(): THREE.Texture {
   ctx.font = '800 50px "Arial Black", "Helvetica Neue", system-ui, sans-serif';
   ctx.fillText('JOY', w * 0.47, h * 0.45);
 
-  ctx.fillRect(w * 0.50 - 1.5, 28, 3, 46);
+  ctx.fillRect(w * 0.5 - 1.5, 28, 3, 46);
 
   ctx.textAlign = 'left';
   ctx.font = '700 44px "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif';
@@ -269,7 +279,7 @@ export function joyBadgeTexture(): THREE.Texture {
   ctx.textAlign = 'center';
   ctx.fillStyle = 'rgba(240, 206, 120, 0.88)';
   ctx.font = '600 17px "Helvetica Neue", Arial, system-ui, sans-serif';
-  ctx.fillText('GOLD LEG  ·  Q8  CHAMPIONSHIP', w * 0.5, h * 0.80);
+  ctx.fillText('GOLD LEG  ·  Q8  CHAMPIONSHIP', w * 0.5, h * 0.8);
 
   return finish(new THREE.CanvasTexture(c), true, false);
 }
@@ -657,7 +667,11 @@ export function plaqueTexture(
     ctx.stroke();
 
     ctx.fillStyle = accentHex;
-    for (const [bx, by] of [[0, -9], [-9, 6], [9, 6]] as const) {
+    for (const [bx, by] of [
+      [0, -9],
+      [-9, 6],
+      [9, 6],
+    ] as const) {
       ctx.beginPath();
       ctx.arc(bx, by, 5.5, 0, Math.PI * 2);
       ctx.fill();
@@ -805,7 +819,8 @@ export function plaqueTexture(
 }
 
 export function tableShadowTexture(spec: TableSpec = TABLE_SPECS.snooker12): THREE.Texture {
-  const w = 256, h = 128;
+  const w = 256,
+    h = 128;
   const [c, ctx] = canvas(w, h);
   const img = ctx.createImageData(w, h);
   const pad = 0.48;

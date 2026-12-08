@@ -6,8 +6,8 @@ import { getVariant } from './variants.ts';
 
 export const FLUKE_ACK_WINDOW_MS = 4500;
 export const INITIAL_SPORTSMANSHIP_RATING = 80;
-export const MIN_SPORTSMANSHIP_RATING = 0;
-export const MAX_SPORTSMANSHIP_RATING = 100;
+const MIN_SPORTSMANSHIP_RATING = 0;
+const MAX_SPORTSMANSHIP_RATING = 100;
 
 export type FlukeReason = 'miscue_pot' | 'wrong_pocket' | 'unintended_ball' | 'safety_fluke';
 
@@ -164,10 +164,7 @@ export function applyEtiquetteOutcome(
   };
 }
 
-export function applyCleanMatchSportsmanship(
-  state: SportsmanshipState,
-  hadSnubInMatch: boolean,
-): SportsmanshipState {
+export function applyCleanMatchSportsmanship(state: SportsmanshipState, hadSnubInMatch: boolean): SportsmanshipState {
   if (hadSnubInMatch) {
     return {
       ...state,
@@ -264,7 +261,7 @@ export function parseEtiquetteResolution(raw: unknown): EtiquetteResolutionEvent
   };
 }
 
-export interface FlukeRawObservation {
+interface FlukeRawObservation {
   readonly miscued: boolean;
   readonly cueCushionsBeforeFirstHit: number;
   readonly pottedPockets: Readonly<Record<number, number>>;
@@ -312,7 +309,7 @@ const CARD_PHYSICS_KEY_MAP = {
 
 const CARD_PHYSICS_KEYS = Object.keys(CARD_PHYSICS_KEY_MAP) as readonly (keyof ShotModifiers)[];
 
-export function hasActiveCardPhysicsModifier(cardState?: CardState): boolean {
+function hasActiveCardPhysicsModifier(cardState?: CardState): boolean {
   if (!cardState) return false;
   const mods = cardState.pendingModifiers;
   if (!mods) return false;
@@ -398,8 +395,12 @@ function inferContactNormal(
 
   const perp = unitVec(bx - cx, bz - cz);
   const hitR = 2 * ballR;
-  const gx = perp ? bx - perp[0] * Math.min(missDist, hitR) - ax * Math.sqrt(Math.max(0, hitR * hitR - Math.min(missDist, hitR) ** 2)) : cx;
-  const gz = perp ? bz - perp[1] * Math.min(missDist, hitR) - az * Math.sqrt(Math.max(0, hitR * hitR - Math.min(missDist, hitR) ** 2)) : cz;
+  const gx = perp
+    ? bx - perp[0] * Math.min(missDist, hitR) - ax * Math.sqrt(Math.max(0, hitR * hitR - Math.min(missDist, hitR) ** 2))
+    : cx;
+  const gz = perp
+    ? bz - perp[1] * Math.min(missDist, hitR) - az * Math.sqrt(Math.max(0, hitR * hitR - Math.min(missDist, hitR) ** 2))
+    : cz;
   const normal = unitVec(bx - gx, bz - gz) ?? unitVec(rx, rz);
   if (!normal) return null;
   return { targetBall: firstHit, ox: normal[0], oz: normal[1] };

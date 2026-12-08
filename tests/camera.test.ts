@@ -16,11 +16,7 @@ import {
   shouldStartStrokeFollow,
 } from '../src/game/camera.ts';
 import type { CameraMode, CameraStagePort } from '../src/game/camera.ts';
-import {
-  canEnterAimDown,
-  canStandUpFromAim,
-  resolveInputContext,
-} from '../src/game/inputContexts.ts';
+import { canEnterAimDown, canStandUpFromAim, resolveInputContext } from '../src/game/inputContexts.ts';
 import type { AimState, WaitStance } from '../src/game/types.ts';
 
 function makeMockStage(): CameraStagePort {
@@ -77,10 +73,7 @@ test('resolveWatchStrokeStartMode keeps the active watch stance when another pla
 });
 
 test('shouldStartStrokeFollow only enters follow for broadcast watchers or explicit down replays', () => {
-  assert.equal(
-    shouldStartStrokeFollow({ currentMode: 'walk', isWatchingOther: true, watchStance: 'walk' }),
-    false,
-  );
+  assert.equal(shouldStartStrokeFollow({ currentMode: 'walk', isWatchingOther: true, watchStance: 'walk' }), false);
   assert.equal(
     shouldStartStrokeFollow({ currentMode: 'overhead', isWatchingOther: true, watchStance: 'overhead' }),
     false,
@@ -300,7 +293,10 @@ test('CameraRig ADS entry/exit preserves spatial continuity, ramps downBlend smo
   }
   const midBlend = rig.getDownBlend();
   assert.ok(midBlend > 0.1 && midBlend < 0.9, `expected mid downBlend in (0.1, 0.9), got ${midBlend}`);
-  assert.ok(stage.camera.position.y >= 0.35, `expected rail-clearing arc height >= 0.35, got ${stage.camera.position.y}`);
+  assert.ok(
+    stage.camera.position.y >= 0.35,
+    `expected rail-clearing arc height >= 0.35, got ${stage.camera.position.y}`,
+  );
 
   for (let i = 0; i < 12; i++) {
     rig.update(0.04, -1.0, 0.0, aim, world, 'd');

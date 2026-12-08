@@ -27,11 +27,7 @@ const CHUNK_JSON = 0x4e4f534a;
 const CHUNK_BIN = 0x004e4942;
 
 const WRIST_TO_HAND_QUAT = new THREE.Quaternion().setFromRotationMatrix(
-  new THREE.Matrix4().makeBasis(
-    new THREE.Vector3(0, 0, 1),
-    new THREE.Vector3(0, 1, 0),
-    new THREE.Vector3(-1, 0, 0),
-  ),
+  new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 1, 0), new THREE.Vector3(-1, 0, 0)),
 );
 
 const FINGER_SPECS = [
@@ -57,7 +53,7 @@ const FINGER_SPECS = [
     nailZ: -0.0156,
     nailHalfW: 0.0044,
     nailHalfL: 0.0046,
-    tipLen: 0.0220,
+    tipLen: 0.022,
   },
   {
     id: 'ring',
@@ -66,8 +62,8 @@ const FINGER_SPECS = [
     intermediate: 'ring-finger-phalanx-intermediate',
     distal: 'ring-finger-phalanx-distal',
     tip: 'ring-finger-tip',
-    nailZ: -0.0150,
-    nailHalfW: 0.0040,
+    nailZ: -0.015,
+    nailHalfW: 0.004,
     nailHalfL: 0.0043,
     tipLen: 0.0219,
   },
@@ -93,7 +89,7 @@ const THUMB_SPEC = {
   tip: 'thumb-tip',
   nailZ: -0.0168,
   nailHalfW: 0.0054,
-  nailHalfL: 0.0050,
+  nailHalfL: 0.005,
   tipLen: 0.0248,
 };
 
@@ -162,10 +158,7 @@ function readAccessor(json, bin, accessorIndex) {
   const compCount = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 }[acc.type];
   const elemCount = acc.count * compCount;
   const bytesPerComp = acc.componentType === 5126 ? 4 : acc.componentType === 5123 ? 2 : 1;
-  const slice = bin.buffer.slice(
-    bin.byteOffset + byteOffset,
-    bin.byteOffset + byteOffset + elemCount * bytesPerComp,
-  );
+  const slice = bin.buffer.slice(bin.byteOffset + byteOffset, bin.byteOffset + byteOffset + elemCount * bytesPerComp);
   if (acc.componentType === 5126) return new Float32Array(slice);
   if (acc.componentType === 5123) return new Uint16Array(slice);
   if (acc.componentType === 5121) return new Uint8Array(slice);
@@ -520,14 +513,8 @@ function sculptHandAnatomy(subdiv, json) {
         jointNameToIdx.get(spec.distal),
         jointNameToIdx.get(spec.tip),
       ]),
-      mcpSet: new Set([
-        jointNameToIdx.get(spec.metacarpal),
-        jointNameToIdx.get(spec.proximal),
-      ]),
-      distalSet: new Set([
-        jointNameToIdx.get(spec.distal),
-        jointNameToIdx.get(spec.tip),
-      ]),
+      mcpSet: new Set([jointNameToIdx.get(spec.metacarpal), jointNameToIdx.get(spec.proximal)]),
+      distalSet: new Set([jointNameToIdx.get(spec.distal), jointNameToIdx.get(spec.tip)]),
       proxLen: pProx.distanceTo(pInter),
       interLen: pInter.distanceTo(pDist),
     };
@@ -538,10 +525,7 @@ function sculptHandAnatomy(subdiv, json) {
     jointNameToIdx.get(THUMB_SPEC.distal),
     jointNameToIdx.get(THUMB_SPEC.tip),
   ]);
-  const thumbDistalSet = new Set([
-    jointNameToIdx.get(THUMB_SPEC.distal),
-    jointNameToIdx.get(THUMB_SPEC.tip),
-  ]);
+  const thumbDistalSet = new Set([jointNameToIdx.get(THUMB_SPEC.distal), jointNameToIdx.get(THUMB_SPEC.tip)]);
   const thumbProxLen = jointPos.get(THUMB_SPEC.proximal).distanceTo(jointPos.get(THUMB_SPEC.distal));
 
   const p = new THREE.Vector3();
@@ -569,12 +553,12 @@ function sculptHandAnatomy(subdiv, json) {
 
     const skin = weldSkin[w];
 
-    const handBackW = smoothstep(0.35, 0.80, weightSumForSet(skin, dorsalHandJointSet));
+    const handBackW = smoothstep(0.35, 0.8, weightSumForSet(skin, dorsalHandJointSet));
     const metacarpalZone = smoothstep(0.015, 0.036, hp.x) * (1 - smoothstep(0.072, 0.094, hp.x));
     const dorsalMask = smoothstep(0.32, 0.78, hn.y);
     if (handBackW > 0.01 && metacarpalZone > 0.01 && dorsalMask > 0.01) {
       let tendonRidge = 0;
-      const fanT = clamp((hp.x - 0.008) / 0.080, 0.24, 1.0);
+      const fanT = clamp((hp.x - 0.008) / 0.08, 0.24, 1.0);
       for (let k = 0; k < mcpHandPos.length; k++) {
         const tz = mcpHandPos[k].z * fanT;
         const dz = hp.z - tz;
@@ -631,7 +615,7 @@ function sculptHandAnatomy(subdiv, json) {
         if (pipG > 0.02) {
           const dorsal = smoothstep(0.18, 0.74, ln.y);
           const lat = smoothstep(0.25, 0.82, Math.abs(ln.x));
-          const xFlare = Math.sign(lp.x) * 0.00020 * pipG * lat * fWeight;
+          const xFlare = Math.sign(lp.x) * 0.0002 * pipG * lat * fWeight;
           const yBump = 0.00042 * pipG * dorsal * Math.exp(-Math.pow(lp.x / 0.0068, 2)) * fWeight;
           localDisp.set(xFlare, yBump, 0).applyQuaternion(q);
           disp.add(localDisp);
@@ -643,14 +627,14 @@ function sculptHandAnatomy(subdiv, json) {
           if (r > 1e-4) {
             const wEnv = Math.pow(Math.sin(((u - 0.18) / 0.64) * Math.PI), 1.55) * fWeight;
             const latScale = -0.00042 * wEnv;
-            const vertScale = (lp.y >= 0 ? -0.00030 : -0.00020) * wEnv;
+            const vertScale = (lp.y >= 0 ? -0.0003 : -0.0002) * wEnv;
             localDisp.set((lp.x / r) * latScale, (lp.y / r) * vertScale, 0).applyQuaternion(q);
             disp.add(localDisp);
           }
         }
       }
 
-      const distW = smoothstep(0.35, 0.80, weightSumForSet(skin, f.distalSet));
+      const distW = smoothstep(0.35, 0.8, weightSumForSet(skin, f.distalSet));
       {
         const q = jointQuat.get(f.distal);
         const invQ = jointInvQuat.get(f.distal);
@@ -659,11 +643,11 @@ function sculptHandAnatomy(subdiv, json) {
 
         const dipG = Math.exp(-Math.pow(lp.z / 0.0052, 2));
         if (dipG > 0.02) {
-          const dorsal = smoothstep(0.20, 0.75, ln.y);
-          const lat = smoothstep(0.30, 0.85, Math.abs(ln.x));
+          const dorsal = smoothstep(0.2, 0.75, ln.y);
+          const lat = smoothstep(0.3, 0.85, Math.abs(ln.x));
           localDisp
             .set(
-              Math.sign(lp.x) * 0.00010 * dipG * lat * fWeight,
+              Math.sign(lp.x) * 0.0001 * dipG * lat * fWeight,
               0.00028 * dipG * dorsal * Math.exp(-Math.pow(lp.x / 0.0058, 2)) * fWeight,
               0,
             )
@@ -678,10 +662,8 @@ function sculptHandAnatomy(subdiv, json) {
           if (dorsal > 0.01) {
             const sN = Math.abs(lp.x) / f.nailHalfW;
             const uN = (lp.z - f.nailZ) / f.nailHalfL;
-            const bedMask =
-              (1 - smoothstep(0.68, 1.04, sN)) * (1 - smoothstep(0.66, 1.06, Math.abs(uN)));
-            const foldRim =
-              Math.exp(-Math.pow((sN - 1.05) / 0.24, 2)) * (1 - smoothstep(0.85, 1.18, Math.abs(uN)));
+            const bedMask = (1 - smoothstep(0.68, 1.04, sN)) * (1 - smoothstep(0.66, 1.06, Math.abs(uN)));
+            const foldRim = Math.exp(-Math.pow((sN - 1.05) / 0.24, 2)) * (1 - smoothstep(0.85, 1.18, Math.abs(uN)));
             const nailDelta = (-0.00025 * bedMask + 0.00009 * foldRim) * dorsal * distW;
             localDisp.set(0, nailDelta, 0).applyQuaternion(q);
             disp.add(localDisp);
@@ -712,26 +694,24 @@ function sculptHandAnatomy(subdiv, json) {
         ln.copy(n).applyQuaternion(invQ).normalize();
 
         const mcpG = Math.exp(-Math.pow(lp.z / 0.0085, 2) - Math.pow(lp.x / 0.0085, 2));
-        const dorsal = smoothstep(0.20, 0.75, ln.y);
+        const dorsal = smoothstep(0.2, 0.75, ln.y);
         if (mcpG > 0.02 && dorsal > 0.01) {
           localDisp.set(0, 0.00036 * mcpG * dorsal * thumbW, 0).applyQuaternion(q);
           disp.add(localDisp);
         }
 
         const u = -lp.z / thumbProxLen;
-        if (u > 0.20 && u < 0.80) {
+        if (u > 0.2 && u < 0.8) {
           const r = Math.hypot(lp.x, lp.y);
           if (r > 1e-4) {
-            const wEnv = Math.pow(Math.sin(((u - 0.20) / 0.60) * Math.PI), 1.5) * thumbW;
-            localDisp
-              .set((lp.x / r) * -0.00034 * wEnv, (lp.y / r) * -0.00024 * wEnv, 0)
-              .applyQuaternion(q);
+            const wEnv = Math.pow(Math.sin(((u - 0.2) / 0.6) * Math.PI), 1.5) * thumbW;
+            localDisp.set((lp.x / r) * -0.00034 * wEnv, (lp.y / r) * -0.00024 * wEnv, 0).applyQuaternion(q);
             disp.add(localDisp);
           }
         }
       }
 
-      const tDistW = smoothstep(0.35, 0.80, weightSumForSet(skin, thumbDistalSet));
+      const tDistW = smoothstep(0.35, 0.8, weightSumForSet(skin, thumbDistalSet));
       {
         const q = jointQuat.get(THUMB_SPEC.distal);
         const invQ = jointInvQuat.get(THUMB_SPEC.distal);
@@ -742,7 +722,7 @@ function sculptHandAnatomy(subdiv, json) {
         const dorsal = smoothstep(0.22, 0.75, ln.y);
         if (ipG > 0.02 && dorsal > 0.01) {
           localDisp
-            .set(0, 0.00030 * ipG * dorsal * Math.exp(-Math.pow(lp.x / 0.0075, 2)) * thumbW, 0)
+            .set(0, 0.0003 * ipG * dorsal * Math.exp(-Math.pow(lp.x / 0.0075, 2)) * thumbW, 0)
             .applyQuaternion(q);
           disp.add(localDisp);
         }
@@ -753,8 +733,7 @@ function sculptHandAnatomy(subdiv, json) {
           if (dorsal > 0.01) {
             const sN = Math.abs(lp.x) / THUMB_SPEC.nailHalfW;
             const uN = (lp.z - THUMB_SPEC.nailZ) / THUMB_SPEC.nailHalfL;
-            const bedMask =
-              (1 - smoothstep(0.68, 1.04, sN)) * (1 - smoothstep(0.66, 1.06, Math.abs(uN)));
+            const bedMask = (1 - smoothstep(0.68, 1.04, sN)) * (1 - smoothstep(0.66, 1.06, Math.abs(uN)));
             localDisp.set(0, -0.00024 * bedMask * dorsal * tDistW, 0).applyQuaternion(q);
             disp.add(localDisp);
           }
@@ -821,10 +800,7 @@ function buildPoseCorrectiveTargets(subdiv, json, baseNorm) {
       jointNameToIdx.get(spec.distal),
       jointNameToIdx.get(spec.tip),
     ]),
-    distalSet: new Set([
-      jointNameToIdx.get(spec.distal),
-      jointNameToIdx.get(spec.tip),
-    ]),
+    distalSet: new Set([jointNameToIdx.get(spec.distal), jointNameToIdx.get(spec.tip)]),
   }));
 
   const thumbBaseSet = new Set([
@@ -832,10 +808,7 @@ function buildPoseCorrectiveTargets(subdiv, json, baseNorm) {
     jointNameToIdx.get(THUMB_SPEC.proximal),
     jointNameToIdx.get('index-finger-metacarpal'),
   ]);
-  const thumbDistalSet = new Set([
-    jointNameToIdx.get(THUMB_SPEC.distal),
-    jointNameToIdx.get(THUMB_SPEC.tip),
-  ]);
+  const thumbDistalSet = new Set([jointNameToIdx.get(THUMB_SPEC.distal), jointNameToIdx.get(THUMB_SPEC.tip)]);
   const hypothenarSet = new Set([
     jointNameToIdx.get('wrist'),
     jointNameToIdx.get('pinky-finger-metacarpal'),
@@ -901,47 +874,45 @@ function buildPoseCorrectiveTargets(subdiv, json, baseNorm) {
           dPip.add(localDisp);
         }
 
-        const distW = smoothstep(0.35, 0.80, weightSumForSet(skin, f.distalSet));
+        const distW = smoothstep(0.35, 0.8, weightSumForSet(skin, f.distalSet));
         if (distW > 0.01 && lp.z < -0.004) {
           const uTip = clamp(-lp.z / f.tipLen, 0, 1);
           const volar = smoothstep(0.18, 0.74, -ln.y);
           const lat = smoothstep(0.25, 0.85, Math.abs(ln.x));
-          if (uTip > 0.30 && uTip < 0.96) {
-            const padEnv = Math.pow(Math.sin(((uTip - 0.30) / 0.66) * Math.PI), 1.2) * distW;
-            localDisp
-              .set(Math.sign(lp.x) * 0.00026 * lat * padEnv, 0.00048 * volar * padEnv, 0)
-              .applyQuaternion(qDist);
+          if (uTip > 0.3 && uTip < 0.96) {
+            const padEnv = Math.pow(Math.sin(((uTip - 0.3) / 0.66) * Math.PI), 1.2) * distW;
+            localDisp.set(Math.sign(lp.x) * 0.00026 * lat * padEnv, 0.00048 * volar * padEnv, 0).applyQuaternion(qDist);
             dPad.add(localDisp);
           }
         }
       }
     }
 
-    const thBaseW = smoothstep(0.30, 0.78, weightSumForSet(skin, thumbBaseSet));
+    const thBaseW = smoothstep(0.3, 0.78, weightSumForSet(skin, thumbBaseSet));
     if (thBaseW > 0.01) {
       const qMeta = jointQuat.get(THUMB_SPEC.metacarpal);
       const invMeta = jointInvQuat.get(THUMB_SPEC.metacarpal);
       lp.copy(p).sub(jointPos.get(THUMB_SPEC.metacarpal)).applyQuaternion(invMeta);
       ln.copy(n).applyQuaternion(invMeta).normalize();
       const thenarG = Math.exp(-Math.pow((lp.z + 0.018) / 0.018, 2) - Math.pow(lp.x / 0.018, 2));
-      const volar = smoothstep(0.10, 0.72, -ln.y);
+      const volar = smoothstep(0.1, 0.72, -ln.y);
       if (thenarG > 0.02 && volar > 0.01) {
         localDisp.set(0, -0.00082 * thenarG * volar * thBaseW, 0).applyQuaternion(qMeta);
         dThumb.add(localDisp);
       }
 
       const webZone =
-        smoothstep(0.028, 0.052, hp.x)
-        * (1 - smoothstep(0.080, 0.102, hp.x))
-        * smoothstep(0.006, 0.024, hp.z);
+        smoothstep(0.028, 0.052, hp.x) * (1 - smoothstep(0.08, 0.102, hp.x)) * smoothstep(0.006, 0.024, hp.z);
       const dorsalWeb = smoothstep(0.18, 0.75, hn.y);
       if (webZone > 0.02 && dorsalWeb > 0.01) {
-        localDisp.set(0, 0.00068 * webZone * dorsalWeb * thBaseW, 0.00022 * webZone * thBaseW).applyQuaternion(fromHandQ);
+        localDisp
+          .set(0, 0.00068 * webZone * dorsalWeb * thBaseW, 0.00022 * webZone * thBaseW)
+          .applyQuaternion(fromHandQ);
         dThumb.add(localDisp);
       }
     }
 
-    const tDistW = smoothstep(0.35, 0.80, weightSumForSet(skin, thumbDistalSet));
+    const tDistW = smoothstep(0.35, 0.8, weightSumForSet(skin, thumbDistalSet));
     if (tDistW > 0.01) {
       const qTD = jointQuat.get(THUMB_SPEC.distal);
       const invTD = jointInvQuat.get(THUMB_SPEC.distal);
@@ -953,23 +924,21 @@ function buildPoseCorrectiveTargets(subdiv, json, baseNorm) {
         const lat = smoothstep(0.25, 0.85, Math.abs(ln.x));
         if (uTip > 0.28 && uTip < 0.96) {
           const padEnv = Math.pow(Math.sin(((uTip - 0.28) / 0.68) * Math.PI), 1.2) * tDistW;
-          localDisp
-            .set(Math.sign(lp.x) * 0.00024 * lat * padEnv, 0.00044 * volar * padEnv, 0)
-            .applyQuaternion(qTD);
+          localDisp.set(Math.sign(lp.x) * 0.00024 * lat * padEnv, 0.00044 * volar * padEnv, 0).applyQuaternion(qTD);
           dPad.add(localDisp);
         }
       }
     }
 
-    const hypoW = smoothstep(0.35, 0.80, weightSumForSet(skin, hypothenarSet));
+    const hypoW = smoothstep(0.35, 0.8, weightSumForSet(skin, hypothenarSet));
     if (hypoW > 0.01) {
       const hypoZone =
-        smoothstep(0.014, 0.032, hp.x)
-        * (1 - smoothstep(0.068, 0.090, hp.x))
-        * smoothstep(-0.004, -0.022, hp.z);
+        smoothstep(0.014, 0.032, hp.x) * (1 - smoothstep(0.068, 0.09, hp.x)) * smoothstep(-0.004, -0.022, hp.z);
       const bottomMask = smoothstep(0.25, 0.78, -hn.y);
       if (hypoZone > 0.02 && bottomMask > 0.01) {
-        localDisp.set(0, 0.00055 * hypoZone * bottomMask * hypoW, -0.00022 * hypoZone * bottomMask * hypoW).applyQuaternion(fromHandQ);
+        localDisp
+          .set(0, 0.00055 * hypoZone * bottomMask * hypoW, -0.00022 * hypoZone * bottomMask * hypoW)
+          .applyQuaternion(fromHandQ);
         dPad.add(localDisp);
       }
     }
@@ -1219,12 +1188,7 @@ function main() {
 
   const subdiv = loopSubdivide(positions, uvs, joints, weights, indices);
   const sculptStats = sculptHandAnatomy(subdiv, json);
-  const finalWeldNorm = computeWeldedAngleNormals(
-    subdiv.weldCount,
-    subdiv.weldPos,
-    subdiv.rawToWeld,
-    subdiv.indices,
-  );
+  const finalWeldNorm = computeWeldedAngleNormals(subdiv.weldCount, subdiv.weldPos, subdiv.rawToWeld, subdiv.indices);
 
   const vCount = subdiv.rawToWeld.length;
   const outPositions = new Float32Array(vCount * 3);
@@ -1275,11 +1239,11 @@ function main() {
   fs.writeFileSync(outPath, glbBuf);
 
   console.log(
-    `Sculpted hand GLB written: ${path.relative(REPO_ROOT, outPath)} `
-      + `(${stats.tCount} tris, ${stats.vCount} verts / ${stats.weldedVerts} welded, `
-      + `${morphTargets.length} PSD morph targets, `
-      + `${(glbBuf.length / 1024).toFixed(1)} KB, maxSculpt=${sculptStats.maxDispMm.toFixed(2)}mm, `
-      + `maxWeightErr=${stats.maxWeightErr.toExponential(2)})`,
+    `Sculpted hand GLB written: ${path.relative(REPO_ROOT, outPath)} ` +
+      `(${stats.tCount} tris, ${stats.vCount} verts / ${stats.weldedVerts} welded, ` +
+      `${morphTargets.length} PSD morph targets, ` +
+      `${(glbBuf.length / 1024).toFixed(1)} KB, maxSculpt=${sculptStats.maxDispMm.toFixed(2)}mm, ` +
+      `maxWeightErr=${stats.maxWeightErr.toExponential(2)})`,
   );
 }
 

@@ -27,24 +27,14 @@ import {
 const ALL_STYLES: readonly CueStyleId[] = CUE_STYLES.map((s) => s.id);
 const SCALES: readonly CueMapScale[] = [0.5, 1];
 
-function rowMeanChannel(
-  buf: Uint8ClampedArray,
-  w: number,
-  y: number,
-  channel: number,
-): number {
+function rowMeanChannel(buf: Uint8ClampedArray, w: number, y: number, channel: number): number {
   let sum = 0;
   const base = y * w * 4 + channel;
   for (let x = 0; x < w; x++) sum += buf[base + x * 4];
   return sum / w;
 }
 
-function rowMinChannel(
-  buf: Uint8ClampedArray,
-  w: number,
-  y: number,
-  channel: number,
-): number {
+function rowMinChannel(buf: Uint8ClampedArray, w: number, y: number, channel: number): number {
   let min = 255;
   const base = y * w * 4 + channel;
   for (let x = 0; x < w; x++) {
@@ -54,12 +44,7 @@ function rowMinChannel(
   return min;
 }
 
-function normalRmsDeviation(
-  buf: Uint8ClampedArray,
-  w: number,
-  y0: number,
-  y1: number,
-): number {
+function normalRmsDeviation(buf: Uint8ClampedArray, w: number, y0: number, y1: number): number {
   let sumSq = 0;
   let count = 0;
   for (let y = y0; y < y1; y++) {
@@ -208,7 +193,10 @@ test('generateCueShaftBuffers satisfies dimensions, alpha, ORM, clearcoat, norma
       const jointAnisoB = rowMeanChannel(anisotropy, expectedW, yJoint, 2);
       assert.ok(jointMetal >= 240, `${styleId}@${scale}: joint collar metalness ${jointMetal} < 240`);
       assert.equal(jointCc, 0, `${styleId}@${scale}: bare metal joint collar must have clearcoat 0`);
-      assert.ok(jointAnisoX >= 250 && Math.abs(jointAnisoY - 128) <= 2, `${styleId}@${scale}: collar anisotropy should be circumferential`);
+      assert.ok(
+        jointAnisoX >= 250 && Math.abs(jointAnisoY - 128) <= 2,
+        `${styleId}@${scale}: collar anisotropy should be circumferential`,
+      );
       assert.ok(jointAnisoB >= 180, `${styleId}@${scale}: collar anisotropy magnitude ${jointAnisoB} < 180`);
 
       const yShaft = Math.round(0.25 * expectedH);
@@ -216,13 +204,28 @@ test('generateCueShaftBuffers satisfies dimensions, alpha, ORM, clearcoat, norma
       const yBumper = Math.round(0.986 * expectedH);
       assert.equal(rowMeanChannel(maps.orm, expectedW, yShaft, 2), 0, `${styleId}@${scale}: shaft must be dielectric`);
       assert.equal(rowMeanChannel(maps.orm, expectedW, yButt, 2), 0, `${styleId}@${scale}: butt must be dielectric`);
-      assert.equal(rowMeanChannel(maps.orm, expectedW, yBumper, 2), 0, `${styleId}@${scale}: rubber bumper must be dielectric`);
+      assert.equal(
+        rowMeanChannel(maps.orm, expectedW, yBumper, 2),
+        0,
+        `${styleId}@${scale}: rubber bumper must be dielectric`,
+      );
 
       const buttRough = rowMeanChannel(maps.orm, expectedW, yButt, 1);
       const bumperRough = rowMeanChannel(maps.orm, expectedW, yBumper, 1);
-      assert.ok(bumperRough > buttRough + 100, `${styleId}@${scale}: bumper rough ${bumperRough} should exceed butt ${buttRough}`);
-      assert.equal(rowMeanChannel(clearcoat, expectedW, yBumper, 0), 0, `${styleId}@${scale}: rubber bumper clearcoat must be 0`);
-      assert.equal(rowMeanChannel(anisotropy, expectedW, yBumper, 2), 0, `${styleId}@${scale}: rubber bumper anisotropy B must be 0`);
+      assert.ok(
+        bumperRough > buttRough + 100,
+        `${styleId}@${scale}: bumper rough ${bumperRough} should exceed butt ${buttRough}`,
+      );
+      assert.equal(
+        rowMeanChannel(clearcoat, expectedW, yBumper, 0),
+        0,
+        `${styleId}@${scale}: rubber bumper clearcoat must be 0`,
+      );
+      assert.equal(
+        rowMeanChannel(anisotropy, expectedW, yBumper, 2),
+        0,
+        `${styleId}@${scale}: rubber bumper anisotropy B must be 0`,
+      );
 
       if (styleId === 'carbon') {
         const yGrip = Math.round(0.71 * expectedH);
@@ -235,20 +238,32 @@ test('generateCueShaftBuffers satisfies dimensions, alpha, ORM, clearcoat, norma
         const buttCc = rowMeanChannel(clearcoat, expectedW, yButt, 0);
         const shaftCc = rowMeanChannel(clearcoat, expectedW, yShaft, 0);
         assert.ok(buttCc >= 220, `${styleId}@${scale}: lacquered butt clearcoat ${buttCc} should be >= 220`);
-        assert.ok(shaftCc >= 20 && shaftCc <= 70, `${styleId}@${scale}: satin shaft clearcoat ${shaftCc} out of satin range`);
+        assert.ok(
+          shaftCc >= 20 && shaftCc <= 70,
+          `${styleId}@${scale}: satin shaft clearcoat ${shaftCc} out of satin range`,
+        );
       }
 
-      const yJointSeam = Math.round((styleId === 'carbon' ? 0.488 : 0.490) * expectedH);
+      const yJointSeam = Math.round((styleId === 'carbon' ? 0.488 : 0.49) * expectedH);
       const yBumperSeam = Math.round(0.974 * expectedH);
-      assert.ok(rowMinChannel(maps.orm, expectedW, yJointSeam, 0) < 220, `${styleId}@${scale}: joint seam AO should darken`);
-      assert.ok(rowMinChannel(maps.orm, expectedW, yBumperSeam, 0) < 220, `${styleId}@${scale}: bumper seam AO should darken`);
+      assert.ok(
+        rowMinChannel(maps.orm, expectedW, yJointSeam, 0) < 220,
+        `${styleId}@${scale}: joint seam AO should darken`,
+      );
+      assert.ok(
+        rowMinChannel(maps.orm, expectedW, yBumperSeam, 0) < 220,
+        `${styleId}@${scale}: bumper seam AO should darken`,
+      );
 
-      const yRegionStart = Math.round((styleId === 'carbon' ? 0.10 : 0.74) * expectedH);
-      const yRegionEnd = Math.round((styleId === 'carbon' ? 0.40 : 0.82) * expectedH);
+      const yRegionStart = Math.round((styleId === 'carbon' ? 0.1 : 0.74) * expectedH);
+      const yRegionEnd = Math.round((styleId === 'carbon' ? 0.4 : 0.82) * expectedH);
       const baseRms = normalRmsDeviation(maps.normal, expectedW, yRegionStart, yRegionEnd);
       const coatRms = normalRmsDeviation(clearcoatNormal, expectedW, yRegionStart, yRegionEnd);
       assert.ok(baseRms > 0.015, `${styleId}@${scale}: base normal should have relief, got ${baseRms}`);
-      assert.ok(coatRms < baseRms * 0.15, `${styleId}@${scale}: clearcoatNormal (${coatRms}) must be smoother than normal (${baseRms})`);
+      assert.ok(
+        coatRms < baseRms * 0.15,
+        `${styleId}@${scale}: clearcoatNormal (${coatRms}) must be smoother than normal (${baseRms})`,
+      );
 
       const bumperCoatRms = normalRmsDeviation(
         clearcoatNormal,
@@ -314,7 +329,7 @@ test('ash4 volumetric wood grain varies along both u and v with distinct ring an
   let minV = 255;
   let maxV = 0;
   for (let y = Math.round(0.06 * h); y < Math.round(0.45 * h); y++) {
-    const lum = maps.albedo[(y * w) * 4];
+    const lum = maps.albedo[y * w * 4];
     if (lum < minV) minV = lum;
     if (lum > maxV) maxV = lum;
   }
@@ -388,7 +403,10 @@ test('ferrule and tip buffers generate chalk dusting, dielectric vs metal ferrul
       assert.equal(cleanMetal, 0, 'ivory ferrule must have 0 metalness everywhere');
       assert.equal(rowMeanChannel(ferrule.orm, ferrule.width, 1, 2), 0);
     } else {
-      assert.ok(cleanMetal >= Math.round(visual.ferruleMetalness * 255) - 2, `${styleId}: metallic ferrule body metalness`);
+      assert.ok(
+        cleanMetal >= Math.round(visual.ferruleMetalness * 255) - 2,
+        `${styleId}: metallic ferrule body metalness`,
+      );
     }
 
     assert.equal(tip.width, 128);
@@ -404,7 +422,10 @@ test('ferrule and tip buffers generate chalk dusting, dielectric vs metal ferrul
 
     assert.equal(rowMeanChannel(tip.orm, tip.width, 36, 2), 0);
     const leatherRough = rowMeanChannel(tip.orm, tip.width, 36, 1);
-    assert.ok(leatherRough >= 205 && leatherRough <= 245, `${styleId}: leather rough ${leatherRough} out of 0.80..0.96 range`);
+    assert.ok(
+      leatherRough >= 205 && leatherRough <= 245,
+      `${styleId}: leather rough ${leatherRough} out of 0.80..0.96 range`,
+    );
 
     let minBandLum = 255;
     let maxBandLum = 0;
@@ -413,14 +434,20 @@ test('ferrule and tip buffers generate chalk dusting, dielectric vs metal ferrul
       if (lum < minBandLum) minBandLum = lum;
       if (lum > maxBandLum) maxBandLum = lum;
     }
-    assert.ok(maxBandLum - minBandLum >= 22, `${styleId}: expected distinct laminated tip bands, diff=${maxBandLum - minBandLum}`);
+    assert.ok(
+      maxBandLum - minBandLum >= 22,
+      `${styleId}: expected distinct laminated tip bands, diff=${maxBandLum - minBandLum}`,
+    );
 
     assert.equal(rowMeanChannel(tip.domeOrm, tip.domeWidth, 32, 2), 0);
     const domeRough = rowMeanChannel(tip.domeOrm, tip.domeWidth, 32, 1);
     assert.ok(domeRough >= 230, `${styleId}: chalk dome roughness ${domeRough} should be powdery matte (>= 230)`);
     const domeChalkR = rowMeanChannel(tip.domeAlbedo, tip.domeWidth, 16, 0);
     const domeChalkB = rowMeanChannel(tip.domeAlbedo, tip.domeWidth, 16, 2);
-    assert.ok(domeChalkB > domeChalkR, `${styleId}: chalk dome should show cool chalk pigment (B=${domeChalkB}, R=${domeChalkR})`);
+    assert.ok(
+      domeChalkB > domeChalkR,
+      `${styleId}: chalk dome should show cool chalk pigment (B=${domeChalkB}, R=${domeChalkR})`,
+    );
   }
 
   const a = generateCueShaftBuffers('imperial', 0.5, true);
@@ -441,10 +468,18 @@ test('acquireCueSurfaceMaps configures Three.js texture color spaces, wrapping, 
       let w = 0;
       let h = 0;
       return {
-        get width() { return w; },
-        set width(val: number) { w = val; },
-        get height() { return h; },
-        set height(val: number) { h = val; },
+        get width() {
+          return w;
+        },
+        set width(val: number) {
+          w = val;
+        },
+        get height() {
+          return h;
+        },
+        set height(val: number) {
+          h = val;
+        },
         getContext(kind: string) {
           if (kind !== '2d') return null;
           return {
@@ -531,11 +566,7 @@ test('CuePreviewBaker pure config, frustum framing, splice/diamond roll orientat
     assert.ok(f.halfH > CUE_BUTT_R * PREVIEW_RADIAL_SCALE * 1.8, 'vertical frustum must leave room for drop-shadow');
   }
 
-  const camDir = new THREE.Vector3(
-    PREVIEW_CAMERA_POS[0],
-    PREVIEW_CAMERA_POS[1],
-    PREVIEW_CAMERA_POS[2],
-  ).normalize();
+  const camDir = new THREE.Vector3(PREVIEW_CAMERA_POS[0], PREVIEW_CAMERA_POS[1], PREVIEW_CAMERA_POS[2]).normalize();
 
   const cases: readonly { pattern: 'ash4' | 'maple4' | 'rosewood4' | 'ivory6' | 'imperial6'; uPeak: number }[] = [
     { pattern: 'ash4', uPeak: 1 / 8 },
@@ -571,25 +602,24 @@ test('CuePreviewBaker pure config, frustum framing, splice/diamond roll orientat
   assert.deepEqual(acesFilmicTonemapAndSrgb(0, 0, 0, 0), [0, 0, 0, 0]);
   const full = acesFilmicTonemapAndSrgb(0.45, 0.32, 0.18, 1.0);
   const half = acesFilmicTonemapAndSrgb(0.45 * 0.5, 0.32 * 0.5, 0.18 * 0.5, 0.5);
-  assert.ok(Math.abs(full[0] - half[0]) < 1e-6 && Math.abs(full[1] - half[1]) < 1e-6 && Math.abs(full[2] - half[2]) < 1e-6);
+  assert.ok(
+    Math.abs(full[0] - half[0]) < 1e-6 && Math.abs(full[1] - half[1]) < 1e-6 && Math.abs(full[2] - half[2]) < 1e-6,
+  );
   assert.equal(half[3], 0.5);
 
   const gray = acesFilmicTonemapAndSrgb(0.5, 0.5, 0.5, 1.0);
-  assert.ok(Math.abs(gray[0] - gray[1]) < 1e-3 && Math.abs(gray[1] - gray[2]) < 1e-3, 'ACESFilmic preserves neutral gray');
+  assert.ok(
+    Math.abs(gray[0] - gray[1]) < 1e-3 && Math.abs(gray[1] - gray[2]) < 1e-3,
+    'ACESFilmic preserves neutral gray',
+  );
 
   const bright = acesFilmicTonemapAndSrgb(12.0, 12.0, 12.0, 1.0);
   assert.ok(bright[0] > 0.92 && bright[0] <= 1.0);
 
-  const src = new Uint8Array([
-    10, 20, 30, 40, 50, 60, 70, 80,
-    90, 100, 110, 120, 130, 140, 150, 160,
-  ]);
+  const src = new Uint8Array([10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160]);
   const dst = new Uint8ClampedArray(16);
   flipRgbaRowsVertically(src, dst, 2, 2);
-  assert.deepEqual(Array.from(dst), [
-    90, 100, 110, 120, 130, 140, 150, 160,
-    10, 20, 30, 40, 50, 60, 70, 80,
-  ]);
+  assert.deepEqual(Array.from(dst), [90, 100, 110, 120, 130, 140, 150, 160, 10, 20, 30, 40, 50, 60, 70, 80]);
 
   const lostRenderer = {
     getContext: () => ({ isContextLost: () => true }),

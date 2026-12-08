@@ -34,11 +34,7 @@ import type {
 } from '../types.ts';
 import { ERROR_TEXT_ZH, mergeMatchSummary } from './settings.ts';
 
-export function pickRivalName(
-  players: readonly PlayerInfo[],
-  mySeat: number | null,
-  game: GameState | null,
-): string | null {
+function pickRivalName(players: readonly PlayerInfo[], mySeat: number | null, game: GameState | null): string | null {
   if (game && (mySeat === null || game.turn !== mySeat) && players[game.turn]?.name) {
     return players[game.turn].name;
   }
@@ -147,11 +143,7 @@ export interface SessionWiringHost {
   stepShotClock(): void;
   updateWallScoreboard(): void;
   syncHud(): void;
-  resolvePhysicsForShot(
-    state: GameState,
-    seat: number,
-    maintenanceOverride?: CueMaintenanceState,
-  ): CuePhysicsProfile;
+  resolvePhysicsForShot(state: GameState, seat: number, maintenanceOverride?: CueMaintenanceState): CuePhysicsProfile;
   beginStrokePlayback(
     preState: GameState,
     seat: number,
@@ -333,11 +325,7 @@ export function createSessionCallbacks(host: SessionWiringHost): SessionCallback
           ((c.k === 'foul' || c.k === 'chaseFoul') && c.reason === 'shotClock') ||
           (c.k === 'chase' && c.kind === 'threeFouls'),
       );
-      if (
-        hadShotClockTimeout ||
-        state.phase === 'over' ||
-        (prevGame !== null && prevGame.turn !== state.turn)
-      ) {
+      if (hadShotClockTimeout || state.phase === 'over' || (prevGame !== null && prevGame.turn !== state.turn)) {
         host.cancelStroke();
         host.cancelRefereePresentation();
       }

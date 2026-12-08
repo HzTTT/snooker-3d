@@ -1,3 +1,4 @@
+import { hasAsciiControlChar } from '../branded.ts';
 import { DEFAULT_CIGARETTE_ID, isCigaretteBrandId } from '../cigarettes.ts';
 import {
   isBreakCueId,
@@ -40,11 +41,7 @@ import {
   isHandGestureId,
   isProgressMode,
 } from './catalog.ts';
-import {
-  createDefaultEconomy,
-  createEmptyRatingBook,
-  normalizeUsername,
-} from './rating.ts';
+import { createDefaultEconomy, createEmptyRatingBook, normalizeUsername } from './rating.ts';
 import {
   DEFAULT_LOADOUT,
   INITIAL_RATING,
@@ -77,7 +74,6 @@ import type {
 } from './types.ts';
 import { evaluateAchievementTier, maxTier, sanitizeLoadout } from './unlocks.ts';
 
-const CONTROL_CHAR_ANY = /[\u0000-\u001f\u007f]/;
 const RECORD_ID_MAX = 128;
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -94,12 +90,7 @@ function isSignedInt(value: unknown, min: number, max: number): value is number 
 }
 
 function isValidRecordId(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length > 0 &&
-    value.length <= RECORD_ID_MAX &&
-    !CONTROL_CHAR_ANY.test(value)
-  );
+  return typeof value === 'string' && value.length > 0 && value.length <= RECORD_ID_MAX && !hasAsciiControlChar(value);
 }
 
 function isMatchKind(value: unknown): value is MatchKind {
@@ -345,7 +336,12 @@ export function parseProgressEvent(raw: unknown): ProgressEvent | null {
       event.goldenBreaks = raw.goldenBreaks;
     }
     if (raw.matchTpa !== undefined) {
-      if (typeof raw.matchTpa !== 'number' || !Number.isFinite(raw.matchTpa) || raw.matchTpa < 0 || raw.matchTpa > 1000) {
+      if (
+        typeof raw.matchTpa !== 'number' ||
+        !Number.isFinite(raw.matchTpa) ||
+        raw.matchTpa < 0 ||
+        raw.matchTpa > 1000
+      ) {
         return null;
       }
       event.matchTpa = raw.matchTpa;
@@ -944,11 +940,7 @@ export function parseStoredProfile(raw: unknown): UserProfile | null {
     isHandAccessoryId,
     DEFAULT_LOADOUT.bridgeAccessory,
   );
-  const handGesture = parseStoredLoadoutSlot(
-    raw.loadout.handGesture,
-    isHandGestureId,
-    DEFAULT_LOADOUT.handGesture,
-  );
+  const handGesture = parseStoredLoadoutSlot(raw.loadout.handGesture, isHandGestureId, DEFAULT_LOADOUT.handGesture);
   const breakCue = parseStoredLoadoutSlot(raw.loadout.breakCue, isBreakCueId, DEFAULT_LOADOUT.breakCue);
   const tipId = parseStoredLoadoutSlot(raw.loadout.tipId, isCueTipId, DEFAULT_LOADOUT.tipId);
   const chalkId = parseStoredLoadoutSlot(raw.loadout.chalkId, isChalkBrandId, DEFAULT_LOADOUT.chalkId);

@@ -43,7 +43,10 @@ test('Pro AI reliably pots an open straight-in red', () => {
   const cmd = chooseAiShot(s, 'pro', makeRng(99));
   const res = match.shoot(seat, cmd);
   assert.ok(res !== null);
-  assert.equal(res.calls.some((c) => c.k === 'pot'), true);
+  assert.equal(
+    res.calls.some((c) => c.k === 'pot'),
+    true,
+  );
   assert.equal(res.state.scores[seat], 1);
 });
 
@@ -121,7 +124,10 @@ test('Pro AI reliably pots an open target ball with ball-in-hand anywhere in chi
     assert.ok(cmd.cue !== null, 'AI must supply cue placement when inHand');
     const res = match.shoot(seat, cmd);
     assert.ok(res !== null, 'Match.shoot must accept chinese8 ball-in-hand shot');
-    assert.equal(res.calls.some((c) => c.k === 'foul'), false);
+    assert.equal(
+      res.calls.some((c) => c.k === 'foul'),
+      false,
+    );
     assert.equal(res.state.on[2], false, 'ball 2 should be potted');
     assert.equal(res.state.turn, seat, 'potting own ball keeps turn');
   }
@@ -148,7 +154,10 @@ test('Pro AI reliably pots an open target ball with ball-in-hand anywhere in chi
     assert.ok(cmd.cue !== null, 'AI must supply cue placement when inHand');
     const res = match.shoot(seat, cmd);
     assert.ok(res !== null, 'Match.shoot must accept chase9 ball-in-hand shot');
-    assert.equal(res.calls.some((c) => c.k === 'chaseFoul'), false);
+    assert.equal(
+      res.calls.some((c) => c.k === 'chaseFoul'),
+      false,
+    );
     assert.equal(res.state.on[1], false, 'lowest ball 1 should be potted');
     assert.equal(res.state.turn, seat, 'potting lowest ball keeps turn');
   }
@@ -189,7 +198,11 @@ test('AI places cue ball inside kitchen after a chinese8 break foul and Match ac
 
   const res = match.shoot(seat, cmd);
   assert.ok(res !== null, 'Match.shoot must accept AI kitchen placement after chinese8 break foul');
-  assert.equal(res.calls.some((c) => c.k === 'foul'), false, 'AI shot from kitchen after break foul should be legal');
+  assert.equal(
+    res.calls.some((c) => c.k === 'foul'),
+    false,
+    'AI shot from kitchen after break foul should be legal',
+  );
 });
 
 test('createDrillState supports endgame across chinese8 and chase variants with non-overlapping balls', () => {

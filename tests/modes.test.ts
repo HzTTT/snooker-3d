@@ -49,14 +49,8 @@ function assertValidTableLayout(state: GameState, context: string): void {
     const x = state.xz[i * 2];
     const z = state.xz[i * 2 + 1];
     assert.ok(Number.isFinite(x) && Number.isFinite(z), `${context}: ball ${i} finite`);
-    assert.ok(
-      Math.abs(x) < hl - ballR - 1e-4,
-      `${context}: ball ${i} x=${x} inside ±${hl - ballR}`,
-    );
-    assert.ok(
-      Math.abs(z) < hw - ballR - 1e-4,
-      `${context}: ball ${i} z=${z} inside ±${hw - ballR}`,
-    );
+    assert.ok(Math.abs(x) < hl - ballR - 1e-4, `${context}: ball ${i} x=${x} inside ±${hl - ballR}`);
+    assert.ok(Math.abs(z) < hw - ballR - 1e-4, `${context}: ball ${i} z=${z} inside ±${hw - ballR}`);
     active.push(i);
   }
   const minDist = 2 * ballR;
@@ -64,10 +58,7 @@ function assertValidTableLayout(state: GameState, context: string): void {
     for (let b = a + 1; b < active.length; b++) {
       const i = active[a];
       const j = active[b];
-      const d = Math.hypot(
-        state.xz[i * 2] - state.xz[j * 2],
-        state.xz[i * 2 + 1] - state.xz[j * 2 + 1],
-      );
+      const d = Math.hypot(state.xz[i * 2] - state.xz[j * 2], state.xz[i * 2 + 1] - state.xz[j * 2 + 1]);
       assert.ok(d > minDist, `${context}: balls ${i} & ${j} overlap (d=${d}, min=${minDist})`);
     }
   }
@@ -278,13 +269,7 @@ test('scoreExamShot and gradeExamScore score pot_zone, pool_cut_rail, visit_brea
   assert.equal(contRes.points, 55);
 
   const postEnd = { ...preBreak, breakPts: 0, turn: 1 };
-  const endRes = scoreExamShot(
-    'snooker_lineup_exam',
-    lineupStep,
-    preBreak,
-    postEnd,
-    makeTelemetry({ legalPots: 0 }),
-  );
+  const endRes = scoreExamShot('snooker_lineup_exam', lineupStep, preBreak, postEnd, makeTelemetry({ legalPots: 0 }));
   assert.equal(endRes.stepDone, true);
   assert.equal(endRes.points, 48);
   assert.equal(gradeExamScore('snooker_lineup_exam', 24), 'none');
@@ -296,13 +281,11 @@ test('scoreExamShot and gradeExamScore score pot_zone, pool_cut_rail, visit_brea
   // 4. escape: snooker_escape_exam
   const escStep = createExamStep('snooker_escape_exam', 0, 1);
   assert.equal(
-    scoreExamShot('snooker_escape_exam', escStep, escStep.state, escStep.state, makeTelemetry({ hadFoul: true })).points,
+    scoreExamShot('snooker_escape_exam', escStep, escStep.state, escStep.state, makeTelemetry({ hadFoul: true }))
+      .points,
     0,
   );
-  assert.equal(
-    scoreExamShot('snooker_escape_exam', escStep, escStep.state, escStep.state, makeTelemetry()).points,
-    14,
-  );
+  assert.equal(scoreExamShot('snooker_escape_exam', escStep, escStep.state, escStep.state, makeTelemetry()).points, 14);
   assert.equal(
     scoreExamShot(
       'snooker_escape_exam',
@@ -378,12 +361,7 @@ test('Playing the Ghost handles break -> ball-in-hand anywhere -> runout win vs 
 
   // Break foul -> ghost wins rack 1 immediately
   const postBreakFoul: GameState = { ...init.game, shotNo: 1, turn: 1 };
-  const foulRes = applyGhostShotResult(
-    init.ghost,
-    init.game,
-    postBreakFoul,
-    makeTelemetry({ hadFoul: true }),
-  );
+  const foulRes = applyGhostShotResult(init.ghost, init.game, postBreakFoul, makeTelemetry({ hadFoul: true }));
   assert.equal(foulRes.rackOutcome, 'ghost_won');
   assert.equal(foulRes.ghost.ghostRacks, 1);
   assert.equal(foulRes.ghost.playerRacks, 0);
@@ -415,23 +393,13 @@ test('Playing the Ghost handles break -> ball-in-hand anywhere -> runout win vs 
 
   // Post-break legal pot keeps turn = 0
   const postMidPot: GameState = { ...breakRes.nextGame, shotNo: 2, turn: 0, inHand: false };
-  const midRes = applyGhostShotResult(
-    breakRes.ghost,
-    breakRes.nextGame,
-    postMidPot,
-    makeTelemetry({ legalPots: 1 }),
-  );
+  const midRes = applyGhostShotResult(breakRes.ghost, breakRes.nextGame, postMidPot, makeTelemetry({ legalPots: 1 }));
   assert.equal(midRes.rackOutcome, 'continue');
   assert.equal(midRes.nextGame.turn, 0);
 
   // Runout clearance -> player wins rack 2
   const postClear: GameState = { ...midRes.nextGame, shotNo: 6, phase: 'over', winner: 0 };
-  const winRack2 = applyGhostShotResult(
-    midRes.ghost,
-    midRes.nextGame,
-    postClear,
-    makeTelemetry({ legalPots: 1 }),
-  );
+  const winRack2 = applyGhostShotResult(midRes.ghost, midRes.nextGame, postClear, makeTelemetry({ legalPots: 1 }));
   assert.equal(winRack2.rackOutcome, 'player_won');
   assert.equal(winRack2.ghost.playerRacks, 1);
   assert.equal(winRack2.ghost.currentStreak, 1);
@@ -524,7 +492,7 @@ test('Order of Merit Career Tour progresses 3 rounds, awards prizes/merit/trophy
 
   // Full championship win across 3 rounds
   const ev = getTourEvent('club_open');
-  let run = createTourRun('club_open');
+  const run = createTourRun('club_open');
   assert.equal(run.round, 0);
   assert.equal(run.completed, false);
 

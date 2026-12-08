@@ -164,8 +164,8 @@ export const TABLE_SPECS: Record<TableSpec['id'], TableSpec> = {
     leatherH: 0.042,
     leatherLip: 0.012,
     bedHeight: 0.86,
-    corner: { throat: 0.104, jawR: 0.064, holeR: 0.068, fall: 0.010 },
-    middle: { throat: 0.120, jawR: 0.040, holeR: 0.072, fall: 0.007 },
+    corner: { throat: 0.104, jawR: 0.064, holeR: 0.068, fall: 0.01 },
+    middle: { throat: 0.12, jawR: 0.04, holeR: 0.072, fall: 0.007 },
     marking: 'headstring',
     lineX: -1.27 / 2,
     dRadius: 0,
@@ -189,8 +189,8 @@ export const TABLE_SPECS: Record<TableSpec['id'], TableSpec> = {
     leatherH: 0.042,
     leatherLip: 0.012,
     bedHeight: 0.86,
-    corner: { throat: 0.104, jawR: 0.064, holeR: 0.068, fall: 0.010 },
-    middle: { throat: 0.120, jawR: 0.040, holeR: 0.072, fall: 0.007 },
+    corner: { throat: 0.104, jawR: 0.064, holeR: 0.068, fall: 0.01 },
+    middle: { throat: 0.12, jawR: 0.04, holeR: 0.072, fall: 0.007 },
     marking: 'headstring',
     lineX: -1.27 / 2,
     dRadius: 0,
@@ -209,20 +209,10 @@ const SNOOKER_BALLS: readonly BallVisual[] = BALL_COLOR.map((color, index) => ({
   pattern: index === 0 ? 'cue' : 'solid',
 }));
 
-const POOL_COLORS: readonly number[] = [
-  0xf2c21a,
-  0x1652b8,
-  0xcc1c24,
-  0x6b2c91,
-  0xe85d1a,
-  0x12783c,
-  0x7c1d26,
-];
+const POOL_COLORS: readonly number[] = [0xf2c21a, 0x1652b8, 0xcc1c24, 0x6b2c91, 0xe85d1a, 0x12783c, 0x7c1d26];
 
 function makePoolBalls(objectCount: number): readonly BallVisual[] {
-  const balls: BallVisual[] = [
-    { number: 0, color: 0xf4efe1, pattern: 'cue' },
-  ];
+  const balls: BallVisual[] = [{ number: 0, color: 0xf4efe1, pattern: 'cue' }];
   for (let n = 1; n <= objectCount; n++) {
     if (n === 8) {
       balls.push({ number: n, color: 0x101114, pattern: 'solid' });
@@ -344,9 +334,7 @@ export const VARIANTS: Record<GameVariant, VariantSpec> = {
   },
 };
 
-export const MAX_PLAYERS: number = Math.max(
-  ...GAME_VARIANTS.flatMap((id) => VARIANTS[id].supportedPlayers),
-);
+export const MAX_PLAYERS: number = Math.max(...GAME_VARIANTS.flatMap((id) => VARIANTS[id].supportedPlayers));
 
 export function getVariant(id?: GameVariant): VariantSpec {
   return id ? VARIANTS[id] : VARIANTS.snooker;

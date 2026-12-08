@@ -34,11 +34,21 @@ function withFakeCanvas<T>(fn: () => T): T {
       let h = 0;
       let lastImage: { width: number; height: number; data: Uint8ClampedArray } | null = null;
       return {
-        get width() { return w; },
-        set width(val: number) { w = val; },
-        get height() { return h; },
-        set height(val: number) { h = val; },
-        get _lastImage() { return lastImage; },
+        get width() {
+          return w;
+        },
+        set width(val: number) {
+          w = val;
+        },
+        get height() {
+          return h;
+        },
+        set height(val: number) {
+          h = val;
+        },
+        get _lastImage() {
+          return lastImage;
+        },
         getContext(kind: string) {
           if (kind !== '2d') return null;
           return {
@@ -122,7 +132,10 @@ test('standard (medium) materials use lightweight Lambert for matte surfaces, ve
     const mats = createMaterials('standard', 0.5, 'snookerGreen');
     try {
       assert.ok(mats.bed instanceof THREE.MeshLambertMaterial, 'medium bed cloth should use per-fragment Lambert');
-      assert.ok(mats.cushion instanceof THREE.MeshLambertMaterial, 'medium cushion cloth should use per-fragment Lambert');
+      assert.ok(
+        mats.cushion instanceof THREE.MeshLambertMaterial,
+        'medium cushion cloth should use per-fragment Lambert',
+      );
       assert.ok(mats.bed.normalMap, 'medium bed cloth keeps normalMap');
       assert.equal(mats.bed.normalMap.anisotropy, 1, 'medium cloth normalMap avoids expensive grazing AF');
       assert.equal(mats.bed.map?.anisotropy, 4, 'medium cloth albedo keeps crisp 4x AF');
@@ -140,7 +153,10 @@ test('standard (medium) materials use lightweight Lambert for matte surfaces, ve
       assert.ok(bedShader.fragmentShader.includes('railAO'), 'bed cloth includes zero-texture cushion undercut AO');
       assert.ok(bedShader.fragmentShader.includes('float velvet ='), 'bed cloth includes grazing velvet sheen');
       assert.ok(!bedShader.fragmentShader.includes('ballOcclusion'), 'medium bed avoids per-fragment 22-ball loop');
-      assert.ok(!bedShader.fragmentShader.includes('texture2D(map, vWp.xz'), 'medium bed uses zero-texture macro variation');
+      assert.ok(
+        !bedShader.fragmentShader.includes('texture2D(map, vWp.xz'),
+        'medium bed uses zero-texture macro variation',
+      );
 
       assert.ok(mats.carpet instanceof THREE.MeshLambertMaterial);
       assert.ok(mats.wallpaper instanceof THREE.MeshLambertMaterial);
@@ -183,15 +199,15 @@ test('standard (medium) ball shader applies phenolic F0, tube-lamp highlight wid
         vertexShader: THREE.ShaderLib.standard.vertexShader,
         fragmentShader: THREE.ShaderLib.standard.fragmentShader,
       };
-      mat.onBeforeCompile(
-        shader as unknown as THREE.WebGLProgramParametersWithUniforms,
-        {} as THREE.WebGLRenderer,
-      );
+      mat.onBeforeCompile(shader as unknown as THREE.WebGLProgramParametersWithUniforms, {} as THREE.WebGLRenderer);
       assert.ok(shader.fragmentShader.includes('material.specularColorBlended = vec3(0.052)'));
       assert.ok(shader.fragmentShader.includes('material.roughness = max(polish, 0.2)'));
       assert.ok(shader.fragmentShader.includes('float foot = smoothstep'));
       assert.ok(!shader.fragmentShader.includes('traceBalls'), 'medium ball shader must not run 22-ball raytrace loop');
-      assert.ok(!shader.fragmentShader.includes('ballOcclusion'), 'medium ball shader must not run 22-ball occlusion loop');
+      assert.ok(
+        !shader.fragmentShader.includes('ballOcclusion'),
+        'medium ball shader must not run 22-ball occlusion loop',
+      );
     } finally {
       mat.dispose();
     }
@@ -300,14 +316,33 @@ test('roomMesh trophy table and silverware sit unobstructed on north wall with z
       assert.ok(Math.abs(tableCenter.x - TROPHY_TABLE_X) < 1e-3);
       assert.ok(Math.abs(tableCenter.z - TROPHY_TABLE_Z) < 1e-3);
       assert.ok(TROPHY_TABLE_Z < -ROOM_HZ + 1.0, 'trophy table sits along north wall');
-      assert.ok(Math.abs(trophyGroupBox.min.y - trophyTableBox.max.y) < 0.02, 'silverware rests cleanly on trophy pedestal');
+      assert.ok(
+        Math.abs(trophyGroupBox.min.y - trophyTableBox.max.y) < 0.02,
+        'silverware rests cleanly on trophy pedestal',
+      );
 
       assert.equal(trophyTableBox.intersectsBox(armchairsBox), false, 'trophy table must not overlap south armchairs');
-      assert.equal(trophyGroupBox.intersectsBox(armchairsBox), false, 'trophy silverware must not overlap south armchairs');
-      assert.equal(trophyTableBox.intersectsBox(sideTablesBox), false, 'trophy table must not overlap south side tables');
-      assert.equal(trophyGroupBox.intersectsBox(sideTablesBox), false, 'trophy silverware must not overlap south side tables');
+      assert.equal(
+        trophyGroupBox.intersectsBox(armchairsBox),
+        false,
+        'trophy silverware must not overlap south armchairs',
+      );
+      assert.equal(
+        trophyTableBox.intersectsBox(sideTablesBox),
+        false,
+        'trophy table must not overlap south side tables',
+      );
+      assert.equal(
+        trophyGroupBox.intersectsBox(sideTablesBox),
+        false,
+        'trophy silverware must not overlap south side tables',
+      );
       assert.equal(trophyTableBox.intersectsBox(rackCuesBox), false, 'trophy table must not overlap west 6-cue rack');
-      assert.equal(trophyGroupBox.intersectsBox(rackCuesBox), false, 'trophy silverware must not overlap west 6-cue rack');
+      assert.equal(
+        trophyGroupBox.intersectsBox(rackCuesBox),
+        false,
+        'trophy silverware must not overlap west 6-cue rack',
+      );
 
       for (const chairX of ARMCHAIR_XS) {
         const chairBox = new THREE.Box3(

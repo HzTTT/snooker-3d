@@ -3,10 +3,11 @@ import { ST_GONE, ST_POTTED } from '../../shared/physics.ts';
 import type { Call, GameState } from '../../shared/rules.ts';
 import { buildTableGeometry } from '../../shared/table.ts';
 import type { Pocket } from '../../shared/table.ts';
+import type { TriangleStyle } from '../../shared/renderTypes.ts';
 import { getVariant } from '../../shared/variants.ts';
 import type { GameVariant, TableSpec } from '../../shared/variants.ts';
 
-export type TriangleStyle = 'triangle15' | 'diamond9' | 'triangle6' | 'diamond4';
+export type { TriangleStyle };
 
 export interface BallMoveOp {
   readonly ball: number;
@@ -35,12 +36,7 @@ export type RefereeTask =
       readonly finalStateOn: readonly boolean[];
     };
 
-function findNearestPocket(
-  pockets: readonly Pocket[],
-  x: number,
-  z: number,
-  preferZSign: -1 | 1 = -1,
-): Pocket {
+function findNearestPocket(pockets: readonly Pocket[], x: number, z: number, preferZSign: -1 | 1 = -1): Pocket {
   let best = pockets[0];
   let bestScore = Infinity;
   for (const p of pockets) {
@@ -55,7 +51,9 @@ function findNearestPocket(
   return best;
 }
 
-function sortMovesPerimeter<T extends { readonly to: readonly [number, number]; readonly instantOnly?: boolean }>(moves: T[]): T[] {
+function sortMovesPerimeter<T extends { readonly to: readonly [number, number]; readonly instantOnly?: boolean }>(
+  moves: T[],
+): T[] {
   return moves.sort((a, b) => {
     const ai = a.instantOnly ? 0 : 1;
     const bi = b.instantOnly ? 0 : 1;

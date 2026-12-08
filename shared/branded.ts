@@ -8,7 +8,31 @@ export const ROOM_CODE_LENGTH = 5;
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 const ROOM_CODE_RE = /^[A-Z0-9]{5}$/;
-const CONTROL_CHARS_GLOBAL = /[\u0000-\u001f\u007f]/g;
+
+/** Strip ASCII C0 (0x00..0x1f) and DEL (0x7f) control characters. */
+export function stripAsciiControlChars(input: string): string {
+  let out = '';
+  let lastClean = 0;
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      if (i > lastClean) out += input.slice(lastClean, i);
+      lastClean = i + 1;
+    }
+  }
+  if (lastClean === 0) return input;
+  if (lastClean < input.length) out += input.slice(lastClean);
+  return out;
+}
+
+/** True iff `input` contains any ASCII C0 (0x00..0x1f) or DEL (0x7f) control character. */
+export function hasAsciiControlChar(input: string): boolean {
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
 
 /** 5-character trimmed uppercase room identifier (e.g. "AB23Z"). */
 export type RoomCode = string & { readonly __brand: 'RoomCode' };
@@ -74,7 +98,7 @@ export function asServerEpochMs(value: unknown): ServerEpochMs | null {
 /** True iff `value` is already a canonical lowercased, whitespace-normalized `UserKey`. */
 export function isUserKey(value: unknown): value is UserKey {
   if (typeof value !== 'string') return false;
-  const cleaned = value.replace(CONTROL_CHARS_GLOBAL, '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const cleaned = stripAsciiControlChars(value).trim().replace(/\s+/g, ' ').toLowerCase();
   if (cleaned !== value) return false;
   const len = Array.from(cleaned).length;
   return len > 0 && len <= NAME_MAX;
@@ -83,7 +107,7 @@ export function isUserKey(value: unknown): value is UserKey {
 /** Normalize an untrusted username/key string into a `UserKey`, or `null` if empty/oversized. */
 export function asUserKey(raw: unknown): UserKey | null {
   if (typeof raw !== 'string') return null;
-  const cleaned = raw.replace(CONTROL_CHARS_GLOBAL, '').trim().replace(/\s+/g, ' ');
+  const cleaned = stripAsciiControlChars(raw).trim().replace(/\s+/g, ' ');
   const len = Array.from(cleaned).length;
   if (len === 0 || len > NAME_MAX) return null;
   return cleaned.toLowerCase() as UserKey;

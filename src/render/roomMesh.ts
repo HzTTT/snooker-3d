@@ -23,14 +23,18 @@ import { box, worldUV } from './geo.ts';
 import type { Materials } from './materials.ts';
 import { paintingTexture, plaqueTexture } from './textures.ts';
 
-export { FLOOR_Y };
-export const CEILING_Y = ROOM_H - BED_HEIGHT;
+const CEILING_Y = ROOM_H - BED_HEIGHT;
 /** Height of the table lamps above the bed. */
 export const LAMP_H = 1.15;
 /** Luminous intensity of a table lamp in candela; the outer pairs are a little stronger. */
 const LAMP_CD = 3.65;
 const LAMP_SPOTS: readonly (readonly [number, number, number])[] = [
-  [-1.45, -0.55, 1.25], [-1.45, 0.55, 1.25], [0, -0.55, 1], [0, 0.55, 1], [1.45, -0.55, 1.25], [1.45, 0.55, 1.25],
+  [-1.45, -0.55, 1.25],
+  [-1.45, 0.55, 1.25],
+  [0, -0.55, 1],
+  [0, 0.55, 1],
+  [1.45, -0.55, 1.25],
+  [1.45, 0.55, 1.25],
 ];
 export const BED_RADIANCE = (LAMP_CD * 1.95) / (LAMP_H * LAMP_H) / Math.PI;
 
@@ -51,7 +55,7 @@ export interface ScoreInfo {
 }
 
 /** The wall scoreboard, redrawn whenever the score changes. */
-export class Scoreboard {
+class Scoreboard {
   readonly group = new THREE.Group();
   private readonly ctx: CanvasRenderingContext2D;
   private readonly texture: THREE.CanvasTexture;
@@ -69,7 +73,10 @@ export class Scoreboard {
     const face = new THREE.Mesh(
       new THREE.PlaneGeometry(1.36, 0.85),
       new THREE.MeshLambertMaterial({
-        map: this.texture, emissiveMap: this.texture, emissive: 0xffffff, emissiveIntensity: 0.88,
+        map: this.texture,
+        emissiveMap: this.texture,
+        emissive: 0xffffff,
+        emissiveIntensity: 0.88,
       }),
     );
     face.position.z = 0.026;
@@ -81,7 +88,8 @@ export class Scoreboard {
 
   draw(info: ScoreInfo | null, idleTitle = 'S N O O K E R'): void {
     const { ctx } = this;
-    const w = 1024, h = 640;
+    const w = 1024,
+      h = 640;
     const bg = ctx.createLinearGradient(0, 0, 0, h);
     bg.addColorStop(0, '#0e1512');
     bg.addColorStop(1, '#070a09');
@@ -108,7 +116,9 @@ export class Scoreboard {
     }
 
     const header = info.title
-      ? (info.subtitle ? `${info.title}  ·  ${info.subtitle}` : info.title)
+      ? info.subtitle
+        ? `${info.title}  ·  ${info.subtitle}`
+        : info.title
       : `FRAME ${info.frameNo}  ·  BEST OF ${info.bestOf}`;
     ctx.fillText(header, w / 2, 78, w - 120);
 
@@ -152,12 +162,7 @@ export class Scoreboard {
       ctx.textAlign = 'center';
       ctx.fillStyle = '#b08d4c';
       ctx.font = '500 36px Georgia, serif';
-      ctx.fillText(
-        info.footerText ?? `BREAK  ${info.breakPts}      REMAINING  ${info.remaining}`,
-        w / 2,
-        556,
-        w - 120,
-      );
+      ctx.fillText(info.footerText ?? `BREAK  ${info.breakPts}      REMAINING  ${info.remaining}`, w / 2, 556, w - 120);
     } else {
       const rows = Math.min(count, MAX_PLAYERS);
       const compact = rows >= 4;
@@ -165,7 +170,9 @@ export class Scoreboard {
       const yStep = compact ? 100 : 128;
       const rowH = compact ? 86 : 112;
       const dotR = compact ? 10 : 12;
-      const nameFont = compact ? '600 40px Georgia, "Songti SC", "SimSun", serif' : '600 48px Georgia, "Songti SC", "SimSun", serif';
+      const nameFont = compact
+        ? '600 40px Georgia, "Songti SC", "SimSun", serif'
+        : '600 48px Georgia, "Songti SC", "SimSun", serif';
       const framesFont = compact ? '600 36px Georgia, serif' : '600 42px Georgia, serif';
       const scoreFont = compact ? '700 66px Georgia, serif' : '700 82px Georgia, serif';
       for (let seat = 0; seat < rows; seat++) {
@@ -297,7 +304,7 @@ function buildTrophySilverware(): TrophySilverwareRig {
   });
   const bronzeMat = new THREE.MeshStandardMaterial({
     color: 0xc87d4b,
-    metalness: 0.80,
+    metalness: 0.8,
     roughness: 0.28,
     envMapIntensity: 0.85,
   });
@@ -309,8 +316,8 @@ function buildTrophySilverware(): TrophySilverwareRig {
   });
   const brushedSilverMat = new THREE.MeshStandardMaterial({
     color: 0xc4ced8,
-    metalness: 0.80,
-    roughness: 0.30,
+    metalness: 0.8,
+    roughness: 0.3,
     envMapIntensity: 0.82,
   });
   const crystalMat = new THREE.MeshPhysicalMaterial({
@@ -327,7 +334,7 @@ function buildTrophySilverware(): TrophySilverwareRig {
   const goldMat = new THREE.MeshStandardMaterial({
     color: 0xf2c549,
     metalness: 0.86,
-    roughness: 0.20,
+    roughness: 0.2,
     envMapIntensity: 0.96,
   });
   const plaqueBrassMat = new THREE.MeshStandardMaterial({
@@ -348,39 +355,41 @@ function buildTrophySilverware(): TrophySilverwareRig {
   clubCup.name = 'trophy_club_cup';
   clubCup.position.set(0.13, 0, 0.02);
   {
-    const plinthGeo = new THREE.LatheGeometry([
-      new THREE.Vector2(0.0, 0.0),
-      new THREE.Vector2(0.041, 0.0),
-      new THREE.Vector2(0.041, 0.012),
-      new THREE.Vector2(0.036, 0.016),
-      new THREE.Vector2(0.034, 0.032),
-      new THREE.Vector2(0.030, 0.035),
-      new THREE.Vector2(0.0, 0.035),
-    ], 24);
-    const chaliceGeo = new THREE.LatheGeometry([
-      new THREE.Vector2(0.0, 0.035),
-      new THREE.Vector2(0.027, 0.035),
-      new THREE.Vector2(0.025, 0.042),
-      new THREE.Vector2(0.010, 0.052),
-      new THREE.Vector2(0.008, 0.074),
-      new THREE.Vector2(0.014, 0.084),
-      new THREE.Vector2(0.009, 0.095),
-      new THREE.Vector2(0.016, 0.106),
-      new THREE.Vector2(0.035, 0.128),
-      new THREE.Vector2(0.040, 0.160),
-      new THREE.Vector2(0.044, 0.184),
-      new THREE.Vector2(0.046, 0.189),
-      new THREE.Vector2(0.041, 0.190),
-      new THREE.Vector2(0.037, 0.164),
-      new THREE.Vector2(0.028, 0.128),
-      new THREE.Vector2(0.0, 0.114),
-    ], 28);
-    const plateGeo = new THREE.BoxGeometry(0.028, 0.012, 0.003).translate(0, 0.022, -0.035);
-    clubCup.add(
-      makeMesh(plinthGeo, walnutMat),
-      makeMesh(chaliceGeo, bronzeMat),
-      makeMesh(plateGeo, plaqueBrassMat),
+    const plinthGeo = new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.0, 0.0),
+        new THREE.Vector2(0.041, 0.0),
+        new THREE.Vector2(0.041, 0.012),
+        new THREE.Vector2(0.036, 0.016),
+        new THREE.Vector2(0.034, 0.032),
+        new THREE.Vector2(0.03, 0.035),
+        new THREE.Vector2(0.0, 0.035),
+      ],
+      24,
     );
+    const chaliceGeo = new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.0, 0.035),
+        new THREE.Vector2(0.027, 0.035),
+        new THREE.Vector2(0.025, 0.042),
+        new THREE.Vector2(0.01, 0.052),
+        new THREE.Vector2(0.008, 0.074),
+        new THREE.Vector2(0.014, 0.084),
+        new THREE.Vector2(0.009, 0.095),
+        new THREE.Vector2(0.016, 0.106),
+        new THREE.Vector2(0.035, 0.128),
+        new THREE.Vector2(0.04, 0.16),
+        new THREE.Vector2(0.044, 0.184),
+        new THREE.Vector2(0.046, 0.189),
+        new THREE.Vector2(0.041, 0.19),
+        new THREE.Vector2(0.037, 0.164),
+        new THREE.Vector2(0.028, 0.128),
+        new THREE.Vector2(0.0, 0.114),
+      ],
+      28,
+    );
+    const plateGeo = new THREE.BoxGeometry(0.028, 0.012, 0.003).translate(0, 0.022, -0.035);
+    clubCup.add(makeMesh(plinthGeo, walnutMat), makeMesh(chaliceGeo, bronzeMat), makeMesh(plateGeo, plaqueBrassMat));
   }
 
   const rankingShield = new THREE.Group();
@@ -392,7 +401,7 @@ function buildTrophySilverware(): TrophySilverwareRig {
       new THREE.BoxGeometry(0.011, 0.185, 0.011).rotateZ(0.14).rotateX(0.22).translate(-0.034, 0.088, 0.006),
       new THREE.BoxGeometry(0.011, 0.185, 0.011).rotateZ(-0.14).rotateX(0.22).translate(0.034, 0.088, 0.006),
       new THREE.BoxGeometry(0.011, 0.165, 0.011).rotateX(-0.34).translate(0, 0.078, 0.048),
-      new THREE.BoxGeometry(0.105, 0.012, 0.022).translate(0, 0.028, -0.010),
+      new THREE.BoxGeometry(0.105, 0.012, 0.022).translate(0, 0.028, -0.01),
     ];
     rankingShield.add(makeMesh(mergeParts(easelParts), walnutMat));
 
@@ -400,18 +409,16 @@ function buildTrophySilverware(): TrophySilverwareRig {
     shieldTilt.position.set(0, 0.105, -0.004);
     shieldTilt.rotation.x = 0.22;
 
-    const backingGeo = new THREE.CylinderGeometry(0.068, 0.068, 0.009, 8)
-      .rotateY(Math.PI / 8)
-      .rotateX(Math.PI / 2);
-    const faceGeo = new THREE.CylinderGeometry(0.060, 0.063, 0.007, 8)
+    const backingGeo = new THREE.CylinderGeometry(0.068, 0.068, 0.009, 8).rotateY(Math.PI / 8).rotateX(Math.PI / 2);
+    const faceGeo = new THREE.CylinderGeometry(0.06, 0.063, 0.007, 8)
       .rotateY(Math.PI / 8)
       .rotateX(Math.PI / 2)
       .translate(0, 0, -0.006);
-    const bossGeo = new THREE.CylinderGeometry(0.020, 0.026, 0.008, 8)
+    const bossGeo = new THREE.CylinderGeometry(0.02, 0.026, 0.008, 8)
       .rotateY(Math.PI / 8)
       .rotateX(Math.PI / 2)
-      .translate(0, 0.004, -0.010);
-    const crestGeo = new THREE.BoxGeometry(0.042, 0.011, 0.004).translate(0, -0.030, -0.010);
+      .translate(0, 0.004, -0.01);
+    const crestGeo = new THREE.BoxGeometry(0.042, 0.011, 0.004).translate(0, -0.03, -0.01);
 
     shieldTilt.add(
       makeMesh(backingGeo, walnutMat),
@@ -426,76 +433,82 @@ function buildTrophySilverware(): TrophySilverwareRig {
   mastersBowl.name = 'trophy_masters_bowl';
   mastersBowl.position.set(0, 0, -0.11);
   {
-    const footGeo = new THREE.LatheGeometry([
-      new THREE.Vector2(0.0, 0.0),
-      new THREE.Vector2(0.042, 0.0),
-      new THREE.Vector2(0.040, 0.008),
-      new THREE.Vector2(0.032, 0.014),
-      new THREE.Vector2(0.018, 0.026),
-      new THREE.Vector2(0.022, 0.036),
-      new THREE.Vector2(0.030, 0.046),
-      new THREE.Vector2(0.0, 0.046),
-    ], 28);
-    const bowlGeo = new THREE.LatheGeometry([
-      new THREE.Vector2(0.0, 0.045),
-      new THREE.Vector2(0.030, 0.046),
-      new THREE.Vector2(0.052, 0.062),
-      new THREE.Vector2(0.066, 0.088),
-      new THREE.Vector2(0.070, 0.110),
-      new THREE.Vector2(0.064, 0.110),
-      new THREE.Vector2(0.058, 0.086),
-      new THREE.Vector2(0.044, 0.064),
-      new THREE.Vector2(0.022, 0.052),
-      new THREE.Vector2(0.0, 0.050),
-    ], 16);
-    const rimGeo = new THREE.TorusGeometry(0.067, 0.0032, 10, 32)
-      .rotateX(Math.PI / 2)
-      .translate(0, 0.110, 0);
-
-    mastersBowl.add(
-      makeMesh(footGeo, brushedSilverMat),
-      makeMesh(bowlGeo, crystalMat),
-      makeMesh(rimGeo, silverMat),
+    const footGeo = new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.0, 0.0),
+        new THREE.Vector2(0.042, 0.0),
+        new THREE.Vector2(0.04, 0.008),
+        new THREE.Vector2(0.032, 0.014),
+        new THREE.Vector2(0.018, 0.026),
+        new THREE.Vector2(0.022, 0.036),
+        new THREE.Vector2(0.03, 0.046),
+        new THREE.Vector2(0.0, 0.046),
+      ],
+      28,
     );
+    const bowlGeo = new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.0, 0.045),
+        new THREE.Vector2(0.03, 0.046),
+        new THREE.Vector2(0.052, 0.062),
+        new THREE.Vector2(0.066, 0.088),
+        new THREE.Vector2(0.07, 0.11),
+        new THREE.Vector2(0.064, 0.11),
+        new THREE.Vector2(0.058, 0.086),
+        new THREE.Vector2(0.044, 0.064),
+        new THREE.Vector2(0.022, 0.052),
+        new THREE.Vector2(0.0, 0.05),
+      ],
+      16,
+    );
+    const rimGeo = new THREE.TorusGeometry(0.067, 0.0032, 10, 32).rotateX(Math.PI / 2).translate(0, 0.11, 0);
+
+    mastersBowl.add(makeMesh(footGeo, brushedSilverMat), makeMesh(bowlGeo, crystalMat), makeMesh(rimGeo, silverMat));
   }
 
   const crucibleTrophy = new THREE.Group();
   crucibleTrophy.name = 'trophy_crucible_trophy';
   crucibleTrophy.position.set(0, 0, 0.055);
   {
-    const baseGeo = new THREE.LatheGeometry([
-      new THREE.Vector2(0.0, 0.0),
-      new THREE.Vector2(0.052, 0.0),
-      new THREE.Vector2(0.052, 0.014),
-      new THREE.Vector2(0.046, 0.018),
-      new THREE.Vector2(0.044, 0.056),
-      new THREE.Vector2(0.048, 0.062),
-      new THREE.Vector2(0.042, 0.068),
-      new THREE.Vector2(0.0, 0.068),
-    ], 28);
+    const baseGeo = new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.0, 0.0),
+        new THREE.Vector2(0.052, 0.0),
+        new THREE.Vector2(0.052, 0.014),
+        new THREE.Vector2(0.046, 0.018),
+        new THREE.Vector2(0.044, 0.056),
+        new THREE.Vector2(0.048, 0.062),
+        new THREE.Vector2(0.042, 0.068),
+        new THREE.Vector2(0.0, 0.068),
+      ],
+      28,
+    );
     const winnerBandGeo = new THREE.CylinderGeometry(0.0455, 0.0455, 0.016, 28).translate(0, 0.037, 0);
 
-    const cupGeo = new THREE.LatheGeometry([
-      new THREE.Vector2(0.0, 0.068),
-      new THREE.Vector2(0.036, 0.068),
-      new THREE.Vector2(0.033, 0.078),
-      new THREE.Vector2(0.014, 0.092),
-      new THREE.Vector2(0.011, 0.118),
-      new THREE.Vector2(0.019, 0.130),
-      new THREE.Vector2(0.012, 0.144),
-      new THREE.Vector2(0.024, 0.158),
-      new THREE.Vector2(0.044, 0.184),
-      new THREE.Vector2(0.048, 0.222),
-      new THREE.Vector2(0.045, 0.246),
-      new THREE.Vector2(0.052, 0.260),
-      new THREE.Vector2(0.046, 0.266),
-      new THREE.Vector2(0.036, 0.278),
-      new THREE.Vector2(0.016, 0.292),
-      new THREE.Vector2(0.005, 0.298),
-      new THREE.Vector2(0.011, 0.308),
-      new THREE.Vector2(0.008, 0.316),
-      new THREE.Vector2(0.0, 0.318),
-    ], 32);
+    const cupGeo = new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.0, 0.068),
+        new THREE.Vector2(0.036, 0.068),
+        new THREE.Vector2(0.033, 0.078),
+        new THREE.Vector2(0.014, 0.092),
+        new THREE.Vector2(0.011, 0.118),
+        new THREE.Vector2(0.019, 0.13),
+        new THREE.Vector2(0.012, 0.144),
+        new THREE.Vector2(0.024, 0.158),
+        new THREE.Vector2(0.044, 0.184),
+        new THREE.Vector2(0.048, 0.222),
+        new THREE.Vector2(0.045, 0.246),
+        new THREE.Vector2(0.052, 0.26),
+        new THREE.Vector2(0.046, 0.266),
+        new THREE.Vector2(0.036, 0.278),
+        new THREE.Vector2(0.016, 0.292),
+        new THREE.Vector2(0.005, 0.298),
+        new THREE.Vector2(0.011, 0.308),
+        new THREE.Vector2(0.008, 0.316),
+        new THREE.Vector2(0.0, 0.318),
+      ],
+      32,
+    );
 
     const handleParts: THREE.BufferGeometry[] = [];
     for (const side of [-1, 1] as const) {
@@ -503,7 +516,7 @@ function buildTrophySilverware(): TrophySilverwareRig {
         new THREE.Vector3(side * 0.046, 0.252, 0),
         new THREE.Vector3(side * 0.072, 0.254, 0),
         new THREE.Vector3(side * 0.076, 0.214, 0),
-        new THREE.Vector3(side * 0.060, 0.176, 0),
+        new THREE.Vector3(side * 0.06, 0.176, 0),
         new THREE.Vector3(side * 0.035, 0.166, 0),
       ]);
       handleParts.push(new THREE.TubeGeometry(curve, 20, 0.0042, 8, false));
@@ -547,7 +560,9 @@ interface FramePlaqueSpec {
   } | null;
 }
 
-function resolveFrameSpecs(state: TrophyRoomState | null): readonly [FramePlaqueSpec, FramePlaqueSpec, FramePlaqueSpec] {
+function resolveFrameSpecs(
+  state: TrophyRoomState | null,
+): readonly [FramePlaqueSpec, FramePlaqueSpec, FramePlaqueSpec] {
   if (!state) {
     return [
       { key: 'painting:0', plaque: null },
@@ -589,9 +604,8 @@ function resolveFrameSpecs(state: TrophyRoomState | null): readonly [FramePlaque
     const hasCrucible = state.trophies.includes('crucible_trophy');
     const headline = hasCrucible ? 'WORLD CHAMPION' : hasTrophy ? 'CHAMPION' : 'ORDER OF MERIT';
     const meritText = `${Math.round(state.orderOfMerit).toLocaleString('en-US')} PT`;
-    const val = state.orderOfMerit > 0
-      ? meritText
-      : `${state.trophies.length} TITLE${state.trophies.length === 1 ? '' : 'S'}`;
+    const val =
+      state.orderOfMerit > 0 ? meritText : `${state.trophies.length} TITLE${state.trophies.length === 1 ? '' : 'S'}`;
     const sub = hasTrophy
       ? `${playerTag} · ${state.trophies.length} TROPH${state.trophies.length === 1 ? 'Y' : 'IES'}`
       : `${playerTag} · ORDER OF MERIT`;
@@ -686,7 +700,11 @@ export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Roo
   const floor = new THREE.PlaneGeometry(2 * ROOM_HX, 2 * ROOM_HZ).rotateX(-Math.PI / 2).translate(0, FLOOR_Y, 0);
   worldUV(floor);
   mesh(floor, 'carpet');
-  mesh(new THREE.PlaneGeometry(2 * ROOM_HX, 2 * ROOM_HZ).rotateX(Math.PI / 2).translate(0, CEILING_Y, 0), 'plaster', false);
+  mesh(
+    new THREE.PlaneGeometry(2 * ROOM_HX, 2 * ROOM_HZ).rotateX(Math.PI / 2).translate(0, CEILING_Y, 0),
+    'plaster',
+    false,
+  );
 
   // Walls: [length, turn about y, x, z]; local +z points into the room.
   const walls: [number, number, number, number][] = [
@@ -713,7 +731,10 @@ export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Roo
   const canopy = new THREE.Group();
   canopy.name = 'canopy';
   group.add(canopy);
-  const hx = 1.98, hz = 0.84, rim = 1.07, top = 1.38;
+  const hx = 1.98,
+    hz = 0.84,
+    rim = 1.07,
+    top = 1.38;
   const shell = [
     box(2 * hx, 0.03, 2 * hz, 0, top, 0),
     box(2 * hx, top - rim, 0.028, 0, (top + rim) / 2, -hz),
@@ -733,13 +754,17 @@ export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Roo
   shellMesh.userData.matKey = 'darkMetal' satisfies keyof Materials;
   canopy.add(shellMesh);
   const trim = [
-    box(2 * hx + 0.04, 0.014, 0.036, 0, rim, -hz), box(2 * hx + 0.04, 0.014, 0.036, 0, rim, hz),
-    box(0.036, 0.014, 2 * hz + 0.04, -hx, rim, 0), box(0.036, 0.014, 2 * hz + 0.04, hx, rim, 0),
+    box(2 * hx + 0.04, 0.014, 0.036, 0, rim, -hz),
+    box(2 * hx + 0.04, 0.014, 0.036, 0, rim, hz),
+    box(0.036, 0.014, 2 * hz + 0.04, -hx, rim, 0),
+    box(0.036, 0.014, 2 * hz + 0.04, hx, rim, 0),
   ];
   const trimMesh = new THREE.Mesh(mergeGeometries(trim), mat.brass);
   trimMesh.userData.matKey = 'brass' satisfies keyof Materials;
   canopy.add(trimMesh);
-  const glow = [-1.31, 0, 1.31].map((x) => new THREE.PlaneGeometry(1.24, 2 * hz - 0.1).rotateX(Math.PI / 2).translate(x, 1.21, 0));
+  const glow = [-1.31, 0, 1.31].map((x) =>
+    new THREE.PlaneGeometry(1.24, 2 * hz - 0.1).rotateX(Math.PI / 2).translate(x, 1.21, 0),
+  );
   const glowMesh = new THREE.Mesh(mergeGeometries(glow), mat.glow);
   glowMesh.userData.matKey = 'glow' satisfies keyof Materials;
   canopy.add(glowMesh);
@@ -774,7 +799,10 @@ export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Roo
   const shades: THREE.BufferGeometry[] = [];
   const arms: THREE.BufferGeometry[] = [];
   const sconceSpots: readonly (readonly [number, number])[] = [
-    [-1.35, -1], [1.35, -1], [-2.7, 1], [2.7, 1],
+    [-1.35, -1],
+    [1.35, -1],
+    [-2.7, 1],
+    [2.7, 1],
   ];
   for (const [x, s] of sconceSpots) {
     const z = s * (ROOM_HZ - 0.16);
@@ -807,7 +835,7 @@ export function buildRoom(mat: Materials, initialTextureScale: 0.5 | 1 = 1): Roo
     rackClips.push(
       box(0.022, 0.018, 0.005, -ROOM_HX + 0.149, FLOOR_Y + 1.5, slotZ - 0.011),
       box(0.022, 0.018, 0.005, -ROOM_HX + 0.149, FLOOR_Y + 1.5, slotZ + 0.011),
-      box(0.006, 0.020, 0.026, -ROOM_HX + 0.138, FLOOR_Y + 1.5, slotZ),
+      box(0.006, 0.02, 0.026, -ROOM_HX + 0.138, FLOOR_Y + 1.5, slotZ),
     );
     rackCups.push(
       new THREE.CylinderGeometry(0.021, 0.022, 0.006, 16).translate(-ROOM_HX + 0.099, FLOOR_Y + 0.248, slotZ),

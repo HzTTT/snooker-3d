@@ -19,7 +19,11 @@ import {
 import type { ShotClockState } from '../shared/shotClock.ts';
 import { LocalSession } from '../src/game/session.ts';
 import { DisruptionEffects } from '../src/render/disruptionEffects.ts';
-import { validateAndConsumeDisruption, createSeatDisruptionStates, createInitialDrState } from '../shared/disruption.ts';
+import {
+  validateAndConsumeDisruption,
+  createSeatDisruptionStates,
+  createInitialDrState,
+} from '../shared/disruption.ts';
 import { VARIANTS } from '../shared/variants.ts';
 import { makeSeededRng } from './helpers.ts';
 
@@ -333,7 +337,10 @@ test('enhanced smoke plume maintains dense coverage and remains active well past
 
   // Advance 6.5s -> should still be strongly active inside the plateau phase
   for (let i = 0; i < 65; i++) fx.update(0.1);
-  assert.ok(fx.getActiveParticleCount() >= 45, `expected >= 45 active particles at 6.5s, got ${fx.getActiveParticleCount()}`);
+  assert.ok(
+    fx.getActiveParticleCount() >= 45,
+    `expected >= 45 active particles at 6.5s, got ${fx.getActiveParticleCount()}`,
+  );
 
   // Advance another 8s -> all particles should have cleanly dissipated
   for (let i = 0; i < 80; i++) fx.update(0.1);
@@ -351,7 +358,10 @@ test('4-player chase9 shot-clock timeout wraps seat 3 -> seat 0, stays zero-sum,
   assert.ok(t1);
   assert.equal(t1.state.turn, 0, 'timeout wraps seat 3 -> seat 0');
   assert.deepEqual(t1.state.scores, [1, 0, 0, -1]);
-  assert.equal(t1.state.scores.reduce((a, b) => a + b, 0), 0);
+  assert.equal(
+    t1.state.scores.reduce((a, b) => a + b, 0),
+    0,
+  );
 
   m.state.turn = 3;
   const t2 = m.timeout(3);
@@ -366,5 +376,8 @@ test('4-player chase9 shot-clock timeout wraps seat 3 -> seat 0, stays zero-sum,
   assert.equal(t3.state.lastChaseKind, 'threeFouls');
   assert.deepEqual(t3.state.lastDeltas, [4, 0, 0, -4]);
   assert.deepEqual(t3.state.scores, [6, 0, 0, -6]);
-  assert.equal(t3.state.scores.reduce((a, b) => a + b, 0), 0);
+  assert.equal(
+    t3.state.scores.reduce((a, b) => a + b, 0),
+    0,
+  );
 });

@@ -23,22 +23,10 @@ export function chalkToMuTip(chalk: number): number {
   return CHALK_MIN_MU + (CHALK_MAX_MU - CHALK_MIN_MU) * Math.sqrt(quantizeChalk(chalk));
 }
 
-export function chalkWearForShot(
-  oa: number,
-  ob: number,
-  speed: number,
-  maxCueSpeed: number,
-  miscued: boolean,
-): number {
+export function chalkWearForShot(oa: number, ob: number, speed: number, maxCueSpeed: number, miscued: boolean): number {
   const offNorm = clamp01(Math.sqrt(oa * oa + ob * ob) / PHYS.maxOffset);
   const spdNorm = clamp01(maxCueSpeed > 0 ? speed / maxCueSpeed : 0);
-  return (
-    0.015 +
-    0.14 * offNorm * offNorm +
-    0.09 * offNorm * spdNorm +
-    0.035 * spdNorm * spdNorm +
-    (miscued ? 0.18 : 0)
-  );
+  return 0.015 + 0.14 * offNorm * offNorm + 0.09 * offNorm * spdNorm + 0.035 * spdNorm * spdNorm + (miscued ? 0.18 : 0);
 }
 
 export function consumeChalk(current: number, wear: number): number {

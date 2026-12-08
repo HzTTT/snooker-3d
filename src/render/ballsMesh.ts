@@ -43,11 +43,7 @@ export class BallsView {
   private cuePreview: [number, number] | null = null;
   private visualOverrides: ReadonlyMap<number, BallVisualOverride> | null = null;
 
-  constructor(
-    tier: MaterialTier = 'physical',
-    variant: VariantSpec = VARIANTS.snooker,
-    textureScale: 0.5 | 1 = 1,
-  ) {
+  constructor(tier: MaterialTier = 'physical', variant: VariantSpec = VARIANTS.snooker, textureScale: 0.5 | 1 = 1) {
     this.tier = tier;
     this.variant = variant;
     this.textureScale = textureScale;
@@ -73,7 +69,9 @@ export class BallsView {
     });
 
     this.sphereGeo = new THREE.SphereGeometry(variant.table.ballR, 28, 18);
-    this.shadowGeo = new THREE.PlaneGeometry(variant.table.ballR * 3.6, variant.table.ballR * 3.6).rotateX(-Math.PI / 2);
+    this.shadowGeo = new THREE.PlaneGeometry(variant.table.ballR * 3.6, variant.table.ballR * 3.6).rotateX(
+      -Math.PI / 2,
+    );
     this.contactShadows = this.createContactShadows(variant.numBalls);
     this.rebuildMeshes();
   }
@@ -213,7 +211,8 @@ export class BallsView {
         ballData[i * 4 + 1] = oy;
         ballData[i * 4 + 2] = oz;
         ballData[i * 4 + 3] = ballR;
-        const onBed = !ov.suppressShadow && oy >= ballR - 0.004 && Math.abs(ox) <= hl + 0.14 && Math.abs(oz) <= hw + 0.14;
+        const onBed =
+          !ov.suppressShadow && oy >= ballR - 0.004 && Math.abs(ox) <= hl + 0.14 && Math.abs(oz) <= hw + 0.14;
         const lift = Math.max(0, oy - ballR);
         if (!onBed || lift > 0.15) {
           this.contactShadows.setMatrixAt(i, this.zeroMat4);

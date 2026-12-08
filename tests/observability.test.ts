@@ -29,9 +29,7 @@ function makeTempDir(prefix = 'snooker-obs-'): string {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
-async function startServer(
-  options: AppServerOptions,
-): Promise<{ app: AppServer; baseUrl: string; wsUrl: string }> {
+async function startServer(options: AppServerOptions): Promise<{ app: AppServer; baseUrl: string; wsUrl: string }> {
   const app = createAppServer(options);
   await new Promise<void>((resolveListen) => {
     app.server.listen(0, '127.0.0.1', () => resolveListen());

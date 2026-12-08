@@ -4,7 +4,20 @@ import { test } from 'node:test';
 import { Lobby } from '../server/lobby.ts';
 import type { Conn } from '../server/lobby.ts';
 import {
-  BALL_I, BALL_M, BALL_R, BAULK_X, CUE, D_RADIUS, HL, HW, NOSE_COS, NOSE_H, NOSE_SIN, TABLE_L, TABLE_OUT, TABLE_W,
+  BALL_I,
+  BALL_M,
+  BALL_R,
+  BAULK_X,
+  CUE,
+  D_RADIUS,
+  HL,
+  HW,
+  NOSE_COS,
+  NOSE_H,
+  NOSE_SIN,
+  TABLE_L,
+  TABLE_OUT,
+  TABLE_W,
 } from '../shared/constants.ts';
 import { minElevation } from '../shared/cue.ts';
 import { MAX_SHOT_STEPS, Match, isShotCmd, startShot } from '../shared/match.ts';
@@ -14,7 +27,14 @@ import type { Shot } from '../shared/physics.ts';
 import { PROTOCOL } from '../shared/protocol.ts';
 import type { ClientMsg, Pose, ServerMsg } from '../shared/protocol.ts';
 import {
-  applyShot, ballsOn, defaultCuePlacement, newFrame, pointsRemaining, putBack, replaceBalls, respotPool,
+  applyShot,
+  ballsOn,
+  defaultCuePlacement,
+  newFrame,
+  pointsRemaining,
+  putBack,
+  replaceBalls,
+  respotPool,
   validCuePlacement,
 } from '../shared/rules.ts';
 import type { FoulReason, GameState, ShotOutcome } from '../shared/rules.ts';
@@ -49,13 +69,7 @@ class Peer implements Conn {
 const say = (lobby: Lobby, peer: Peer, msg: ClientMsg): void => lobby.handle(peer, JSON.stringify(msg));
 const level = (dx: number, dz: number, speed: number): Shot => ({ dx, dz, ec: 1, es: 0, oa: 0, ob: 0, speed });
 
-function strokeFor(
-  s: GameState,
-  dx: number,
-  dz: number,
-  speed: number,
-  cue: [number, number] | null = null,
-): ShotCmd {
+function strokeFor(s: GameState, dx: number, dz: number, speed: number, cue: [number, number] | null = null): ShotCmd {
   const spec = getVariant(s.variant).table;
   const xz = s.xz.slice();
   const on = s.on.slice();
@@ -317,11 +331,7 @@ test('Chinese 8-Ball break rules: dry <4 rails foul, golden 8 win, foul break re
   assert.equal(golden8.state.winner, 0);
   assert.deepEqual(golden8.state.frames, [1, 0]);
 
-  const scratch8 = applyShot(
-    start,
-    -1,
-    poolOutcome(start, { firstHit: 1, potted: [8], cuePotted: true, off: [2] }),
-  );
+  const scratch8 = applyShot(start, -1, poolOutcome(start, { firstHit: 1, potted: [8], cuePotted: true, off: [2] }));
   assert.equal(scratch8.state.phase, 'play');
   assert.equal(scratch8.state.on[8], true, '8 respots on foul break');
   assert.equal(scratch8.state.on[2], true, 'off-table non-8 respots on break');
@@ -439,7 +449,11 @@ test('Chinese 8-Ball jump shots: legal across break/open/group/8-ball, other fou
     assert.equal(breakDry.state.turn, 1);
     assert.equal(breakDry.state.inHand, false);
 
-    const breakPot = applyShot(start, -1, poolOutcome(start, { firstHit: 1, potted: [3], breakRailCount: 2, jump: true }));
+    const breakPot = applyShot(
+      start,
+      -1,
+      poolOutcome(start, { firstHit: 1, potted: [3], breakRailCount: 2, jump: true }),
+    );
     assert.deepEqual(breakPot.calls, [{ k: 'pot', ball: 3, pts: 1 }]);
     assert.equal(breakPot.state.turn, 0);
     assert.equal(breakPot.state.inHand, false);
@@ -506,80 +520,83 @@ test('Chinese 8-Ball jump shots: legal across break/open/group/8-ball, other fou
     }
   });
 
-  await t.test('end-to-end Match jump shot clears obstructing stripe ball 9 and strikes solid ball 1 with zero fouls', () => {
-    const spec = getVariant('chinese8');
-    const s = activeState('chinese8');
-    s.shotNo = 1;
-    s.suits = ['solids', 'stripes'];
-    s.turn = 0;
-    s.on.fill(false);
-    s.on[CUE] = true;
-    s.on[1] = true;
-    s.on[8] = true;
-    s.on[9] = true;
-    s.xz[0] = -0.8;
-    s.xz[1] = 0;
-    s.xz[9 * 2] = -0.55;
-    s.xz[9 * 2 + 1] = 0;
-    s.xz[1 * 2] = 0.7;
-    s.xz[1 * 2 + 1] = 0;
-    s.xz[8 * 2] = -0.5;
-    s.xz[8 * 2 + 1] = 0.4;
+  await t.test(
+    'end-to-end Match jump shot clears obstructing stripe ball 9 and strikes solid ball 1 with zero fouls',
+    () => {
+      const spec = getVariant('chinese8');
+      const s = activeState('chinese8');
+      s.shotNo = 1;
+      s.suits = ['solids', 'stripes'];
+      s.turn = 0;
+      s.on.fill(false);
+      s.on[CUE] = true;
+      s.on[1] = true;
+      s.on[8] = true;
+      s.on[9] = true;
+      s.xz[0] = -0.8;
+      s.xz[1] = 0;
+      s.xz[9 * 2] = -0.55;
+      s.xz[9 * 2 + 1] = 0;
+      s.xz[1 * 2] = 0.7;
+      s.xz[1 * 2 + 1] = 0;
+      s.xz[8 * 2] = -0.5;
+      s.xz[8 * 2 + 1] = 0.4;
 
-    const elev = (40 * Math.PI) / 180;
-    const jumpCmd: ShotCmd = {
-      shot: { dx: 1, dz: 0, ec: Math.cos(elev), es: Math.sin(elev), oa: 0, ob: 0, speed: 2.8 },
-      nominated: -1,
-      cue: null,
-    };
+      const elev = (40 * Math.PI) / 180;
+      const jumpCmd: ShotCmd = {
+        shot: { dx: 1, dz: 0, ec: Math.cos(elev), es: Math.sin(elev), oa: 0, ob: 0, speed: 2.8 },
+        nominated: -1,
+        cue: null,
+      };
 
-    const probe = World.forVariant('chinese8');
-    assert.ok(startShot(probe, s, jumpCmd), 'steeply elevated jump command is physically valid');
-    let maxYOverObs = 0;
-    while (probe.moving) {
-      probe.step();
-      if (Math.abs(probe.pos[0] - -0.55) < 0.015 && probe.pos[1] > maxYOverObs) {
-        maxYOverObs = probe.pos[1];
+      const probe = World.forVariant('chinese8');
+      assert.ok(startShot(probe, s, jumpCmd), 'steeply elevated jump command is physically valid');
+      let maxYOverObs = 0;
+      while (probe.moving) {
+        probe.step();
+        if (Math.abs(probe.pos[0] - -0.55) < 0.015 && probe.pos[1] > maxYOverObs) {
+          maxYOverObs = probe.pos[1];
+        }
       }
-    }
-    assert.ok(
-      maxYOverObs > 3 * spec.table.ballR,
-      `cue ball must clear obstructing ball 9 vertically (y=${maxYOverObs}, need >${3 * spec.table.ballR})`,
-    );
-    assert.ok(
-      probe.events.some((ev) => ev.kind === EV_JUMP && ev.b === 9),
-      'physics trajectory must register a jump over ball 9',
-    );
-    assert.ok(
-      !probe.events.some((ev) => ev.kind === EV_BALL && (ev.a === 9 || ev.b === 9)),
-      'cue ball must not contact obstructing ball 9',
-    );
-    assert.ok(
-      probe.events.some((ev) => ev.kind === EV_BALL && ev.a === CUE && ev.b === 1),
-      'cue ball must strike solid target ball 1',
-    );
-    assert.equal(probe.state[CUE], ST_REST, 'cue ball remains on table');
-    assert.equal(probe.state[1], ST_REST, 'target ball 1 remains on table');
+      assert.ok(
+        maxYOverObs > 3 * spec.table.ballR,
+        `cue ball must clear obstructing ball 9 vertically (y=${maxYOverObs}, need >${3 * spec.table.ballR})`,
+      );
+      assert.ok(
+        probe.events.some((ev) => ev.kind === EV_JUMP && ev.b === 9),
+        'physics trajectory must register a jump over ball 9',
+      );
+      assert.ok(
+        !probe.events.some((ev) => ev.kind === EV_BALL && (ev.a === 9 || ev.b === 9)),
+        'cue ball must not contact obstructing ball 9',
+      );
+      assert.ok(
+        probe.events.some((ev) => ev.kind === EV_BALL && ev.a === CUE && ev.b === 1),
+        'cue ball must strike solid target ball 1',
+      );
+      assert.equal(probe.state[CUE], ST_REST, 'cue ball remains on table');
+      assert.equal(probe.state[1], ST_REST, 'target ball 1 remains on table');
 
-    const m = new Match(3, 7, { variant: 'chinese8' });
-    m.state = s;
-    const res = m.shoot(0, jumpCmd);
-    assert.ok(res, 'Match.shoot accepts jump shot');
-    assert.deepEqual(
-      [res.state.xz[9 * 2], res.state.xz[9 * 2 + 1]],
-      [-0.55, 0],
-      'obstructing stripe ball 9 remains stationary',
-    );
-    assert.ok(
-      Math.hypot(res.state.xz[1 * 2] - 0.7, res.state.xz[1 * 2 + 1]) > 0.1,
-      'solid target ball 1 moves after being struck',
-    );
-    assert.equal(res.state.on[1], true);
-    assert.deepEqual(res.calls, [], 'legal jump shot in Chinese 8-Ball produces zero fouls');
-    assert.equal(res.state.inHand, false);
-    assert.equal(res.state.on[CUE], true);
-    assert.equal(res.state.turn, 1);
-  });
+      const m = new Match(3, 7, { variant: 'chinese8' });
+      m.state = s;
+      const res = m.shoot(0, jumpCmd);
+      assert.ok(res, 'Match.shoot accepts jump shot');
+      assert.deepEqual(
+        [res.state.xz[9 * 2], res.state.xz[9 * 2 + 1]],
+        [-0.55, 0],
+        'obstructing stripe ball 9 remains stationary',
+      );
+      assert.ok(
+        Math.hypot(res.state.xz[1 * 2] - 0.7, res.state.xz[1 * 2 + 1]) > 0.1,
+        'solid target ball 1 moves after being struck',
+      );
+      assert.equal(res.state.on[1], true);
+      assert.deepEqual(res.calls, [], 'legal jump shot in Chinese 8-Ball produces zero fouls');
+      assert.equal(res.state.inHand, false);
+      assert.equal(res.state.on[CUE], true);
+      assert.equal(res.state.turn, 1);
+    },
+  );
 });
 
 test('Chase-Score 9/6/4 rules: break thresholds, golden ball, big gold, small gold, standard 3P payout, fouls and 3-foul loss', () => {
@@ -611,7 +628,10 @@ test('Chase-Score 9/6/4 rules: break thresholds, golden ball, big gold, small go
     assert.equal(gold.state.lastChaseKind, 'goldenBall');
     assert.deepEqual(gold.state.lastDeltas, [20, -10, -10]);
     assert.deepEqual(gold.state.scores, [20, -10, -10]);
-    assert.equal(gold.state.scores.reduce((a, b) => a + b, 0), 0);
+    assert.equal(
+      gold.state.scores.reduce((a, b) => a + b, 0),
+      0,
+    );
   }
 
   const s2 = activeState('chase9', 2);
@@ -690,7 +710,10 @@ test('Chase-Score 9/6/4 rules: break thresholds, golden ball, big gold, small go
   assert.equal(third.state.winner, 1);
   assert.equal(third.state.lastChaseKind, 'threeFouls');
   assert.deepEqual(third.state.lastDeltas, [-4, 4, 0]);
-  assert.equal(third.state.scores.reduce((a, b) => a + b, 0), 0);
+  assert.equal(
+    third.state.scores.reduce((a, b) => a + b, 0),
+    0,
+  );
 });
 
 test('3P Chase-Score Match carries scores, lets winner break next, plays tiebreak rack, and stays zero-sum', () => {
@@ -712,7 +735,10 @@ test('3P Chase-Score Match carries scores, lets winner break next, plays tiebrea
   assert.equal(rack2.frameNo, 2);
   assert.equal(rack2.turn, 1, 'rack winner breaks next');
   assert.deepEqual(rack2.scores, [-4, 4, 0], 'scores carry over');
-  assert.equal(rack2.scores.reduce((a, b) => a + b, 0), 0);
+  assert.equal(
+    rack2.scores.reduce((a, b) => a + b, 0),
+    0,
+  );
 
   m.concede(1);
   assert.deepEqual(m.state.scores, [-4, 0, 4]);
@@ -842,7 +868,10 @@ test('3-player Lobby handles creation, incremental joins, pose broadcast, rejoin
   assert.equal(rB0.variant, 'chase9');
   assert.equal(rB0.playerCount, 3);
   const pAfterB = a.take('players');
-  assert.deepEqual(pAfterB.players.map((p) => p.name), ['甲', '乙', '']);
+  assert.deepEqual(
+    pAfterB.players.map((p) => p.name),
+    ['甲', '乙', ''],
+  );
   assert.equal(b.take('players').players.length, 3);
 
   say(lobby, c, { t: 'join', v: PROTOCOL, name: '丙', code: rA0.code });
@@ -859,7 +888,20 @@ test('3-player Lobby handles creation, incremental joins, pose broadcast, rejoin
   say(lobby, d, { t: 'join', v: PROTOCOL, name: '丁', code: rA0.code });
   assert.deepEqual(d.take('error'), { t: 'error', code: 'full' });
 
-  const pose: Pose = { m: 1, ex: 0, ey: 1.5, ez: 1.8, cx: -0.6, cz: 0, dx: 1, dz: 0, el: 0.04, oa: 0, ob: 0, pull: 0.05 };
+  const pose: Pose = {
+    m: 1,
+    ex: 0,
+    ey: 1.5,
+    ez: 1.8,
+    cx: -0.6,
+    cz: 0,
+    dx: 1,
+    dz: 0,
+    el: 0.04,
+    oa: 0,
+    ob: 0,
+    pull: 0.05,
+  };
   say(lobby, b, { t: 'pose', p: pose });
   assert.deepEqual(a.take('pose'), { t: 'pose', seat: 1, p: pose });
   assert.deepEqual(c.take('pose'), { t: 'pose', seat: 1, p: pose });
@@ -873,13 +915,25 @@ test('3-player Lobby handles creation, incremental joins, pose broadcast, rejoin
   assert.equal(strikerPeer.take('reject').state?.shotNo, 0);
 
   lobby.drop(c);
-  assert.deepEqual(a.take('players').players.map((p) => p.online), [true, true, false]);
-  assert.deepEqual(b.take('players').players.map((p) => p.online), [true, true, false]);
+  assert.deepEqual(
+    a.take('players').players.map((p) => p.online),
+    [true, true, false],
+  );
+  assert.deepEqual(
+    b.take('players').players.map((p) => p.online),
+    [true, true, false],
+  );
   const c2 = new Peer();
   say(lobby, c2, { t: 'rejoin', v: PROTOCOL, code: rA0.code, token: rC1.token });
   assert.equal(c2.take('room').seat, 2);
-  assert.deepEqual(a.take('players').players.map((p) => p.online), [true, true, true]);
-  assert.deepEqual(b.take('players').players.map((p) => p.online), [true, true, true]);
+  assert.deepEqual(
+    a.take('players').players.map((p) => p.online),
+    [true, true, true],
+  );
+  assert.deepEqual(
+    b.take('players').players.map((p) => p.online),
+    [true, true, true],
+  );
 
   say(lobby, a, { t: 'concede' });
   a.take('update');
@@ -905,7 +959,10 @@ test('3-player Lobby handles creation, incremental joins, pose broadcast, rejoin
   assert.equal(fA.state.frameNo, 2);
   assert.deepEqual(fA.state, fB.state);
   assert.deepEqual(fA.state, fC.state);
-  assert.deepEqual(a.take('players').players.map((p) => p.ready), [false, false, false]);
+  assert.deepEqual(
+    a.take('players').players.map((p) => p.ready),
+    [false, false, false],
+  );
 });
 
 test('3-player chase9 Lobby supports spectators across waiting, all-seat poses/shots, and non-blocking next readiness', () => {
@@ -933,7 +990,10 @@ test('3-player chase9 Lobby supports spectators across waiting, all-seat poses/s
   b.take('room');
   a.take('players');
   b.take('players');
-  assert.deepEqual(spec.take('players').players.map((p) => p.name), ['甲', '乙', '']);
+  assert.deepEqual(
+    spec.take('players').players.map((p) => p.name),
+    ['甲', '乙', ''],
+  );
 
   say(lobby, c, { t: 'join', v: PROTOCOL, name: '丙', code: rA0.code });
   const rA1 = a.take('room');
@@ -944,7 +1004,20 @@ test('3-player chase9 Lobby supports spectators across waiting, all-seat poses/s
   assert.ok(rA1.state && specStart.state);
   assert.deepEqual(specStart.state, rA1.state);
 
-  const pose: Pose = { m: 1, ex: 0, ey: 1.5, ez: 1.8, cx: -0.6, cz: 0, dx: 1, dz: 0, el: 0.04, oa: 0, ob: 0, pull: 0.05 };
+  const pose: Pose = {
+    m: 1,
+    ex: 0,
+    ey: 1.5,
+    ez: 1.8,
+    cx: -0.6,
+    cz: 0,
+    dx: 1,
+    dz: 0,
+    el: 0.04,
+    oa: 0,
+    ob: 0,
+    pull: 0.05,
+  };
   for (const [seatIdx, peer] of [a, b, c].entries()) {
     say(lobby, peer, { t: 'pose', p: pose });
     assert.deepEqual(spec.take('pose'), { t: 'pose', seat: seatIdx, p: pose });
@@ -1042,7 +1115,10 @@ test('4-player Chase-Score 9/6/4 rules and Match: goldenBall, bigGold, smallGold
     assert.equal(gold.state.lastChaseKind, 'goldenBall');
     assert.deepEqual(gold.state.lastDeltas, [30, -10, -10, -10]);
     assert.deepEqual(gold.state.scores, [30, -10, -10, -10]);
-    assert.equal(gold.state.scores.reduce((a, b) => a + b, 0), 0);
+    assert.equal(
+      gold.state.scores.reduce((a, b) => a + b, 0),
+      0,
+    );
   }
 
   let big = activeState('chase4', 4);
@@ -1050,7 +1126,10 @@ test('4-player Chase-Score 9/6/4 rules and Match: goldenBall, bigGold, smallGold
   const bigWin = applyShot(big, -1, poolOutcome(big, { firstHit: 4, potted: [4] }));
   assert.equal(bigWin.state.lastChaseKind, 'bigGold');
   assert.deepEqual(bigWin.state.scores, [30, -10, -10, -10]);
-  assert.equal(bigWin.state.scores.reduce((a, b) => a + b, 0), 0);
+  assert.equal(
+    bigWin.state.scores.reduce((a, b) => a + b, 0),
+    0,
+  );
 
   let small = activeState('chase4', 4);
   small = applyShot(small, -1, poolOutcome(small, { firstHit: 1, breakRailCount: 2 })).state;
@@ -1059,7 +1138,10 @@ test('4-player Chase-Score 9/6/4 rules and Match: goldenBall, bigGold, smallGold
   const smallWin = applyShot(small, -1, poolOutcome(small, { firstHit: 4, potted: [4] }));
   assert.equal(smallWin.state.lastChaseKind, 'smallGold');
   assert.deepEqual(smallWin.state.scores, [-7, 21, -7, -7]);
-  assert.equal(smallWin.state.scores.reduce((a, b) => a + b, 0), 0);
+  assert.equal(
+    smallWin.state.scores.reduce((a, b) => a + b, 0),
+    0,
+  );
 
   for (const winner of [0, 1, 2, 3]) {
     const st = activeState('chase4', 4);
@@ -1076,7 +1158,10 @@ test('4-player Chase-Score 9/6/4 rules and Match: goldenBall, bigGold, smallGold
     expected[upstream] = -4;
     assert.deepEqual(res.state.scores, expected, `4P standard win by seat ${winner}`);
     assert.equal(res.state.lastChaseKind, 'standard');
-    assert.equal(res.state.scores.reduce((a, b) => a + b, 0), 0);
+    assert.equal(
+      res.state.scores.reduce((a, b) => a + b, 0),
+      0,
+    );
   }
 
   let foulState = activeState('chase6', 4);
@@ -1095,7 +1180,10 @@ test('4-player Chase-Score 9/6/4 rules and Match: goldenBall, bigGold, smallGold
   assert.equal(threeFoul.state.winner, 0);
   assert.equal(threeFoul.state.lastChaseKind, 'threeFouls');
   assert.deepEqual(threeFoul.state.lastDeltas, [4, 0, 0, -4]);
-  assert.equal(threeFoul.state.scores.reduce((a, b) => a + b, 0), 0);
+  assert.equal(
+    threeFoul.state.scores.reduce((a, b) => a + b, 0),
+    0,
+  );
 
   const m = new Match(3, 29, { variant: 'chase9', playerCount: 4 });
   assert.equal(m.playerCount, 4);
@@ -1128,7 +1216,10 @@ test('4-player Chase-Score 9/6/4 rules and Match: goldenBall, bigGold, smallGold
   m.concede(1);
   assert.deepEqual(m.state.scores, [-8, 0, 8, 0]);
   assert.equal(m.winner, 2);
-  assert.equal(m.state.scores.reduce((a, b) => a + b, 0), 0);
+  assert.equal(
+    m.state.scores.reduce((a, b) => a + b, 0),
+    0,
+  );
 });
 
 test('4-player Chase Lobby handles 1..4 joins, 5th full reject, pose/presence broadcast, and spectator non-blocking next', () => {
@@ -1175,7 +1266,20 @@ test('4-player Chase Lobby handles 1..4 joins, 5th full reject, pose/presence br
   say(lobby, p4, { t: 'join', v: PROTOCOL, name: '戊', code: r0.code });
   assert.deepEqual(p4.take('error'), { t: 'error', code: 'full' });
 
-  const pose: Pose = { m: 1, ex: 0, ey: 1.5, ez: 1.8, cx: -0.6, cz: 0, dx: 1, dz: 0, el: 0.04, oa: 0, ob: 0, pull: 0.05 };
+  const pose: Pose = {
+    m: 1,
+    ex: 0,
+    ey: 1.5,
+    ez: 1.8,
+    cx: -0.6,
+    cz: 0,
+    dx: 1,
+    dz: 0,
+    el: 0.04,
+    oa: 0,
+    ob: 0,
+    pull: 0.05,
+  };
   say(lobby, p1, { t: 'pose', p: pose });
   assert.deepEqual(p0.take('pose'), { t: 'pose', seat: 1, p: pose });
   assert.deepEqual(p2.take('pose'), { t: 'pose', seat: 1, p: pose });
@@ -1185,7 +1289,21 @@ test('4-player Chase Lobby handles 1..4 joins, 5th full reject, pose/presence br
 
   say(lobby, p0, {
     t: 'presence',
-    p: { m: 'standing', x: -2.1, z: 0.4, yaw: 0.2, ey: 1.5, cx: -0.6, cz: 0, dx: 1, dz: 0, el: 0.04, oa: 0, ob: 0, pull: 0 },
+    p: {
+      m: 'standing',
+      x: -2.1,
+      z: 0.4,
+      yaw: 0.2,
+      ey: 1.5,
+      cx: -0.6,
+      cz: 0,
+      dx: 1,
+      dz: 0,
+      el: 0.04,
+      oa: 0,
+      ob: 0,
+      pull: 0,
+    },
   });
   assert.equal(p1.take('presence').seat, 0);
   assert.equal(p2.take('presence').seat, 0);

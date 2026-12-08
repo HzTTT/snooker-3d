@@ -54,7 +54,12 @@ const TYPES: Record<string, string> = {
   '.glb': 'model/gltf-binary',
 };
 const COMPRESSIBLE: Record<string, true> = {
-  '.html': true, '.js': true, '.css': true, '.json': true, '.map': true, '.svg': true,
+  '.html': true,
+  '.js': true,
+  '.css': true,
+  '.json': true,
+  '.map': true,
+  '.svg': true,
 };
 
 const RATE = 40;
@@ -181,9 +186,12 @@ export function readJsonBody(
       resolveBody(result);
     };
 
-    const timer = setTimeout(() => {
-      finish({ ok: false, status: 408, error: 'request_timeout', closeConnection: true });
-    }, Math.max(1, timeoutMs));
+    const timer = setTimeout(
+      () => {
+        finish({ ok: false, status: 408, error: 'request_timeout', closeConnection: true });
+      },
+      Math.max(1, timeoutMs),
+    );
     timer.unref?.();
 
     const onData = (chunk: Buffer | string): void => {
@@ -308,13 +316,7 @@ function createProgressionHooks(store: ProfileStore, metrics: ServerMetrics): Lo
       store.recordOnlineMatch(event.seats, event.variant, event.recordId, event.tableTier);
     },
     onOnlineEtiquette(event) {
-      return store.recordEtiquetteOutcome(
-        event.playerName,
-        event.variant,
-        event.recordId,
-        event.outcome,
-        event.reason,
-      );
+      return store.recordEtiquetteOutcome(event.playerName, event.variant, event.recordId, event.outcome, event.reason);
     },
   };
 }
@@ -351,10 +353,7 @@ function checkHttpEtiquetteRateLimit(
   return true;
 }
 
-export function pruneHttpEtiquetteLimiter(
-  limiter: Map<string, HttpEtiquetteWindow>,
-  currentNow: number,
-): void {
+export function pruneHttpEtiquetteLimiter(limiter: Map<string, HttpEtiquetteWindow>, currentNow: number): void {
   const cutoff = currentNow - HTTP_ETIQUETTE_WINDOW_MS;
   for (const [key, entry] of limiter) {
     entry.allTimestamps = entry.allTimestamps.filter((ts) => ts > cutoff);
@@ -784,13 +783,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
         nowMs: now(),
       };
       if (wantsPrometheus) {
-        sendText(
-          res,
-          200,
-          metrics.toPrometheusText(extra),
-          'text/plain; version=0.0.4; charset=utf-8',
-          headOnly,
-        );
+        sendText(res, 200, metrics.toPrometheusText(extra), 'text/plain; version=0.0.4; charset=utf-8', headOnly);
         return;
       }
       sendJson(res, 200, metrics.snapshot(extra), false, headOnly);

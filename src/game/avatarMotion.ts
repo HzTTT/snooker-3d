@@ -4,22 +4,20 @@ import { ROOM_HX, ROOM_HZ } from '../../shared/constants.ts';
 import { SMOKE_EXHALE_EVENT_SEC, evaluateSmokePhase } from '../../shared/disruption.ts';
 import type { DisruptionKind } from '../../shared/disruption.ts';
 import type { HandGestureId } from '../../shared/progression.ts';
+import type { ActiveEmoteState, ResolvedSeatAction, ResolvedSeatMotion } from '../../shared/renderTypes.ts';
 import type { TableSpec } from '../../shared/variants.ts';
-import {
-  ARMCHAIR_Z,
-  SmartZoneAllocator,
-  clampOutsideTable,
-  isPointInSightlineCone,
-} from '../../shared/smartZones.ts';
+import { ARMCHAIR_Z, SmartZoneAllocator, clampOutsideTable, isPointInSightlineCone } from '../../shared/smartZones.ts';
 import type { SightlineQuery, SmartSlotKind } from '../../shared/smartZones.ts';
 
-export const INTERP_DELAY_SEC = 0.10;
+export type { ResolvedSeatAction, ResolvedSeatMotion };
+
+export const INTERP_DELAY_SEC = 0.1;
 
 const MAX_SNAPSHOTS = 16;
 const MAX_EXTRAP_SEC = 0.08;
 const MIN_EXTRAP_SPAN_SEC = 0.04;
 const MAX_EXTRAP_FACTOR = 1.5;
-const MAX_EXTRAP_DIST = 0.60;
+const MAX_EXTRAP_DIST = 0.6;
 const MAX_EXTRAP_ANGLE_RAD = 0.45;
 const MIN_AVATAR_SEPARATION = 0.68;
 const PRESENCE_STALE_SEC = 4.0;
@@ -103,8 +101,8 @@ function interpolatePresence(a: SeatPresence, b: SeatPresence, t: number): SeatP
   const [bdx, bdz] = normalizeXZ(b.dx, b.dz, adx, adz);
   const aimYawA = Math.atan2(adz, adx);
   const aimYawB = Math.atan2(bdz, bdx);
-  let aimDelta = wrapAngle(aimYawB - aimYawA);
-  let yawDelta = wrapAngle(b.yaw - a.yaw);
+  const aimDelta = wrapAngle(aimYawB - aimYawA);
+  const yawDelta = wrapAngle(b.yaw - a.yaw);
   let px = lerp(a.x, b.x, t);
   let pz = lerp(a.z, b.z, t);
 
@@ -234,8 +232,7 @@ export class SnapshotBuffer {
       if (this.maxSeq !== null && presence.seq < this.maxSeq) {
         const lastRecv = this.entries.length > 0 ? this.entries[this.entries.length - 1].recvTime : -Infinity;
         const looksLikeReconnect =
-          (presence.seq <= 5 && this.maxSeq >= 10)
-          || (recvTimeSec - lastRecv > 1.5 && presence.seq < this.maxSeq - 5);
+          (presence.seq <= 5 && this.maxSeq >= 10) || (recvTimeSec - lastRecv > 1.5 && presence.seq < this.maxSeq - 5);
         if (looksLikeReconnect) {
           this.clear();
         } else {
@@ -307,67 +304,6 @@ export class SnapshotBuffer {
 
     return clonePresence(last.presence);
   }
-}
-
-export interface ActiveEmoteState {
-  readonly emote: EmoteId;
-  readonly elapsed: number;
-  readonly duration: number;
-  readonly weight: number;
-  readonly phase: number;
-}
-
-export interface ResolvedSeatAction {
-  readonly kind: DisruptionKind;
-  readonly elapsed: number;
-  readonly duration: number;
-  readonly originX: number;
-  readonly originY: number;
-  readonly originZ: number;
-  readonly dirX: number;
-  readonly dirY: number;
-  readonly dirZ: number;
-  readonly targetX: number;
-  readonly targetZ: number;
-  readonly playerDirected: boolean;
-  readonly seed: number;
-  readonly predicted?: boolean;
-}
-
-export interface ResolvedSeatMotion {
-  readonly seat: number;
-  readonly activity: AvatarActivity;
-  readonly x: number;
-  readonly z: number;
-  readonly yaw: number;
-  readonly speed: number;
-  readonly walkPhase: number;
-  readonly aimCueX: number;
-  readonly aimCueZ: number;
-  readonly aimDirX: number;
-  readonly aimDirZ: number;
-  readonly aimEl: number;
-  readonly aimOa: number;
-  readonly aimOb: number;
-  readonly pull: number;
-  readonly chalkPhase: number;
-  readonly usingRest: boolean;
-  readonly slotKind: SmartSlotKind | null;
-  readonly slotSeatY: number;
-  readonly activeEmote: ActiveEmoteState | null;
-  readonly activeAction?: ResolvedSeatAction | null;
-  readonly lookPitch?: number;
-  readonly handGesture?: HandGestureId;
-  readonly gazeTarget: readonly [number, number, number];
-  readonly idleClock: number;
-  readonly wristCockRad?: number;
-  readonly standUpCueLead?: number;
-  readonly standUpChestLead?: number;
-  readonly standUpHipLead?: number;
-  readonly standUpHeadLag?: number;
-  readonly quietEyeLock?: boolean;
-  readonly cueLift?: number;
-  readonly handLift?: number;
 }
 
 export interface StrokeOverride {
@@ -492,14 +428,7 @@ function makeSeatState(): SeatInternalState {
   };
 }
 
-function segmentIntersectsRect(
-  x0: number,
-  z0: number,
-  x1: number,
-  z1: number,
-  hx: number,
-  hz: number,
-): boolean {
+function segmentIntersectsRect(x0: number, z0: number, x1: number, z1: number, hx: number, hz: number): boolean {
   const dx = x1 - x0;
   const dz = z1 - z0;
   let tMin = 0;
@@ -553,10 +482,10 @@ function nextSteerWaypoint(
     return clampOutsideTable(curX, curZ, spec, 0.16);
   }
 
-  if (curZ > ARMCHAIR_Z - 0.50 && Math.abs(goalX - curX) > 0.72) {
+  if (curZ > ARMCHAIR_Z - 0.5 && Math.abs(goalX - curX) > 0.72) {
     return [curX, Math.max(obsZ + 0.14, furnitureFrontZ)];
   }
-  if (goalZ > ARMCHAIR_Z - 0.50 && Math.abs(goalX - curX) > 0.72) {
+  if (goalZ > ARMCHAIR_Z - 0.5 && Math.abs(goalX - curX) > 0.72) {
     const approachZ = Math.max(obsZ + 0.14, furnitureFrontZ);
     if (curZ > approachZ + 0.08) {
       return [curX, approachZ];
@@ -617,8 +546,7 @@ function nextSteerWaypoint(
     let bestCornerScore = Infinity;
     for (let i = 1; i <= 4; i++) {
       const s =
-        Math.hypot(nodes[i][0] - curX, nodes[i][1] - curZ)
-        + Math.hypot(nodes[i][0] - goalX, nodes[i][1] - goalZ);
+        Math.hypot(nodes[i][0] - curX, nodes[i][1] - curZ) + Math.hypot(nodes[i][0] - goalX, nodes[i][1] - goalZ);
       if (s < bestCornerScore) {
         bestCornerScore = s;
         bestCornerIdx = i;
@@ -690,21 +618,11 @@ export class AvatarMotionController {
     }
   }
 
-  triggerAction(
-    seat: number,
-    action: SeatActiveAction,
-    elapsedSec = 0,
-    predicted = false,
-  ): void {
+  triggerAction(seat: number, action: SeatActiveAction, elapsedSec = 0, predicted = false): void {
     const state = this.ensureSeat(seat);
     const safeElapsed = clamp(Number.isFinite(elapsedSec) ? elapsedSec : 0, 0, action.durationSec);
     if (safeElapsed >= action.durationSec) return;
-    if (
-      !predicted &&
-      state.activeAction &&
-      state.activeAction.predicted &&
-      state.activeAction.kind === action.kind
-    ) {
+    if (!predicted && state.activeAction && state.activeAction.predicted && state.activeAction.kind === action.kind) {
       state.activeAction.predicted = false;
       state.activeAction.duration = action.durationSec;
       state.activeAction.originX = action.originX;
@@ -899,7 +817,7 @@ export class AvatarMotionController {
       }
 
       const sampled = state.buffer.sample(nowSec);
-      const hasRecentPresence = sampled !== null && (nowSec - state.lastRecvTimeSec) <= PRESENCE_STALE_SEC;
+      const hasRecentPresence = sampled !== null && nowSec - state.lastRecvTimeSec <= PRESENCE_STALE_SEC;
 
       let activity: AvatarActivity = 'standing';
       let slotKind: SmartSlotKind | null = null;
@@ -1008,9 +926,9 @@ export class AvatarMotionController {
       } else {
         const slot = slotMap.get(seat);
         const remoteFreeAct =
-          hasRecentPresence
-          && sampled !== null
-          && (sampled.m === 'standing' || sampled.m === 'walking' || sampled.m === 'chalking');
+          hasRecentPresence &&
+          sampled !== null &&
+          (sampled.m === 'standing' || sampled.m === 'walking' || sampled.m === 'chalking');
 
         let goalX = slot ? slot.x : 0;
         let goalZ = slot ? slot.z : 0;
@@ -1042,7 +960,8 @@ export class AvatarMotionController {
           for (const [ox, oz] of occupiedOffTurn) {
             const sep = Math.hypot(rx - ox, rz - oz);
             if (sep < MIN_AVATAR_SEPARATION) {
-              const ang = sep > 1e-4 ? Math.atan2(rz - oz, rx - ox) : (seat * ((Math.PI * 2) / Math.max(1, playerCount)) + 0.4);
+              const ang =
+                sep > 1e-4 ? Math.atan2(rz - oz, rx - ox) : seat * ((Math.PI * 2) / Math.max(1, playerCount)) + 0.4;
               [rx, rz] = clampOutsideTable(
                 ox + Math.cos(ang) * (MIN_AVATAR_SEPARATION + 0.04),
                 oz + Math.sin(ang) * (MIN_AVATAR_SEPARATION + 0.04),
@@ -1125,10 +1044,7 @@ export class AvatarMotionController {
       }
 
       const shootingNow =
-        activity === 'aiming'
-        || activity === 'feathering'
-        || activity === 'stroking'
-        || state.strokeOverride !== null;
+        activity === 'aiming' || activity === 'feathering' || activity === 'stroking' || state.strokeOverride !== null;
       if (activity === 'chalking') {
         if (state.activeEmote && getEmoteDef(state.activeEmote.emote).interruptible) {
           state.activeEmote = null;

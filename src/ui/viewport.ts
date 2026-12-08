@@ -1,4 +1,4 @@
-export type LayoutTier = 'desktop' | 'tablet' | 'phone-portrait' | 'phone-landscape';
+type LayoutTier = 'desktop' | 'tablet' | 'phone-portrait' | 'phone-landscape';
 
 export interface ViewportProfile {
   width: number;

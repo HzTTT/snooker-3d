@@ -175,14 +175,14 @@ const MUTANTS = [
     description: 'Omits clearing busyUntil on frame reset in ReadyNext',
     mutate(source) {
       const target = [
-        '       /\\ canDecide\' = FALSE',
-        '       /\\ busyUntil\' = 0',
-        '       /\\ seatReady\' = [i \\in Seats |-> FALSE]',
+        "       /\\ canDecide' = FALSE",
+        "       /\\ busyUntil' = 0",
+        "       /\\ seatReady' = [i \\in Seats |-> FALSE]",
       ].join('\n');
       const replacement = [
-        '       /\\ canDecide\' = FALSE',
-        '       /\\ busyUntil\' = now + BusyDur',
-        '       /\\ seatReady\' = [i \\in Seats |-> FALSE]',
+        "       /\\ canDecide' = FALSE",
+        "       /\\ busyUntil' = now + BusyDur",
+        "       /\\ seatReady' = [i \\in Seats |-> FALSE]",
       ].join('\n');
       if (!source.includes(target)) {
         throw new Error('Mutant frame-reset-leaks-busyUntil target snippet not found in LobbyProtocol.tla');

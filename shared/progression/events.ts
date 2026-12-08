@@ -1,8 +1,4 @@
-import {
-  applyCleanMatchSportsmanship,
-  applyEtiquetteOutcome,
-  sportsmanshipRewardMultiplier,
-} from '../etiquette.ts';
+import { applyCleanMatchSportsmanship, applyEtiquetteOutcome, sportsmanshipRewardMultiplier } from '../etiquette.ts';
 import type { SportsmanshipState } from '../etiquette.ts';
 import {
   EXAM_GRADE_RANK,
@@ -16,15 +12,8 @@ import {
 } from '../modes.ts';
 import type { ExamGrade, ExamId, TrophyId } from '../modes.ts';
 import type { ShotTag } from '../telemetry.ts';
-import {
-  ACHIEVEMENTS,
-  isOfficialShotMode,
-} from './catalog.ts';
-import {
-  cloneEconomy,
-  cloneRatingBook,
-  computeRatingUpdate,
-} from './rating.ts';
+import { ACHIEVEMENTS, isOfficialShotMode } from './catalog.ts';
+import { cloneEconomy, cloneRatingBook, computeRatingUpdate } from './rating.ts';
 import {
   ACHIEVEMENT_TIER_RANK,
   AI_TIER_RATING,
@@ -66,10 +55,7 @@ function examGradeReward(examId: ExamId, grade: ExamGrade): number {
   return getExamDef(examId).rewardChips[grade];
 }
 
-export function validateProgressEventForProfile(
-  profile: UserProfile,
-  event: ProgressEvent,
-): ProgressValidationResult {
+function validateProgressEventForProfile(profile: UserProfile, event: ProgressEvent): ProgressValidationResult {
   switch (event.kind) {
     case 'match': {
       if (event.prizeChips !== undefined && event.prizeChips > 0) {
@@ -387,6 +373,12 @@ export function validateProgressEventForProfile(
           return { ok: true };
         }
       }
+      return {
+        ok: false,
+        status: 400,
+        error: 'invalid_progress_event',
+        message: '未知经济交易类型',
+      };
     }
 
     case 'etiquette': {
@@ -603,8 +595,7 @@ export function tryApplyProgressEvent(
       const authGrade = gradeExamScore(event.examId, event.score);
       const prev = nextEconomy.examBest[event.examId];
       const prevGrade: ExamGrade = prev?.bestGrade ?? 'none';
-      const bestGrade: ExamGrade =
-        EXAM_GRADE_RANK[authGrade] >= EXAM_GRADE_RANK[prevGrade] ? authGrade : prevGrade;
+      const bestGrade: ExamGrade = EXAM_GRADE_RANK[authGrade] >= EXAM_GRADE_RANK[prevGrade] ? authGrade : prevGrade;
       nextEconomy.examBest[event.examId] = {
         bestScore: Math.max(prev?.bestScore ?? 0, event.score),
         bestGrade,
@@ -647,8 +638,7 @@ export function tryApplyProgressEvent(
         }
       }
       const prevBestGrade: ExamGrade = prev?.grade ?? 'none';
-      const bestGrade =
-        EXAM_GRADE_RANK[event.grade] >= EXAM_GRADE_RANK[prevBestGrade] ? event.grade : prevBestGrade;
+      const bestGrade = EXAM_GRADE_RANK[event.grade] >= EXAM_GRADE_RANK[prevBestGrade] ? event.grade : prevBestGrade;
       nextEconomy.dailyHistory[event.dateKey] = {
         shotsTaken:
           prev && prev.cleared

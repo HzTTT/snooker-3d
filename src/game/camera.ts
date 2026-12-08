@@ -71,14 +71,7 @@ function wrapAngleRad(rad: number): number {
   return a;
 }
 
-function segmentIntersectsRectXZ(
-  x0: number,
-  z0: number,
-  x1: number,
-  z1: number,
-  hx: number,
-  hz: number,
-): boolean {
+function segmentIntersectsRectXZ(x0: number, z0: number, x1: number, z1: number, hx: number, hz: number): boolean {
   const dx = x1 - x0;
   const dz = z1 - z0;
   let tMin = 0;
@@ -160,13 +153,10 @@ function clampStandingXZ(x: number, z: number, spec: TableSpec): [number, number
 function defaultTransitionDuration(fromMode: CameraMode, toMode: CameraMode): number {
   if (fromMode === 'walk' && toMode === 'down') return 0.42;
   if (fromMode === 'down' && toMode === 'walk') return 0.36;
-  if (
-    (fromMode === 'walk' && toMode === 'overhead')
-    || (fromMode === 'overhead' && toMode === 'walk')
-  ) {
+  if ((fromMode === 'walk' && toMode === 'overhead') || (fromMode === 'overhead' && toMode === 'walk')) {
     return 0.38;
   }
-  return 0.30;
+  return 0.3;
 }
 
 /** Normalizes any table stance selection into a valid non-hitting watch stance. */
@@ -223,12 +213,7 @@ export function resolveWatchStrokeStanceMode(params: {
 }
 
 /** Computes a valid standing pose behind the cue ball along `yaw`. */
-export function computeStandingBehindPose(
-  cx: number,
-  cz: number,
-  yaw: number,
-  spec: TableSpec,
-): StandingPose {
+export function computeStandingBehindPose(cx: number, cz: number, yaw: number, spec: TableSpec): StandingPose {
   const dx = Math.cos(yaw);
   const dz = Math.sin(yaw);
   const [x, z] = clampStandingXZ(cx - dx * 1.45, cz - dz * 1.45, spec);
@@ -251,9 +236,7 @@ export function deriveAimYawFromWalk(params: WalkAimDerivationParams): number {
 
   const lookX = Math.cos(walkYaw);
   const lookZ = Math.sin(walkYaw);
-  const alignDot = toCueLen > 1e-4
-    ? (toCueX / toCueLen) * lookX + (toCueZ / toCueLen) * lookZ
-    : 1;
+  const alignDot = toCueLen > 1e-4 ? (toCueX / toCueLen) * lookX + (toCueZ / toCueLen) * lookZ : 1;
 
   const cp = Math.cos(walkPitch);
   const rayDirX = lookX * cp;
@@ -339,7 +322,7 @@ export function computeBroadcastCamera(params: BroadcastCameraParams): Broadcast
 
   const shooterEstX = THREE.MathUtils.clamp(cueX - ux * 1.38 + uz * 0.18, -limX, limX);
   const shooterEstZ = THREE.MathUtils.clamp(cueZ - uz * 1.38 - ux * 0.18, -limZ, limZ);
-  const shooterEstY = 0.60;
+  const shooterEstY = 0.6;
 
   const candidateSpecs: readonly (readonly [number, number, number, number])[] = [
     [2.02, 0.72, 0.86, 0],
@@ -375,11 +358,7 @@ export function computeBroadcastCamera(params: BroadcastCameraParams): Broadcast
 
   return {
     pos: bestPos,
-    look: [
-      cueX + ux * 0.95,
-      spec.ballR + 0.02,
-      cueZ + uz * 0.95,
-    ],
+    look: [cueX + ux * 0.95, spec.ballR + 0.02, cueZ + uz * 0.95],
   };
 }
 
@@ -400,11 +379,7 @@ export function computeCameraFraming(
   const baseOverheadY = Math.max(2.25, 2.95 * (spec.length / TABLE_SPECS.snooker12.length));
 
   if (safeAspect >= 1) {
-    const fov =
-      mode === 'down' ? (sightFocus ? 27 : 42)
-      : mode === 'follow' ? 48
-      : mode === 'broadcast' ? 50
-      : 52;
+    const fov = mode === 'down' ? (sightFocus ? 27 : 42) : mode === 'follow' ? 48 : mode === 'broadcast' ? 50 : 52;
     return {
       fov,
       overheadRotate: false,
@@ -436,9 +411,7 @@ export function computeCameraFraming(
     overheadY = Math.max(2.25, yForLength, yForWidth);
   }
 
-  const placeZoomScale = overheadRotate
-    ? Math.max(1, Math.min(1.42, 1 / Math.max(0.62, safeAspect * 1.25)))
-    : 1;
+  const placeZoomScale = overheadRotate ? Math.max(1, Math.min(1.42, 1 / Math.max(0.62, safeAspect * 1.25))) : 1;
 
   return { fov, overheadRotate, overheadY, placeZoomScale };
 }
@@ -578,10 +551,7 @@ export class CameraRig {
   }
 
   exitDownToWalk(cx: number, cz: number, currentAimYaw: number): void {
-    if (
-      this.preAimWalk
-      && Math.abs(wrapAngleRad(currentAimYaw - this.preAimWalk.entryAimYaw)) < 0.25
-    ) {
+    if (this.preAimWalk && Math.abs(wrapAngleRad(currentAimYaw - this.preAimWalk.entryAimYaw)) < 0.25) {
       this.walkPos.set(this.preAimWalk.x, STAND_Y, this.preAimWalk.z);
       this.clampWalkPosition();
       this.walkYaw = this.preAimWalk.yaw;
@@ -652,10 +622,7 @@ export class CameraRig {
   }
 
   setBroadcastTarget(cx: number, cz: number, dx: number, dz: number, hasAim: boolean): void {
-    this.broadcastCue.set(
-      Number.isFinite(cx) ? cx : 0,
-      Number.isFinite(cz) ? cz : 0,
-    );
+    this.broadcastCue.set(Number.isFinite(cx) ? cx : 0, Number.isFinite(cz) ? cz : 0);
     const len = Math.hypot(dx, dz);
     if (len > 1e-6 && Number.isFinite(len)) {
       this.broadcastDir.set(dx / len, dz / len);
@@ -807,12 +774,7 @@ export class CameraRig {
         const targetDraw = Number.isFinite(drawTension) ? THREE.MathUtils.clamp(drawTension, 0, 1) : 0;
         const drawRate = 1 - Math.exp(-12 * safeDt);
         this.drawBack += (targetDraw - this.drawBack) * drawRate;
-        const dist =
-          baseDist
-          + elevFactor * 0.22
-          + this.downLift * 0.45
-          + this.peekLift * 0.35
-          + this.drawBack * 0.048;
+        const dist = baseDist + elevFactor * 0.22 + this.downLift * 0.45 + this.peekLift * 0.35 + this.drawBack * 0.048;
         const shaftY = contactY + Math.sin(aim.el) * dist;
         const chinClear = this.sightFocus ? 0.068 : 0.092;
         const rx = -aimDz;
@@ -868,7 +830,11 @@ export class CameraRig {
           const lookX = spec.lineX - 0.04;
           const s = framing.placeZoomScale;
           this.desiredPos.set(
-            THREE.MathUtils.clamp(lookX + (-spec.hl - 0.5955 - lookX) * s, -ROOM_HX + ROOM_MARGIN, ROOM_HX - ROOM_MARGIN),
+            THREE.MathUtils.clamp(
+              lookX + (-spec.hl - 0.5955 - lookX) * s,
+              -ROOM_HX + ROOM_MARGIN,
+              ROOM_HX - ROOM_MARGIN,
+            ),
             0.96 * s,
             0.001,
           );
@@ -940,11 +906,9 @@ export class CameraRig {
 
     if (this.transition.active) {
       this.transition.elapsed += safeDt;
-      const rawT = this.transition.duration > 1e-6
-        ? Math.min(1, this.transition.elapsed / this.transition.duration)
-        : 1;
-      const isEaseOut =
-        this.transition.fromMode === 'down' && this.transition.toMode === 'walk';
+      const rawT =
+        this.transition.duration > 1e-6 ? Math.min(1, this.transition.elapsed / this.transition.duration) : 1;
+      const isEaseOut = this.transition.fromMode === 'down' && this.transition.toMode === 'walk';
       const ease = isEaseOut
         ? 1 - Math.pow(1 - rawT, 3)
         : rawT < 0.5
@@ -957,11 +921,11 @@ export class CameraRig {
       this.currentFov = THREE.MathUtils.lerp(this.transition.fromFov, framing.fov, ease);
 
       const isWalkDownArc =
-        (this.transition.fromMode === 'walk' && this.transition.toMode === 'down')
-        || (this.transition.fromMode === 'down' && this.transition.toMode === 'walk');
+        (this.transition.fromMode === 'walk' && this.transition.toMode === 'down') ||
+        (this.transition.fromMode === 'down' && this.transition.toMode === 'walk');
       if (
-        isWalkDownArc
-        && segmentIntersectsRectXZ(
+        isWalkDownArc &&
+        segmentIntersectsRectXZ(
           this.transition.fromPos.x,
           this.transition.fromPos.z,
           this.desiredPos.x,

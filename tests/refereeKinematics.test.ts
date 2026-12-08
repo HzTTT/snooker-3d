@@ -82,7 +82,13 @@ test('solveRefereeFullBodyIK avoids table clip, keeps finite joints, grounds fee
         reachHand: 'both',
         reachTarget: [spec.hl * 0.55, spec.ballR, 0],
         reachWeight: 1,
-        triangleProp: { visible: true, style: 'triangle15', carryWeight: 0.5, worldPos: [spec.hl * 0.55, 0.02, 0], yaw: 0 },
+        triangleProp: {
+          visible: true,
+          style: 'triangle15',
+          carryWeight: 0.5,
+          worldPos: [spec.hl * 0.55, 0.02, 0],
+          yaw: 0,
+        },
       }),
     ];
 
@@ -91,7 +97,10 @@ test('solveRefereeFullBodyIK avoids table clip, keeps finite joints, grounds fee
       for (const b of HUMANOID_BONES) {
         const p = pose.boneWorldPos[b];
         const q = pose.boneWorldQuat[b];
-        assert.ok(Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z), `${spec.id} ${st.phase} ${b} non-finite pos`);
+        assert.ok(
+          Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z),
+          `${spec.id} ${st.phase} ${b} non-finite pos`,
+        );
         assert.ok(Math.abs(q.length() - 1) < 1e-4, `${spec.id} ${st.phase} ${b} non-unit quat`);
       }
 
@@ -206,7 +215,11 @@ test('carryToTarget keeps upright torso (<12deg) and Blue/Pink/Brown/rackZone re
   const carryDeg = (carryPose.spinePitchRad * 180) / Math.PI;
   assert.ok(carryDeg < 12, `carryToTarget leaned ${carryDeg.toFixed(1)}deg (>= 12deg)`);
 
-  for (const [label, idx] of [['Brown', BROWN], ['Blue', BLUE], ['Pink', PINK]] as const) {
+  for (const [label, idx] of [
+    ['Brown', BROWN],
+    ['Blue', BLUE],
+    ['Pink', PINK],
+  ] as const) {
     const [tx, tz] = spec.spots[idx - YELLOW];
     const so = resolveTargetSmartObject(tx, tz, spec, []);
     const pose = solveRefereeFullBodyIK(

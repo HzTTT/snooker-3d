@@ -7,16 +7,9 @@ import { TABLE_SPECS } from '../../shared/variants.ts';
 import type { TableSpec } from '../../shared/variants.ts';
 import { createBridgeLocalSurfaceFn } from '../../shared/bridge.ts';
 import type { BridgeAccessoryId, BridgePlacement, BridgePosture } from '../../shared/bridge.ts';
-import {
-  CHALK_CUBE_SIZE,
-  solveChalkPinchSkeleton,
-} from './chalkKinematics.ts';
+import { CHALK_CUBE_SIZE, solveChalkPinchSkeleton } from './chalkKinematics.ts';
 import type { MaterialTier } from './engine.ts';
-import {
-  applyDualQuaternionSkinning,
-  applySkinSubsurfaceShader,
-  createDqsDepthMaterial,
-} from './skinningShaders.ts';
+import { applyDualQuaternionSkinning, applySkinSubsurfaceShader, createDqsDepthMaterial } from './skinningShaders.ts';
 import {
   DEFAULT_LEFT_HAND_REST_RIG,
   EMPTY_FINGER_TAP_SAMPLE,
@@ -42,7 +35,7 @@ import { loadRiggedLeftHand } from './handSkinAssets.ts';
 import type { HandSkinTextures, RiggedLeftHandAsset } from './handSkinAssets.ts';
 
 const CROSS_REST_REF_H = 0.0322;
-const SPIDER_REST_REF_H = 0.0550;
+const SPIDER_REST_REF_H = 0.055;
 const REST_SHAFT_LEN = 1.62;
 
 const WRIST_LOFT_RINGS = 8;
@@ -112,10 +105,10 @@ interface MaterialBinding {
 }
 
 const NAIL_SCALES: Readonly<Record<FingerId, readonly [number, number, number]>> = {
-  thumb: [0.0054, 0.0015, 0.0050],
+  thumb: [0.0054, 0.0015, 0.005],
   index: [0.0042, 0.0013, 0.0044],
   middle: [0.0044, 0.0014, 0.0046],
-  ring: [0.0040, 0.0013, 0.0043],
+  ring: [0.004, 0.0013, 0.0043],
   pinky: [0.0034, 0.0011, 0.0038],
 };
 
@@ -187,15 +180,15 @@ function createRestWoodTexture(): THREE.Texture | null {
       const u = x / w;
       const chevron = 0.64 + 0.08 * Math.abs(((u * 4) % 1) - 0.5) * 2;
       const grain =
-        (valueNoise2D(u * 20, v * 48) - 0.5) * 18
-        + Math.sin((v * 34 + valueNoise2D(u * 8, v * 12) * 2.5) * Math.PI) * 7;
+        (valueNoise2D(u * 20, v * 48) - 0.5) * 18 +
+        Math.sin((v * 34 + valueNoise2D(u * 8, v * 12) * 2.5) * Math.PI) * 7;
 
       let r: number;
       let g: number;
       let b: number;
       if (v > chevron + 0.008) {
         r = 74 + grain * 0.45;
-        g = 32 + grain * 0.30;
+        g = 32 + grain * 0.3;
         b = 18 + grain * 0.22;
       } else if (v > chevron - 0.006) {
         r = 212;
@@ -243,14 +236,18 @@ function createWoolClothTextures(): WoolClothTextures {
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      const twill = Math.sin(((x + y) / 4.0) * Math.PI * 2) * 0.55
-        + Math.sin(((x - y * 0.5) / 8.0) * Math.PI * 2) * 0.25;
+      const twill =
+        Math.sin(((x + y) / 4.0) * Math.PI * 2) * 0.55 + Math.sin(((x - y * 0.5) / 8.0) * Math.PI * 2) * 0.25;
       const warp = Math.sin((x / 2.0) * Math.PI * 2) * 0.35;
       const weft = Math.sin((y / 2.0) * Math.PI * 2) * 0.35;
-      const slub = (valueNoise2D(x * 0.16, y * 0.16) - 0.5) * 0.9
-        + (valueNoise2D(x * 0.55 + 7.1, y * 0.55 + 3.4) - 0.5) * 0.5;
+      const slub =
+        (valueNoise2D(x * 0.16, y * 0.16) - 0.5) * 0.9 + (valueNoise2D(x * 0.55 + 7.1, y * 0.55 + 3.4) - 0.5) * 0.5;
 
-      const bVal = THREE.MathUtils.clamp(Math.round(128 + (twill + warp * 0.45 + weft * 0.45) * 34 + slub * 26), 0, 255);
+      const bVal = THREE.MathUtils.clamp(
+        Math.round(128 + (twill + warp * 0.45 + weft * 0.45) * 34 + slub * 26),
+        0,
+        255,
+      );
       const rVal = THREE.MathUtils.clamp(Math.round(224 - twill * 14 - slub * 16), 196, 246);
 
       const o = (y * size + x) * 4;
@@ -393,7 +390,7 @@ function createFingernailTextures(): NailTextures {
       g = THREE.MathUtils.lerp(g, 148, cBlend);
       b = THREE.MathUtils.lerp(b, 130, cBlend);
 
-      const tBlend = tipMask * 0.90;
+      const tBlend = tipMask * 0.9;
       r = THREE.MathUtils.lerp(r, 242 + striation * 2.5, tBlend);
       g = THREE.MathUtils.lerp(g, 234 + striation * 2.0, tBlend);
       b = THREE.MathUtils.lerp(b, 220 + striation * 1.8, tBlend);
@@ -482,7 +479,11 @@ function createCottonCuffTextures(): WoolClothTextures {
       const stitchDash = Math.max(0, Math.sin((x / 6.0) * Math.PI * 2));
       const stitch = nearEdge * (stitchDash * 0.9 - 0.35);
 
-      const bVal = THREE.MathUtils.clamp(Math.round(128 + (warp + weft + basket) * 20 + grain * 18 + stitch * 44), 0, 255);
+      const bVal = THREE.MathUtils.clamp(
+        Math.round(128 + (warp + weft + basket) * 20 + grain * 18 + stitch * 44),
+        0,
+        255,
+      );
       const rVal = THREE.MathUtils.clamp(Math.round(208 - (warp + weft) * 8 - grain * 12 - stitch * 16), 178, 232);
 
       const o = (y * size + x) * 4;
@@ -590,7 +591,7 @@ function createHandMaterials(
   chalkLabelTex: THREE.Texture | null,
   chalkColorHex: number,
 ): HandMaterials {
-  const chalkWellColor = new THREE.Color(chalkColorHex).multiplyScalar(0.70);
+  const chalkWellColor = new THREE.Color(chalkColorHex).multiplyScalar(0.7);
   const chalkPaperColor = chalkLabelTex ? 0xffffff : 0xe8e2d4;
 
   const handSkinColor = skinTex.map ? 0xffffff : 0xd5a082;
@@ -652,15 +653,18 @@ function createHandMaterials(
 
   if (tier === 'standard') {
     return {
-      handSkin: applyDualQuaternionSkinning(new THREE.MeshStandardMaterial({
-        color: handSkinColor,
-        map: skinTex.map,
-        normalMap: skinTex.normalMap,
-        normalScale: new THREE.Vector2(HAND_SKIN_NORMAL_SCALE, HAND_SKIN_NORMAL_SCALE),
-        roughnessMap: skinTex.roughnessMap,
-        roughness: skinTex.roughnessMap ? 0.94 : 0.64,
-        metalness: 0,
-      }), true),
+      handSkin: applyDualQuaternionSkinning(
+        new THREE.MeshStandardMaterial({
+          color: handSkinColor,
+          map: skinTex.map,
+          normalMap: skinTex.normalMap,
+          normalScale: new THREE.Vector2(HAND_SKIN_NORMAL_SCALE, HAND_SKIN_NORMAL_SCALE),
+          roughnessMap: skinTex.roughnessMap,
+          roughness: skinTex.roughnessMap ? 0.94 : 0.64,
+          metalness: 0,
+        }),
+        true,
+      ),
       wristSkin: new THREE.MeshStandardMaterial({
         color: wristSkinColor,
         roughness: 0.72,
@@ -716,9 +720,11 @@ function createHandMaterials(
         roughness: 0.22,
         envMapIntensity: 0.72,
       }),
-      gloveLycra: applyDualQuaternionSkinning(new THREE.MeshStandardMaterial({ color: 0x1b1e24, roughness: 0.85, metalness: 0.04 })),
+      gloveLycra: applyDualQuaternionSkinning(
+        new THREE.MeshStandardMaterial({ color: 0x1b1e24, roughness: 0.85, metalness: 0.04 }),
+      ),
       gloveTrim: new THREE.MeshStandardMaterial({ color: 0x15864c, roughness: 0.58, metalness: 0.06 }),
-      leather: new THREE.MeshStandardMaterial({ color: 0x331d11, roughness: 0.60, metalness: 0 }),
+      leather: new THREE.MeshStandardMaterial({ color: 0x331d11, roughness: 0.6, metalness: 0 }),
       watchDial: new THREE.MeshStandardMaterial({ color: 0xf4ede0, roughness: 0.48, metalness: 0 }),
       watchHand: new THREE.MeshStandardMaterial({ color: 0x1b1e26, metalness: 0.65, roughness: 0.28 }),
       watchCrystal: new THREE.MeshStandardMaterial({
@@ -781,20 +787,22 @@ function createHandMaterials(
 
   return {
     handSkin: applySkinSubsurfaceShader(
-      applyDualQuaternionSkinning(new THREE.MeshPhysicalMaterial({
-        color: handSkinColor,
-        map: skinTex.map,
-        normalMap: skinTex.normalMap,
-        normalScale: new THREE.Vector2(HAND_SKIN_NORMAL_SCALE, HAND_SKIN_NORMAL_SCALE),
-        roughnessMap: skinTex.roughnessMap,
-        roughness: skinTex.roughnessMap ? 0.92 : 0.64,
-        metalness: 0,
-        clearcoat: 0.08,
-        clearcoatRoughness: 0.44,
-        sheen: 0.34,
-        sheenRoughness: 0.72,
-        sheenColor: new THREE.Color(0xffbfa3),
-      })),
+      applyDualQuaternionSkinning(
+        new THREE.MeshPhysicalMaterial({
+          color: handSkinColor,
+          map: skinTex.map,
+          normalMap: skinTex.normalMap,
+          normalScale: new THREE.Vector2(HAND_SKIN_NORMAL_SCALE, HAND_SKIN_NORMAL_SCALE),
+          roughnessMap: skinTex.roughnessMap,
+          roughness: skinTex.roughnessMap ? 0.92 : 0.64,
+          metalness: 0,
+          clearcoat: 0.08,
+          clearcoatRoughness: 0.44,
+          sheen: 0.34,
+          sheenRoughness: 0.72,
+          sheenColor: new THREE.Color(0xffbfa3),
+        }),
+      ),
       { strength: 0.34, bounceFill: 0.12, cacheTag: 'hand-phys' },
     ),
     wristSkin: new THREE.MeshPhysicalMaterial({
@@ -877,19 +885,21 @@ function createHandMaterials(
     gold: new THREE.MeshPhysicalMaterial({
       color: 0xdab258,
       metalness: 0.94,
-      roughness: 0.20,
+      roughness: 0.2,
       clearcoat: 0.25,
       clearcoatRoughness: 0.16,
       envMapIntensity: 0.76,
     }),
-    gloveLycra: applyDualQuaternionSkinning(new THREE.MeshPhysicalMaterial({
-      color: 0x1b1e24,
-      roughness: 0.84,
-      metalness: 0.04,
-      sheen: 0.22,
-      sheenRoughness: 0.74,
-      sheenColor: new THREE.Color(0x3a404a),
-    })),
+    gloveLycra: applyDualQuaternionSkinning(
+      new THREE.MeshPhysicalMaterial({
+        color: 0x1b1e24,
+        roughness: 0.84,
+        metalness: 0.04,
+        sheen: 0.22,
+        sheenRoughness: 0.74,
+        sheenColor: new THREE.Color(0x3a404a),
+      }),
+    ),
     gloveTrim: new THREE.MeshStandardMaterial({ color: 0x15864c, roughness: 0.56, metalness: 0.06 }),
     leather: new THREE.MeshStandardMaterial({ color: 0x331d11, roughness: 0.58, metalness: 0 }),
     watchDial: new THREE.MeshStandardMaterial({ color: 0xf4ede0, roughness: 0.46, metalness: 0 }),
@@ -950,7 +960,7 @@ function createHandMaterials(
     restWood: new THREE.MeshPhysicalMaterial({
       color: woodColor,
       map: restWoodTex,
-      roughness: 0.30,
+      roughness: 0.3,
       metalness: 0.02,
       clearcoat: 0.72,
       clearcoatRoughness: 0.18,
@@ -1308,7 +1318,7 @@ class DynamicBentArm {
   }
 
   private updateBentSleeve(arm: ArmChainPose, wristFrame: TransformFrame): void {
-    this.tmpCuffStart.copy(arm.wrist).addScaledVector(arm.forearmDir, 0.030);
+    this.tmpCuffStart.copy(arm.wrist).addScaledVector(arm.forearmDir, 0.03);
     this.tmpElbowPre.copy(arm.elbow).addScaledVector(arm.forearmDir, -0.048);
     this.tmpElbowPost.copy(arm.elbow).addScaledVector(arm.upperArmDir, 0.055);
     this.tmpUpperEnd.copy(this.tmpElbowPost).addScaledVector(arm.upperArmDir, 0.27);
@@ -1321,7 +1331,7 @@ class DynamicBentArm {
     for (let i = 0; i < SLEEVE_FOREARM_SEGS; i++) {
       const t = i / SLEEVE_FOREARM_SEGS;
       this.spinePts[ringIdx].lerpVectors(this.tmpCuffStart, this.tmpElbowPre, t);
-      this.spineRy[ringIdx] = THREE.MathUtils.lerp(0.0244, 0.0300, Math.pow(t, 0.85));
+      this.spineRy[ringIdx] = THREE.MathUtils.lerp(0.0244, 0.03, Math.pow(t, 0.85));
       this.spineRz[ringIdx] = THREE.MathUtils.lerp(0.0318, 0.0338, Math.pow(t, 0.85));
       this.spineBendFactor[ringIdx] = 0;
       this.spineBendSigned[ringIdx] = 0;
@@ -1337,7 +1347,7 @@ class DynamicBentArm {
         omt * omt * this.tmpElbowPre.z + 2 * omt * u * arm.elbow.z + u * u * this.tmpElbowPost.z,
       );
       const elbowEnv = Math.sin(u * Math.PI);
-      this.spineRy[ringIdx] = THREE.MathUtils.lerp(0.0300, 0.0338, u) + 0.0016 * elbowEnv;
+      this.spineRy[ringIdx] = THREE.MathUtils.lerp(0.03, 0.0338, u) + 0.0016 * elbowEnv;
       this.spineRz[ringIdx] = THREE.MathUtils.lerp(0.0338, 0.0354, u) + 0.0012 * elbowEnv;
       this.spineBendFactor[ringIdx] = elbowEnv * bendIntensity;
       this.spineBendSigned[ringIdx] = (u - 0.5) * 2;
@@ -1347,8 +1357,8 @@ class DynamicBentArm {
     for (let i = 1; i <= SLEEVE_UPPER_FADE_SEGS; i++) {
       const t = i / SLEEVE_UPPER_FADE_SEGS;
       this.spinePts[ringIdx].lerpVectors(this.tmpElbowPost, this.tmpUpperEnd, t);
-      const bicepArch = Math.sin(t * Math.PI) * 0.0020;
-      this.spineRy[ringIdx] = THREE.MathUtils.lerp(0.0338, 0.0290, Math.pow(t, 1.25)) + bicepArch;
+      const bicepArch = Math.sin(t * Math.PI) * 0.002;
+      this.spineRy[ringIdx] = THREE.MathUtils.lerp(0.0338, 0.029, Math.pow(t, 1.25)) + bicepArch;
       this.spineRz[ringIdx] = THREE.MathUtils.lerp(0.0354, 0.0304, Math.pow(t, 1.25)) + bicepArch;
       this.spineBendFactor[ringIdx] = 0;
       this.spineBendSigned[ringIdx] = 0;
@@ -1479,18 +1489,18 @@ function createCrossRestHeadGeometry(): THREE.BufferGeometry {
   shape.quadraticCurveTo(0.015, 0.0145, 0.031, 0.0055);
   shape.lineTo(0.044, 0.0055);
   shape.quadraticCurveTo(0.047, 0.0072, 0.044, 0.0115);
-  shape.quadraticCurveTo(0.030, 0.0175, 0.023, 0.0235);
-  shape.quadraticCurveTo(0.020, 0.0265, 0.026, 0.0320);
-  shape.quadraticCurveTo(0.038, 0.0420, 0.043, 0.0525);
+  shape.quadraticCurveTo(0.03, 0.0175, 0.023, 0.0235);
+  shape.quadraticCurveTo(0.02, 0.0265, 0.026, 0.032);
+  shape.quadraticCurveTo(0.038, 0.042, 0.043, 0.0525);
   shape.quadraticCurveTo(0.042, 0.0575, 0.036, 0.0565);
-  shape.quadraticCurveTo(0.024, 0.0460, 0.0125, 0.0325);
+  shape.quadraticCurveTo(0.024, 0.046, 0.0125, 0.0325);
   shape.quadraticCurveTo(0.0095, 0.0305, 0, 0.0305);
   shape.quadraticCurveTo(-0.0095, 0.0305, -0.0125, 0.0325);
-  shape.quadraticCurveTo(-0.024, 0.0460, -0.036, 0.0565);
+  shape.quadraticCurveTo(-0.024, 0.046, -0.036, 0.0565);
   shape.quadraticCurveTo(-0.042, 0.0575, -0.043, 0.0525);
-  shape.quadraticCurveTo(-0.038, 0.0420, -0.026, 0.0320);
-  shape.quadraticCurveTo(-0.020, 0.0265, -0.023, 0.0235);
-  shape.quadraticCurveTo(-0.030, 0.0175, -0.044, 0.0115);
+  shape.quadraticCurveTo(-0.038, 0.042, -0.026, 0.032);
+  shape.quadraticCurveTo(-0.02, 0.0265, -0.023, 0.0235);
+  shape.quadraticCurveTo(-0.03, 0.0175, -0.044, 0.0115);
   shape.quadraticCurveTo(-0.047, 0.0072, -0.044, 0.0055);
 
   const geo = new THREE.ExtrudeGeometry(shape, {
@@ -1518,13 +1528,13 @@ function createSpiderRestHeadGeometry(): THREE.BufferGeometry {
   shape.quadraticCurveTo(0.063, 0.038, 0.055, 0.065);
   shape.quadraticCurveTo(0.053, 0.0715, 0.047, 0.0705);
   shape.quadraticCurveTo(0.041, 0.0585, 0.036, 0.0585);
-  shape.quadraticCurveTo(0.030, 0.0585, 0.024, 0.0695);
-  shape.quadraticCurveTo(0.020, 0.0710, 0.017, 0.0665);
+  shape.quadraticCurveTo(0.03, 0.0585, 0.024, 0.0695);
+  shape.quadraticCurveTo(0.02, 0.071, 0.017, 0.0665);
   shape.quadraticCurveTo(0.0135, 0.0565, 0.0105, 0.0548);
   shape.quadraticCurveTo(0, 0.0532, -0.0105, 0.0548);
   shape.quadraticCurveTo(-0.0135, 0.0565, -0.017, 0.0665);
-  shape.quadraticCurveTo(-0.020, 0.0710, -0.024, 0.0695);
-  shape.quadraticCurveTo(-0.030, 0.0585, -0.036, 0.0585);
+  shape.quadraticCurveTo(-0.02, 0.071, -0.024, 0.0695);
+  shape.quadraticCurveTo(-0.03, 0.0585, -0.036, 0.0585);
   shape.quadraticCurveTo(-0.041, 0.0585, -0.047, 0.0705);
   shape.quadraticCurveTo(-0.053, 0.0715, -0.055, 0.065);
   shape.quadraticCurveTo(-0.063, 0.038, -0.062, 0.0055);
@@ -1545,9 +1555,9 @@ function createSpiderRestHeadGeometry(): THREE.BufferGeometry {
 
 function createBrassFerruleGeometry(): THREE.BufferGeometry {
   const pts: THREE.Vector2[] = [
-    new THREE.Vector2(0.0001, 0.000),
-    new THREE.Vector2(0.0052, 0.000),
-    new THREE.Vector2(0.0052, 0.010),
+    new THREE.Vector2(0.0001, 0.0),
+    new THREE.Vector2(0.0052, 0.0),
+    new THREE.Vector2(0.0052, 0.01),
     new THREE.Vector2(0.0059, 0.012),
     new THREE.Vector2(0.0059, 0.016),
     new THREE.Vector2(0.0053, 0.018),
@@ -1564,11 +1574,11 @@ function createBrassFerruleGeometry(): THREE.BufferGeometry {
 
 function createRestShaftGeometry(): THREE.BufferGeometry {
   const pts: THREE.Vector2[] = [
-    new THREE.Vector2(0.0054, 0.050),
+    new THREE.Vector2(0.0054, 0.05),
     new THREE.Vector2(0.0064, 0.45),
     new THREE.Vector2(0.0082, 1.05),
     new THREE.Vector2(0.0104, REST_SHAFT_LEN - 0.022),
-    new THREE.Vector2(0.0100, REST_SHAFT_LEN - 0.018),
+    new THREE.Vector2(0.01, REST_SHAFT_LEN - 0.018),
   ];
   const geo = new THREE.LatheGeometry(pts, 20);
   geo.rotateZ(Math.PI / 2);
@@ -1599,12 +1609,7 @@ function pushFlatQuad(
   d: readonly [number, number, number],
 ): void {
   const base = positions.length / 3;
-  positions.push(
-    a[0], a[1], a[2],
-    b[0], b[1], b[2],
-    c[0], c[1], c[2],
-    d[0], d[1], d[2],
-  );
+  positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2], d[0], d[1], d[2]);
   uvs.push(0, 0, 1, 0, 1, 1, 0, 1);
   indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
 }
@@ -1651,11 +1656,7 @@ function createChalkOuterBodyGeometry(size: number, wellRadius: number): THREE.B
   return geo;
 }
 
-function createChalkConcaveWellGeometry(
-  size: number,
-  wellRadius: number,
-  wellDepth: number,
-): THREE.BufferGeometry {
+function createChalkConcaveWellGeometry(size: number, wellRadius: number, wellDepth: number): THREE.BufferGeometry {
   const h = size * 0.5;
   const segs = 24;
   const rings = 6;
@@ -1672,7 +1673,7 @@ function createChalkConcaveWellGeometry(
       const x = Math.cos(theta) * r;
       const z = Math.sin(theta) * r;
       positions.push(x, y, z);
-      uvs.push(0.5 + (x / (wellRadius * 2)), 0.5 + (z / (wellRadius * 2)));
+      uvs.push(0.5 + x / (wellRadius * 2), 0.5 + z / (wellRadius * 2));
     }
   }
 
@@ -1820,12 +1821,7 @@ export class BridgeHandView {
 
     this.group.add(this.handRoot, this.restRoot);
     this.handRoot.add(this.handVisualGroup);
-    this.handVisualGroup.add(
-      this.wristAttachGroup,
-      this.signetRingGroup,
-      this.jadeRingGroup,
-      this.chalkCubeGroup,
-    );
+    this.handVisualGroup.add(this.wristAttachGroup, this.signetRingGroup, this.jadeRingGroup, this.chalkCubeGroup);
 
     const nailGeo = this.trackGeo(createCurvedNailGeometry());
     for (const fingerId of FINGER_IDS) {
@@ -1945,11 +1941,11 @@ export class BridgeHandView {
 
   getShadowSalt(): number {
     return (
-      this.glbLoadRevision * 17.3
-      + this.gestureRevision * 7.1
-      + this.tapShadowBucket * 0.29
-      + this.inertialShadowBucket * 0.37
-      + this.chalkShadowRevision * 0.43
+      this.glbLoadRevision * 17.3 +
+      this.gestureRevision * 7.1 +
+      this.tapShadowBucket * 0.29 +
+      this.inertialShadowBucket * 0.37 +
+      this.chalkShadowRevision * 0.43
     );
   }
 
@@ -1995,19 +1991,19 @@ export class BridgeHandView {
       this.inertializer.compensateRootShiftY(surfaceDeltaY);
     }
 
-    const sideDistKey = Number.isFinite(placement.sideRailDist)
-      ? Math.round(placement.sideRailDist * 10000)
-      : 999999;
+    const sideDistKey = Number.isFinite(placement.sideRailDist) ? Math.round(placement.sideRailDist * 10000) : 999999;
     const reachKey = Math.round((Number.isFinite(placement.reachDist) ? placement.reachDist : 0.28) * 1000);
-    const armFloorKey = Math.round((Number.isFinite(placement.armFloorY ?? 0) ? (placement.armFloorY ?? 0) : 0) * 10000);
+    const armFloorKey = Math.round(
+      (Number.isFinite(placement.armFloorY ?? 0) ? (placement.armFloorY ?? 0) : 0) * 10000,
+    );
     const nearEdge = placement.onRail || placement.posture === 'rail-side' || placement.behindRailDist < 0.22;
     const edgeKey = nearEdge
       ? `|${Math.round(placement.x * 500)}|${Math.round(placement.z * 500)}|${Math.round(placement.yaw * 200)}`
       : '';
     const poseKey =
-      `${placement.posture}|${Math.round(h * 10000)}|${Math.round(sr * 10000)}|`
-      + `${placement.railSide}|${sideDistKey}|${reachKey}|${armFloorKey}|${Math.round(t * 1000)}|`
-      + `${this.gesture}|${this.accessory}${edgeKey}`;
+      `${placement.posture}|${Math.round(h * 10000)}|${Math.round(sr * 10000)}|` +
+      `${placement.railSide}|${sideDistKey}|${reachKey}|${armFloorKey}|${Math.round(t * 1000)}|` +
+      `${this.gesture}|${this.accessory}${edgeKey}`;
 
     if (poseKey !== this.lastPoseKey || Math.abs(surfaceDeltaY) > 1e-6) {
       this.lastPoseKey = poseKey;
@@ -2030,9 +2026,7 @@ export class BridgeHandView {
       this.tmpChalkX.normalize();
     }
 
-    this.tmpChalkY
-      .copy(input.cameraUp)
-      .addScaledVector(this.tmpChalkX, -input.cameraUp.dot(this.tmpChalkX));
+    this.tmpChalkY.copy(input.cameraUp).addScaledVector(this.tmpChalkX, -input.cameraUp.dot(this.tmpChalkX));
     if (this.tmpChalkY.lengthSq() < 1e-6) {
       this.tmpChalkY.crossVectors(input.cameraRight, this.tmpChalkX);
     }
@@ -2092,8 +2086,8 @@ export class BridgeHandView {
 
     this.lastPoseKey = '';
     const shadowKey =
-      `${Math.round(input.rubPhase * 60)}|${Math.round(input.swipeProgress * 60)}|`
-      + `${input.swipeIndex}|${Math.round(input.blend * 60)}`;
+      `${Math.round(input.rubPhase * 60)}|${Math.round(input.swipeProgress * 60)}|` +
+      `${input.swipeIndex}|${Math.round(input.blend * 60)}`;
     if (shadowKey !== this.lastChalkShadowKey) {
       this.lastChalkShadowKey = shadowKey;
       this.chalkShadowRevision++;
@@ -2196,8 +2190,12 @@ export class BridgeHandView {
       mat.bumpMap = null;
       mat.roughnessMap = this.skinTextures.roughnessMap;
       mat.roughness = this.skinTextures.roughnessMap
-        ? (this.tier === 'physical' ? 0.92 : 0.96)
-        : (this.tier === 'physical' ? 0.64 : 0.66);
+        ? this.tier === 'physical'
+          ? 0.92
+          : 0.96
+        : this.tier === 'physical'
+          ? 0.64
+          : 0.66;
       mat.needsUpdate = true;
     }
   }
@@ -2236,12 +2234,7 @@ export class BridgeHandView {
       });
   }
 
-  private solveAndApply(
-    placement: BridgePlacement,
-    tension: number,
-    tap: FingerTapSample,
-    snap = false,
-  ): void {
+  private solveAndApply(placement: BridgePlacement, tension: number, tap: FingerTapSample, snap = false): void {
     const armFloorY = placement.armFloorY ?? 0;
     const localSurfaceY = createBridgeLocalSurfaceFn(placement, this.tableSpec);
     const solveInput: HandSolveInput = {
@@ -2306,7 +2299,7 @@ export class BridgeHandView {
 
   private applyChalkColor(hex: number): void {
     this.materials.chalkBody.color.setHex(hex);
-    this.materials.chalkWell.color.setHex(hex).multiplyScalar(0.70);
+    this.materials.chalkWell.color.setHex(hex).multiplyScalar(0.7);
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(geo: T): T {
@@ -2395,11 +2388,11 @@ export class BridgeHandView {
       buildStaticTubeGeometry(
         [
           new THREE.Vector3(0.004, 0.0, 0.0),
-          new THREE.Vector3(-0.010, 0.0, 0.0),
+          new THREE.Vector3(-0.01, 0.0, 0.0),
           new THREE.Vector3(-0.024, 0.0, 0.0),
           new THREE.Vector3(-0.038, 0.0, 0.0),
         ],
-        [0.0226, 0.0230, 0.0234, 0.0238],
+        [0.0226, 0.023, 0.0234, 0.0238],
         [0.0296, 0.0302, 0.0308, 0.0314],
         24,
         true,
@@ -2411,30 +2404,30 @@ export class BridgeHandView {
     const cuffRimGeo = this.trackGeo(new THREE.TorusGeometry(1, 0.042, 10, 26).rotateY(Math.PI / 2));
     const cuffRim = this.makeMesh(cuffRimGeo, 'cuff');
     cuffRim.position.set(0.004, 0, 0);
-    cuffRim.scale.set(0.020, 0.0226, 0.0296);
+    cuffRim.scale.set(0.02, 0.0226, 0.0296);
 
     const cuffFoldGeo = this.trackGeo(
       new THREE.CylinderGeometry(1.01, 1.0, 0.038, 18, 1, false, Math.PI * 0.54, Math.PI * 0.46).rotateZ(-Math.PI / 2),
     );
     const cuffFold = this.makeMesh(cuffFoldGeo, 'cuff');
     cuffFold.position.set(-0.017, 0.0004, 0);
-    cuffFold.scale.set(1, 0.0236, 0.0310);
+    cuffFold.scale.set(1, 0.0236, 0.031);
 
-    const cufflinkPostGeo = this.trackGeo(new THREE.CylinderGeometry(0.0014, 0.0014, 0.0040, 10).rotateX(Math.PI / 2));
+    const cufflinkPostGeo = this.trackGeo(new THREE.CylinderGeometry(0.0014, 0.0014, 0.004, 10).rotateX(Math.PI / 2));
     const cufflinkPost = this.makeMesh(cufflinkPostGeo, 'gold');
     cufflinkPost.position.set(-0.013, 0.0054, -0.0306);
 
-    const cufflinkHeadGeo = this.trackGeo(new THREE.CylinderGeometry(0.0042, 0.0038, 0.0020, 16).rotateX(Math.PI / 2));
+    const cufflinkHeadGeo = this.trackGeo(new THREE.CylinderGeometry(0.0042, 0.0038, 0.002, 16).rotateX(Math.PI / 2));
     const cufflinkHead = this.makeMesh(cufflinkHeadGeo, 'gold');
     cufflinkHead.position.set(-0.013, 0.0054, -0.0326);
 
-    const cufflinkBevelGeo = this.trackGeo(new THREE.TorusGeometry(0.0040, 0.00062, 8, 16));
+    const cufflinkBevelGeo = this.trackGeo(new THREE.TorusGeometry(0.004, 0.00062, 8, 16));
     const cufflinkBevel = this.makeMesh(cufflinkBevelGeo, 'gold');
     cufflinkBevel.position.set(-0.013, 0.0054, -0.0334);
 
     const sleeveHemGeo = this.trackGeo(new THREE.TorusGeometry(1, 0.044, 10, 26).rotateY(Math.PI / 2));
     const sleeveHem = this.makeMesh(sleeveHemGeo, 'sleeve');
-    sleeveHem.position.set(-0.030, 0, 0);
+    sleeveHem.position.set(-0.03, 0, 0);
     sleeveHem.scale.set(0.022, 0.0244, 0.0318);
 
     const sleeveInnerGeo = this.trackGeo(
@@ -2460,23 +2453,23 @@ export class BridgeHandView {
 
     const strapGeo = this.trackGeo(new THREE.CylinderGeometry(1.01, 1.0, 0.024, 22).rotateZ(-Math.PI / 2));
     const strapBand = this.makeMesh(strapGeo, 'gloveLycra');
-    strapBand.position.set(0.012, 0.0020, -0.0045);
+    strapBand.position.set(0.012, 0.002, -0.0045);
     strapBand.scale.set(1, 0.0206, 0.0302);
 
     const trimGeo = this.trackGeo(new THREE.TorusGeometry(1, 0.056, 10, 26).rotateY(Math.PI / 2));
     const trimFront = this.makeMesh(trimGeo, 'gloveTrim');
-    trimFront.position.set(0.024, 0.0020, -0.0045);
+    trimFront.position.set(0.024, 0.002, -0.0045);
     trimFront.scale.set(0.018, 0.0208, 0.0304);
     const trimBack = this.makeMesh(trimGeo, 'gloveTrim');
-    trimBack.position.set(0.000, 0.0020, -0.0045);
+    trimBack.position.set(0.0, 0.002, -0.0045);
     trimBack.scale.set(0.018, 0.0208, 0.0304);
 
-    const velcroGeo = this.trackGeo(new THREE.CapsuleGeometry(0.0048, 0.010, 6, 12).rotateX(Math.PI / 2));
+    const velcroGeo = this.trackGeo(new THREE.CapsuleGeometry(0.0048, 0.01, 6, 12).rotateX(Math.PI / 2));
     const velcroTab = this.makeMesh(velcroGeo, 'gloveLycra');
-    velcroTab.position.set(0.012, 0.0220, -0.0045);
+    velcroTab.position.set(0.012, 0.022, -0.0045);
     velcroTab.scale.set(1.15, 0.34, 1.02);
 
-    const emblemGeo = this.trackGeo(new THREE.CylinderGeometry(0.0040, 0.0044, 0.0015, 4));
+    const emblemGeo = this.trackGeo(new THREE.CylinderGeometry(0.004, 0.0044, 0.0015, 4));
     const brassEmblem = this.makeMesh(emblemGeo, 'gold');
     brassEmblem.position.set(0.012, 0.0238, -0.0045);
     brassEmblem.rotation.y = Math.PI / 4;
@@ -2485,22 +2478,22 @@ export class BridgeHandView {
 
     const leatherStrapGeo = this.trackGeo(new THREE.CylinderGeometry(1, 1, 0.015, 24).rotateZ(-Math.PI / 2));
     const leatherStrap = this.makeMesh(leatherStrapGeo, 'leather');
-    leatherStrap.position.set(0.013, 0.0020, -0.0045);
-    leatherStrap.scale.set(1, 0.0204, 0.0300);
+    leatherStrap.position.set(0.013, 0.002, -0.0045);
+    leatherStrap.scale.set(1, 0.0204, 0.03);
 
     const watchHead = new THREE.Group();
     watchHead.position.set(0.013, 0.0218, -0.0035);
-    watchHead.rotation.set(0, 0, 0.20);
+    watchHead.rotation.set(0, 0, 0.2);
 
     const caseGeo = this.trackGeo(new THREE.CylinderGeometry(0.0172, 0.0166, 0.0056, 28));
     const watchCase = this.makeMesh(caseGeo, 'gold');
     watchCase.position.set(0, 0.0022, 0);
 
-    const bezelGeo = this.trackGeo(new THREE.TorusGeometry(0.0160, 0.0017, 12, 28).rotateX(Math.PI / 2));
+    const bezelGeo = this.trackGeo(new THREE.TorusGeometry(0.016, 0.0017, 12, 28).rotateX(Math.PI / 2));
     const watchBezel = this.makeMesh(bezelGeo, 'gold');
-    watchBezel.position.set(0, 0.0050, 0);
+    watchBezel.position.set(0, 0.005, 0);
 
-    const dialGeo = this.trackGeo(new THREE.CylinderGeometry(0.0150, 0.0150, 0.0012, 26));
+    const dialGeo = this.trackGeo(new THREE.CylinderGeometry(0.015, 0.015, 0.0012, 26));
     const watchDial = this.makeMesh(dialGeo, 'watchDial');
     watchDial.position.set(0, 0.0048, 0);
 
@@ -2517,12 +2510,12 @@ export class BridgeHandView {
       }
     }
 
-    const crownGeo = this.trackGeo(new THREE.CylinderGeometry(0.0023, 0.0021, 0.0030, 12).rotateZ(-Math.PI / 2));
+    const crownGeo = this.trackGeo(new THREE.CylinderGeometry(0.0023, 0.0021, 0.003, 12).rotateZ(-Math.PI / 2));
     const watchCrown = this.makeMesh(crownGeo, 'gold');
-    watchCrown.position.set(0.0180, 0.0026, 0);
+    watchCrown.position.set(0.018, 0.0026, 0);
 
     const markerGeo = this.trackGeo(new THREE.CylinderGeometry(0.00052, 0.00052, 0.0022, 6).rotateX(Math.PI / 2));
-    const majorMarkerGeo = this.trackGeo(new THREE.CylinderGeometry(0.00072, 0.00072, 0.0030, 6).rotateX(Math.PI / 2));
+    const majorMarkerGeo = this.trackGeo(new THREE.CylinderGeometry(0.00072, 0.00072, 0.003, 6).rotateX(Math.PI / 2));
     for (let i = 0; i < 12; i++) {
       const a = (i / 12) * Math.PI * 2;
       const major = i % 3 === 0;
@@ -2539,10 +2532,10 @@ export class BridgeHandView {
 
     const minHandGeo = this.trackGeo(new THREE.CapsuleGeometry(0.00048, 0.0106, 4, 6).rotateZ(Math.PI / 2));
     const minHand = this.makeMesh(minHandGeo, 'watchHand', undefined, false);
-    minHand.position.set(0.0030, 0.00575, -0.0034);
+    minHand.position.set(0.003, 0.00575, -0.0034);
     minHand.rotation.y = 0.82;
 
-    const pinGeo = this.trackGeo(new THREE.CylinderGeometry(0.0010, 0.0010, 0.001, 10));
+    const pinGeo = this.trackGeo(new THREE.CylinderGeometry(0.001, 0.001, 0.001, 10));
     const centerPin = this.makeMesh(pinGeo, 'gold', undefined, false);
     centerPin.position.set(0, 0.0058, 0);
 
@@ -2551,7 +2544,7 @@ export class BridgeHandView {
 
     const cordGeo = this.trackGeo(new THREE.TorusGeometry(1, 0.04, 8, 28).rotateY(Math.PI / 2));
     const beadCord = this.makeMesh(cordGeo, 'beadCord', undefined, false);
-    beadCord.position.set(0.012, 0.0020, -0.0045);
+    beadCord.position.set(0.012, 0.002, -0.0045);
     beadCord.scale.set(0.02, 0.0214, 0.0318);
     this.beadsGroup.add(beadCord);
 
@@ -2560,7 +2553,7 @@ export class BridgeHandView {
     const beadCount = 14;
     const rx = 0.0322;
     const ry = 0.0216;
-    const beadYBias = 0.0020;
+    const beadYBias = 0.002;
     const beadZBias = -0.0045;
     for (let i = 0; i < beadCount; i++) {
       const theta = Math.PI / 2 + (i / beadCount) * Math.PI * 2;
@@ -2660,7 +2653,7 @@ export class BridgeHandView {
       const yScale = THREE.MathUtils.clamp(cradleFloorY / CROSS_REST_REF_H, 0.42, 1.85);
       this.crossHeadGroup.scale.set(1, yScale, zScale);
 
-      const socketY = THREE.MathUtils.clamp(h - 0.0080, 0.0062, Math.max(0.0062, cradleFloorY - 0.0064));
+      const socketY = THREE.MathUtils.clamp(h - 0.008, 0.0062, Math.max(0.0062, cradleFloorY - 0.0064));
       this.crossShaftPivot.position.set(-0.004, socketY, 0);
       const pitch = THREE.MathUtils.clamp((0.052 - socketY) / REST_SHAFT_LEN, -0.008, 0.028);
       this.crossShaftPivot.rotation.set(0, -0.175, -pitch);

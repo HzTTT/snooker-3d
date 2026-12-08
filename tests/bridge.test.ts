@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  BALL_R, CUSHION_W, HL, HW, NOSE_H, NUM_BALLS, RAIL_TOP_H, TABLE_OUT,
-} from '../shared/constants.ts';
+import { BALL_R, CUSHION_W, HL, HW, NOSE_H, NUM_BALLS, RAIL_TOP_H, TABLE_OUT } from '../shared/constants.ts';
 import { TABLE_SPECS } from '../shared/variants.ts';
 import {
   BRIDGE_ACCESSORIES,
@@ -626,7 +624,7 @@ test('computeBridgePlacement computes obstacle-aware armFloorY for rails, balls,
   for (const spec of [TABLE_SPECS.snooker12, TABLE_SPECS.chinese8_9]) {
     const clearBed = computeBridgePlacement({
       cueX: 0.25,
-      cueZ: 0.20,
+      cueZ: 0.2,
       dx: 1,
       dz: 0,
       el: 0.04,
@@ -656,8 +654,8 @@ test('computeBridgePlacement computes obstacle-aware armFloorY for rails, balls,
     );
 
     const nearEndRail = computeBridgePlacement({
-      cueX: -spec.hl + 0.50,
-      cueZ: 0.10,
+      cueX: -spec.hl + 0.5,
+      cueZ: 0.1,
       dx: 1,
       dz: 0,
       el: 0.04,
@@ -675,14 +673,14 @@ test('computeBridgePlacement computes obstacle-aware armFloorY for rails, balls,
     const ballLayout = makeEmptyLayout();
     ballLayout.on[0] = true;
     ballLayout.xz[0] = 0.25;
-    ballLayout.xz[1] = 0.20;
+    ballLayout.xz[1] = 0.2;
     ballLayout.on[1] = true;
     ballLayout.xz[2] = clearBed.x - 0.28;
-    ballLayout.xz[3] = clearBed.z - 0.20;
+    ballLayout.xz[3] = clearBed.z - 0.2;
 
     const ballUnderArm = computeBridgePlacement({
       cueX: 0.25,
-      cueZ: 0.20,
+      cueZ: 0.2,
       dx: 1,
       dz: 0,
       el: 0.04,
@@ -783,14 +781,14 @@ test('computeBridgePlacement hysteresis eliminates posture chatter at rail-side,
     previousPosture: { posture: 'elevated', railSide: 0, usingRest: false },
   });
   assert.ok(
-    openAtElevBand.archHeight > POSTURE_HYSTERESIS.raisedArchExit
-      && openAtElevBand.archHeight < POSTURE_HYSTERESIS.raisedArchEnter,
+    openAtElevBand.archHeight > POSTURE_HYSTERESIS.raisedArchExit &&
+      openAtElevBand.archHeight < POSTURE_HYSTERESIS.raisedArchEnter,
     `test elevation must place archHeight inside hysteresis band, got ${openAtElevBand.archHeight}`,
   );
   assert.equal(openAtElevBand.posture, 'open');
   assert.equal(elevAtElevBand.posture, 'elevated');
 
-  const frozenCueX = -spec.hl + spec.ballR + 0.060;
+  const frozenCueX = -spec.hl + spec.ballR + 0.06;
   const overAtFrozenBand = computeBridgePlacement({
     cueX: frozenCueX,
     cueZ: 0,
@@ -869,6 +867,9 @@ test('smoothTableSurfaceY and createBridgeLocalSurfaceFn vary continuously acros
     if (deltaMm > maxDeltaMm) maxDeltaMm = deltaMm;
     prevY = y;
   }
-  assert.ok(maxDeltaMm < 3.5, `local surface must ramp smoothly across cushion lip (< 3.5mm per 1mm step), got ${maxDeltaMm.toFixed(2)}mm`);
+  assert.ok(
+    maxDeltaMm < 3.5,
+    `local surface must ramp smoothly across cushion lip (< 3.5mm per 1mm step), got ${maxDeltaMm.toFixed(2)}mm`,
+  );
   assert.ok(localSurf(0, -0.13) > spec.noseH * 0.9, 'far outer finger over side cushion must see full cushion height');
 });

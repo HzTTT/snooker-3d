@@ -731,11 +731,7 @@ test('DST: 10-seed deterministic network fault simulation converges identically 
         for (const c of allClients) {
           if (c.disposed || c.replaced) continue;
           assert.ok(c.session.state !== null, `seed ${cfg.seed} (${phaseTag}): ${c.label} missing state`);
-          assert.deepEqual(
-            c.session.state,
-            expectedState,
-            `seed ${cfg.seed} (${phaseTag}): ${c.label} state diverged`,
-          );
+          assert.deepEqual(c.session.state, expectedState, `seed ${cfg.seed} (${phaseTag}): ${c.label} state diverged`);
           assert.equal(
             stateWorldHash(c.session.state, cfg.tableTier),
             expectedHash,
@@ -1060,7 +1056,10 @@ test('DST: flukeWindow apology and timeout converge cleanly across +/-5000ms clo
       const msUntilOpen = Math.max(0, (p0.lastPendingFluke?.openedAt ?? net.serverNow) - net.serverNow) + 300;
       net.advance(msUntilOpen);
       const flukeView = p0.flukeCtrl.getView(0, net.clientNow);
-      assert.ok(flukeView !== null, `skew=${skewMs}: FlukeApologyController prompt must open after playback under skew`);
+      assert.ok(
+        flukeView !== null,
+        `skew=${skewMs}: FlukeApologyController prompt must open after playback under skew`,
+      );
       assert.ok(
         flukeView.remainingMs >= FLUKE_ACK_WINDOW_MS - 1000 && flukeView.remainingMs <= FLUKE_ACK_WINDOW_MS,
         `skew=${skewMs}: rebased remainingMs out of bounds (${flukeView.remainingMs} vs window ${FLUKE_ACK_WINDOW_MS})`,
@@ -1091,7 +1090,11 @@ test('DST: flukeWindow apology and timeout converge cleanly across +/-5000ms clo
       net.quiesce(clients);
 
       for (const c of clients) {
-        assert.equal(c.etiquetteEvents.length, 2, `skew=${skewMs}: ${c.label} must receive snubbed etiquette on timeout`);
+        assert.equal(
+          c.etiquetteEvents.length,
+          2,
+          `skew=${skewMs}: ${c.label} must receive snubbed etiquette on timeout`,
+        );
         assert.equal(c.etiquetteEvents[1].kind, 'snubbed');
         assert.equal(c.lastPendingFluke, null);
       }

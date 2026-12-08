@@ -123,24 +123,17 @@ export function solveTwoBoneIK(
   const minDist = Math.abs(safeLenA - safeLenB) + 1e-4;
   const maxDist = Math.max(minDist, safeLenA + safeLenB - 1e-4);
   const reached =
-    Number.isFinite(rawDist)
-    && rawDist <= safeLenA + safeLenB + 1e-4
-    && rawDist >= Math.abs(safeLenA - safeLenB) - 1e-4;
+    Number.isFinite(rawDist) &&
+    rawDist <= safeLenA + safeLenB + 1e-4 &&
+    rawDist >= Math.abs(safeLenA - safeLenB) - 1e-4;
   const dist = clamp(rawDist, minDist, maxDist);
 
-  const dir = rawDist > 1e-7 && Number.isFinite(rawDist)
-    ? diff.multiplyScalar(1 / rawDist)
-    : new THREE.Vector3(0, -1, 0);
-  const cosAlpha = clamp(
-    (safeLenA * safeLenA + dist * dist - safeLenB * safeLenB) / (2 * safeLenA * dist),
-    -1,
-    1,
-  );
+  const dir =
+    rawDist > 1e-7 && Number.isFinite(rawDist) ? diff.multiplyScalar(1 / rawDist) : new THREE.Vector3(0, -1, 0);
+  const cosAlpha = clamp((safeLenA * safeLenA + dist * dist - safeLenB * safeLenB) / (2 * safeLenA * dist), -1, 1);
   const sinAlpha = Math.sqrt(Math.max(0, 1 - cosAlpha * cosAlpha));
 
-  const pole = isFiniteVec3(poleHint)
-    ? poleHint.clone().addScaledVector(dir, -poleHint.dot(dir))
-    : new THREE.Vector3();
+  const pole = isFiniteVec3(poleHint) ? poleHint.clone().addScaledVector(dir, -poleHint.dot(dir)) : new THREE.Vector3();
   if (pole.lengthSq() < 1e-8) {
     if (Math.abs(dir.y) < 0.9) pole.set(0, 1, 0);
     else pole.set(1, 0, 0);
@@ -158,12 +151,7 @@ export function solveTwoBoneIK(
 }
 
 /** Critically-damped spring decay for inertialized 3D position/axis-angle offsets. */
-export function decaySpringVec3(
-  off: THREE.Vector3,
-  vel: THREE.Vector3,
-  halfLife: number,
-  dt: number,
-): void {
+export function decaySpringVec3(off: THREE.Vector3, vel: THREE.Vector3, halfLife: number, dt: number): void {
   const safeDt = clamp(dt, 0, 0.25);
   const safeHalfLife = Number.isFinite(halfLife) && halfLife > 1e-4 ? halfLife : 1e-4;
   const y = (4 * 0.6931471805599453) / safeHalfLife;

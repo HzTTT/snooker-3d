@@ -1,4 +1,4 @@
-export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 export interface LogEntry {
   readonly ts: string;
@@ -7,7 +7,7 @@ export interface LogEntry {
   readonly [field: string]: unknown;
 }
 
-export type LogSink = (line: string, entry: LogEntry) => void;
+type LogSink = (line: string, entry: LogEntry) => void;
 
 export interface LoggerOptions {
   readonly sink?: LogSink;
@@ -114,7 +114,7 @@ export function createNoopLogger(): StructuredLogger {
   return NOOP_LOGGER;
 }
 
-export const DEFAULT_LATENCY_WINDOW_SIZE = 256;
+const DEFAULT_LATENCY_WINDOW_SIZE = 256;
 
 export interface ServerMetricsOptions {
   readonly now?: () => number;
@@ -305,8 +305,7 @@ export class ServerMetrics {
         ? Math.max(0, Math.floor(extra.activeWsConnections))
         : this.wsActiveConnections;
     const activeRooms = extra.activeRooms !== undefined ? Math.max(0, Math.floor(extra.activeRooms)) : 0;
-    const desyncReportsStored =
-      extra.desyncStored !== undefined ? Math.max(0, Math.floor(extra.desyncStored)) : 0;
+    const desyncReportsStored = extra.desyncStored !== undefined ? Math.max(0, Math.floor(extra.desyncStored)) : 0;
 
     return {
       uptimeSec,
@@ -419,7 +418,7 @@ const MAX_CMD_ARRAY_LEN = 32;
 const MAX_CMD_STRING_LEN = 128;
 const MAX_CMD_JSON_BYTES = 2048;
 
-export interface DesyncPreStateSummary {
+interface DesyncPreStateSummary {
   readonly phase: string;
   readonly turn: number;
   readonly scores: readonly number[];
@@ -503,12 +502,7 @@ function sanitizeJsonValue(value: unknown, depth: number): { ok: true; value: un
 function parsePreStateSummary(raw: unknown): DesyncPreStateSummary | null {
   if (!isPlainRecord(raw)) return null;
   if (!isNonEmptyBoundedString(raw.phase, MAX_SHORT_STR_LEN)) return null;
-  if (
-    typeof raw.turn !== 'number' ||
-    !Number.isInteger(raw.turn) ||
-    raw.turn < 0 ||
-    raw.turn > MAX_SEAT_INDEX
-  ) {
+  if (typeof raw.turn !== 'number' || !Number.isInteger(raw.turn) || raw.turn < 0 || raw.turn > MAX_SEAT_INDEX) {
     return null;
   }
   if (!Array.isArray(raw.scores) || raw.scores.length > MAX_SCORES_LEN) return null;
@@ -537,12 +531,7 @@ export function parseDesyncReportPayload(raw: unknown): DesyncReportPayload | nu
   if (!isPlainRecord(raw)) return null;
   if (!isNonEmptyBoundedString(raw.variant, MAX_SHORT_STR_LEN)) return null;
   if (!isNonEmptyBoundedString(raw.mode, MAX_SHORT_STR_LEN)) return null;
-  if (
-    typeof raw.shotNo !== 'number' ||
-    !Number.isInteger(raw.shotNo) ||
-    raw.shotNo < 0 ||
-    raw.shotNo > MAX_SHOT_NO
-  ) {
+  if (typeof raw.shotNo !== 'number' || !Number.isInteger(raw.shotNo) || raw.shotNo < 0 || raw.shotNo > MAX_SHOT_NO) {
     return null;
   }
   if (!isFiniteNumber(raw.expectedHash)) return null;

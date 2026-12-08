@@ -66,12 +66,7 @@ const stepSpecArb: fc.Arbitrary<StepSpec> = fc.record({
   cardSlot: fc.integer({ min: 0, max: 3 }),
 });
 
-function assertProperty(
-  label: string,
-  seed: number,
-  numRuns: number,
-  property: fc.IProperty<unknown>,
-): void {
+function assertProperty(label: string, seed: number, numRuns: number, property: fc.IProperty<unknown>): void {
   try {
     fc.assert(property, { seed, numRuns });
   } catch (err) {
@@ -183,18 +178,11 @@ function assertDomainInvariants(
       Math.abs(x) <= boundX && Math.abs(z) <= boundZ,
       `ball ${i} at (${x}, ${z}) escaped table bounds (${boundX}, ${boundZ}) for ${state.variant}`,
     );
-    assert.notEqual(
-      geo.surfaceAt(x, z),
-      SURF_FLOOR,
-      `ball ${i} on table at (${x}, ${z}) must not be on SURF_FLOOR`,
-    );
+    assert.notEqual(geo.surfaceAt(x, z), SURF_FLOOR, `ball ${i} on table at (${x}, ${z}) must not be on SURF_FLOOR`);
     for (let j = i + 1; j < spec.numBalls; j++) {
       if (!state.on[j]) continue;
       const dist = Math.hypot(state.xz[j * 2] - x, state.xz[j * 2 + 1] - z);
-      assert.ok(
-        dist >= minDist,
-        `balls ${i} and ${j} overlap: dist=${dist} < ${minDist} in ${state.variant}`,
-      );
+      assert.ok(dist >= minDist, `balls ${i} and ${j} overlap: dist=${dist} < ${minDist} in ${state.variant}`);
     }
   }
 

@@ -1,7 +1,10 @@
 import { TABLE_SPECS } from '../../shared/variants.ts';
 import type { TableSpec } from '../../shared/variants.ts';
 import { lerpAngle, wrapAngle } from './avatarMotion.ts';
-import type { BallMoveOp, RefereeTask, TriangleStyle } from './refereeQueue.ts';
+import type { RefereeMotionState, RefereePhase, TriangleStyle } from '../../shared/renderTypes.ts';
+import type { BallMoveOp, RefereeTask } from './refereeQueue.ts';
+
+export type { RefereeMotionState, RefereePhase };
 import {
   buildRefereeSmartObjects,
   planRefereePath,
@@ -13,51 +16,11 @@ import type { RefereeSmartObject } from './refereeSmartObjects.ts';
 import { clampOutsideTable, isPointInSightlineCone } from '../../shared/smartZones.ts';
 import type { SightlineQuery } from '../../shared/smartZones.ts';
 
-export type RefereePhase =
-  | 'standby'
-  | 'walkToSource'
-  | 'reachAndPick'
-  | 'carryToTarget'
-  | 'reachAndPlace'
-  | 'rackLower'
-  | 'rackSettle'
-  | 'rackLift'
-  | 'retreat';
-
 export interface BallVisualOverride {
   readonly mode: 'hidden' | 'held' | 'worldPos';
   readonly hand?: 'left' | 'right';
   readonly pos?: readonly [number, number, number];
   readonly suppressShadow: boolean;
-}
-
-export interface RefereeMotionState {
-  readonly visible: boolean;
-  readonly phase: RefereePhase;
-  readonly phaseProgress: number;
-  readonly activeTaskKind: RefereeTask['kind'] | null;
-  readonly x: number;
-  readonly z: number;
-  readonly yaw: number;
-  readonly speed: number;
-  readonly walkPhase: number;
-  readonly reachHand: 'left' | 'right' | 'both' | 'none';
-  readonly reachTarget: readonly [number, number, number] | null;
-  readonly reachWeight: number;
-  readonly triangleProp: {
-    readonly visible: boolean;
-    readonly style: TriangleStyle;
-    readonly carryWeight: number;
-    readonly worldPos: readonly [number, number, number];
-    readonly yaw: number;
-  };
-  readonly gazeTarget: readonly [number, number, number];
-  readonly expressions: {
-    readonly blink: number;
-    readonly smile: number;
-    readonly attentive: number;
-  };
-  readonly idleClock: number;
 }
 
 const MAX_QUEUE_LEN = 8;
@@ -302,11 +265,7 @@ export class RefereeController {
     const fwdZ = Math.sin(this.yaw);
     const rightX = -fwdZ;
     const rightZ = fwdX;
-    return [
-      this.x + fwdX * 0.22 + rightX * 0.25,
-      -0.08,
-      this.z + fwdZ * 0.22 + rightZ * 0.25,
-    ];
+    return [this.x + fwdX * 0.22 + rightX * 0.25, -0.08, this.z + fwdZ * 0.22 + rightZ * 0.25];
   }
 
   private resetWalkWatchdog(): void {
@@ -357,15 +316,7 @@ export class RefereeController {
         );
       }
     }
-    return resolveTargetSmartObject(
-      move.from[0],
-      move.from[2],
-      spec,
-      obstacles,
-      `pick-${move.ball}`,
-      undefined,
-      prefZ,
-    );
+    return resolveTargetSmartObject(move.from[0], move.from[2], spec, obstacles, `pick-${move.ball}`, undefined, prefZ);
   }
 
   private beginTask(
@@ -609,7 +560,7 @@ export class RefereeController {
       if (remToFinal > MOTION_WARP_DIST + 0.04) {
         [rawX, rawZ] = applyLocalAvoidance(rawX, rawZ, vx, vz, spec, obstacles);
       } else {
-        [rawX, rawZ] = clampOutsideTable(rawX, rawZ, spec, 0.20);
+        [rawX, rawZ] = clampOutsideTable(rawX, rawZ, spec, 0.2);
       }
 
       const stepMoved = Math.hypot(rawX - this.x, rawZ - this.z);
@@ -673,7 +624,7 @@ export class RefereeController {
             this.setPathTo(bestSlot.standPos, bestSlot.standYaw, spec, sight, playerPositions);
             this.phase = 'retreat';
           } else {
-            const lookTarget = ballsMoving ? ballFocus : [0, spec.ballR, 0] as const;
+            const lookTarget = ballsMoving ? ballFocus : ([0, spec.ballR, 0] as const);
             const desiredYaw = Math.atan2(lookTarget[2] - this.z, lookTarget[0] - this.x);
             this.yaw = lerpAngle(this.yaw, desiredYaw, 1 - Math.exp(-safeDt * 6));
           }
@@ -723,7 +674,7 @@ export class RefereeController {
       this.reachTarget = this.currentSourceObj?.reachTarget ?? move.from;
       this.reachWeight = t < 0.5 ? smoothstep(t / 0.5) : 1 - smoothstep((t - 0.5) / 0.5);
 
-      if (t < 0.50) {
+      if (t < 0.5) {
         if (move.fromPocketId !== null) {
           if (t < 0.35) {
             this.visualOverrides.set(move.ball, { mode: 'hidden', suppressShadow: true });
@@ -823,27 +774,15 @@ export class RefereeController {
           lerp(carryPos[2], task.rackCenter[1], p),
         ];
         this.triangleYaw = lerpAngle(this.yaw, 0, p * 0.7);
-        this.reachTarget = [
-          task.rackCenter[0],
-          Math.max(spec.ballR, hoverY),
-          task.rackCenter[1],
-        ];
+        this.reachTarget = [task.rackCenter[0], Math.max(spec.ballR, hoverY), task.rackCenter[1]];
         this.reachWeight = p * 0.85;
       } else {
         const p = smoothstep((t - 0.45) / 0.55);
         this.triangleCarryWeight = 0;
         const curY = lerp(hoverY, 0.01, p);
-        this.triangleWorldPos = [
-          task.rackCenter[0],
-          curY,
-          task.rackCenter[1],
-        ];
+        this.triangleWorldPos = [task.rackCenter[0], curY, task.rackCenter[1]];
         this.triangleYaw = lerpAngle(this.yaw, 0, 0.7 + 0.3 * p);
-        this.reachTarget = [
-          task.rackCenter[0],
-          Math.max(spec.ballR, curY),
-          task.rackCenter[1],
-        ];
+        this.reachTarget = [task.rackCenter[0], Math.max(spec.ballR, curY), task.rackCenter[1]];
         this.reachWeight = lerp(0.85, 1.0, p);
       }
 
@@ -903,17 +842,9 @@ export class RefereeController {
         const p = smoothstep(t / 0.45);
         this.triangleCarryWeight = 0;
         const curY = lerp(0.01, hoverY, p);
-        this.triangleWorldPos = [
-          task.rackCenter[0],
-          curY,
-          task.rackCenter[1],
-        ];
+        this.triangleWorldPos = [task.rackCenter[0], curY, task.rackCenter[1]];
         this.triangleYaw = lerpAngle(0, this.yaw, p * 0.25);
-        this.reachTarget = [
-          task.rackCenter[0],
-          Math.max(spec.ballR, curY),
-          task.rackCenter[1],
-        ];
+        this.reachTarget = [task.rackCenter[0], Math.max(spec.ballR, curY), task.rackCenter[1]];
         this.reachWeight = 1;
       } else {
         const p = smoothstep((t - 0.45) / 0.55);
@@ -924,11 +855,7 @@ export class RefereeController {
           lerp(task.rackCenter[1], carryPos[2], p),
         ];
         this.triangleYaw = lerpAngle(0, this.yaw, 0.25 + 0.75 * p);
-        this.reachTarget = [
-          task.rackCenter[0],
-          Math.max(spec.ballR, hoverY),
-          task.rackCenter[1],
-        ];
+        this.reachTarget = [task.rackCenter[0], Math.max(spec.ballR, hoverY), task.rackCenter[1]];
         this.reachWeight = 1 - smoothstep(p);
       }
 
@@ -945,8 +872,8 @@ export class RefereeController {
         const bestSlot = selectStandbySmartObject(spec, sight, playerPositions, this.currentStandbyId);
         const goalWp = this.waypoints.length > 0 ? this.waypoints[this.waypoints.length - 1] : null;
         if (
-          bestSlot.id !== this.currentStandbyId
-          || (goalWp && sight.active && isPointInSightlineCone(goalWp[0], goalWp[1], sight))
+          bestSlot.id !== this.currentStandbyId ||
+          (goalWp && sight.active && isPointInSightlineCone(goalWp[0], goalWp[1], sight))
         ) {
           this.currentStandbyId = bestSlot.id;
           this.setPathTo(bestSlot.standPos, bestSlot.standYaw, spec, sight, playerPositions);
@@ -988,11 +915,11 @@ export class RefereeController {
 
     const smile = this.phase === 'standby' || this.phase === 'retreat' ? 0.22 : 0.08;
     const attentive =
-      this.phase === 'reachAndPick'
-      || this.phase === 'reachAndPlace'
-      || this.phase === 'rackLower'
-      || this.phase === 'rackSettle'
-      || this.phase === 'rackLift'
+      this.phase === 'reachAndPick' ||
+      this.phase === 'reachAndPlace' ||
+      this.phase === 'rackLower' ||
+      this.phase === 'rackSettle' ||
+      this.phase === 'rackLift'
         ? 0.85
         : this.phase === 'walkToSource' || this.phase === 'carryToTarget'
           ? 0.55

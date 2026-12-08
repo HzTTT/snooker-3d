@@ -196,7 +196,7 @@ export class ChallengeController {
     const user = this.host.requireAuthenticatedUser();
     if (!user) return;
     const def = getExamDef(examId);
-    const seed = (Math.floor(Math.random() * 0xffffffff) >>> 0) || 1;
+    const seed = Math.floor(Math.random() * 0xffffffff) >>> 0 || 1;
     const step = createExamStep(examId, 0, seed);
     const settings = this.host.getSettings();
     this.host.sound.unlock();
@@ -225,40 +225,27 @@ export class ChallengeController {
       grade: 'none',
     };
     this.host.setSession(
-      new LocalSession(
-        'practice',
-        user.username,
-        1,
-        'club',
-        'standard',
-        this.host.createSessionCallbacks(),
-        {
-          variant: def.variant,
-          localCigaretteId: settings.cigaretteId,
-          tableTier: def.tableTier,
-          setupMode: this.host.getActiveSetupMode(),
-          seatBags: [this.host.account.getCueBag(), { ...DEFAULT_CUE_BAG }],
-          seatMaintenance: [this.host.account.getCueMaintenance(), { ...FULL_CUE_MAINTENANCE }],
-          initialState: step.state,
-          customModeTag: 'exam',
-          opponentNames: ['考官'],
-        },
-      ),
+      new LocalSession('practice', user.username, 1, 'club', 'standard', this.host.createSessionCallbacks(), {
+        variant: def.variant,
+        localCigaretteId: settings.cigaretteId,
+        tableTier: def.tableTier,
+        setupMode: this.host.getActiveSetupMode(),
+        seatBags: [this.host.account.getCueBag(), { ...DEFAULT_CUE_BAG }],
+        seatMaintenance: [this.host.account.getCueMaintenance(), { ...FULL_CUE_MAINTENANCE }],
+        initialState: step.state,
+        customModeTag: 'exam',
+        opponentNames: ['考官'],
+      }),
     );
     this.syncExamTargetZone();
     this.host.hud.showCallout({ title: def.title, subtitle: step.goalText, tone: 'gold' }, 2600);
   }
 
-  startGhost(
-    ghostId: GhostId,
-    raceTo: number,
-    tableTier: TableTierId,
-    setupMode: SetupMode,
-  ): void {
+  startGhost(ghostId: GhostId, raceTo: number, tableTier: TableTierId, setupMode: SetupMode): void {
     const user = this.host.requireAuthenticatedUser();
     if (!user) return;
     const def = getGhostDef(ghostId);
-    const seed = (Math.floor(Math.random() * 0xffffffff) >>> 0) || 1;
+    const seed = Math.floor(Math.random() * 0xffffffff) >>> 0 || 1;
     const { ghost, game } = createGhostMatch(ghostId, raceTo, tableTier, seed);
     const settings = this.host.getSettings();
     this.host.sound.unlock();
@@ -335,25 +322,17 @@ export class ChallengeController {
       grade: 'none',
     };
     this.host.setSession(
-      new LocalSession(
-        'practice',
-        user.username,
-        1,
-        'club',
-        'standard',
-        this.host.createSessionCallbacks(),
-        {
-          variant: spec.variant,
-          localCigaretteId: settings.cigaretteId,
-          tableTier: spec.tableTier,
-          setupMode: this.host.getActiveSetupMode(),
-          seatBags: [this.host.account.getCueBag(), { ...DEFAULT_CUE_BAG }],
-          seatMaintenance: [this.host.account.getCueMaintenance(), { ...FULL_CUE_MAINTENANCE }],
-          initialState: spec.state,
-          customModeTag: 'daily',
-          opponentNames: ['每日标准'],
-        },
-      ),
+      new LocalSession('practice', user.username, 1, 'club', 'standard', this.host.createSessionCallbacks(), {
+        variant: spec.variant,
+        localCigaretteId: settings.cigaretteId,
+        tableTier: spec.tableTier,
+        setupMode: this.host.getActiveSetupMode(),
+        seatBags: [this.host.account.getCueBag(), { ...DEFAULT_CUE_BAG }],
+        seatMaintenance: [this.host.account.getCueMaintenance(), { ...FULL_CUE_MAINTENANCE }],
+        initialState: spec.state,
+        customModeTag: 'daily',
+        opponentNames: ['每日标准'],
+      }),
     );
     this.host.hud.showCallout({ title: spec.title, subtitle: spec.subtitle, tone: 'gold' }, 2600);
   }
@@ -427,25 +406,17 @@ export class ChallengeController {
     this.host.setAiDifficulty(opp.difficulty);
     this.activeTour = { run };
     this.host.setSession(
-      new LocalSession(
-        'ai',
-        user.username,
-        ev.bestOf,
-        opp.difficulty,
-        'standard',
-        this.host.createSessionCallbacks(),
-        {
-          variant: ev.variant,
-          localCueStyle: settings.cueStyle,
-          localCigaretteId: settings.cigaretteId,
-          tableTier: ev.tableTier,
-          setupMode,
-          seatBags: [this.host.account.getCueBag(), { ...DEFAULT_CUE_BAG }],
-          seatMaintenance: [this.host.account.getCueMaintenance(), { ...FULL_CUE_MAINTENANCE }],
-          opponentNames: [opp.name],
-          initialSportsmanship: user.sportsmanship,
-        },
-      ),
+      new LocalSession('ai', user.username, ev.bestOf, opp.difficulty, 'standard', this.host.createSessionCallbacks(), {
+        variant: ev.variant,
+        localCueStyle: settings.cueStyle,
+        localCigaretteId: settings.cigaretteId,
+        tableTier: ev.tableTier,
+        setupMode,
+        seatBags: [this.host.account.getCueBag(), { ...DEFAULT_CUE_BAG }],
+        seatMaintenance: [this.host.account.getCueMaintenance(), { ...FULL_CUE_MAINTENANCE }],
+        opponentNames: [opp.name],
+        initialSportsmanship: user.sportsmanship,
+      }),
     );
     const roundTitle = run.round === 0 ? '1/4 决赛' : run.round === 1 ? '半决赛' : '冠军决赛';
     this.host.hud.showCallout(
@@ -489,7 +460,7 @@ export class ChallengeController {
       let nextGame = this.pendingGhostNextGame;
       this.pendingGhostNextGame = null;
       if (!nextGame) {
-        const seed = (Math.floor(Math.random() * 0xffffffff) >>> 0) || 1;
+        const seed = Math.floor(Math.random() * 0xffffffff) >>> 0 || 1;
         nextGame = newFrame(seed, 0, [g.playerRacks, g.ghostRacks], g.rackNo, {
           variant: getGhostDef(g.ghostId).variant,
           playerCount: 2,
@@ -788,12 +759,7 @@ export class ChallengeController {
     this.host.announceShotTagCallout(tel, result.calls, callShown);
   }
 
-  finishTourOrAiFrame(
-    frameNo: number,
-    state: GameState,
-    matchWinner: number,
-    conceded: boolean,
-  ): void {
+  finishTourOrAiFrame(frameNo: number, state: GameState, matchWinner: number, conceded: boolean): void {
     const telemetrySummary = this.host.buildMatchTelemetrySummary();
     if (matchWinner >= 0) {
       this.host.setLastMatchSummary(
@@ -842,7 +808,11 @@ export class ChallengeController {
         if (adv.next.wonTitle) {
           this.host.sound.playApplause('century');
           this.host.hud.showCallout(
-            { title: `🏆 ${ev.title} 冠军！`, subtitle: `奖金 +${adv.prizeChips} 筹码 · 积分 +${adv.meritGain}`, tone: 'win' },
+            {
+              title: `🏆 ${ev.title} 冠军！`,
+              subtitle: `奖金 +${adv.prizeChips} 筹码 · 积分 +${adv.meritGain}`,
+              tone: 'win',
+            },
             3600,
           );
         } else if (wonMatch) {

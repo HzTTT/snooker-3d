@@ -191,14 +191,38 @@ test('default v2 profile starts at schemaVersion 2, 500 chips, 24 achievements a
   assert.equal(HAND_GESTURES.length, 4);
   assert.equal(HAND_ACCESSORIES.length, 4);
 
-  assert.deepEqual(unlocks.cues.filter((c) => c.unlocked).map((c) => c.id), ['classic']);
-  assert.deepEqual(unlocks.breakCues.filter((c) => c.unlocked).map((c) => c.id), ['house_break']);
-  assert.deepEqual(unlocks.tips.filter((c) => c.unlocked).map((c) => c.id), ['medium_standard']);
-  assert.deepEqual(unlocks.chalks.filter((c) => c.unlocked).map((c) => c.id), ['club_blue']);
-  assert.deepEqual(unlocks.rests.filter((c) => c.unlocked).map((c) => c.id), ['brass_cross']);
-  assert.deepEqual(unlocks.cloths.filter((c) => c.unlocked).map((c) => c.id), ['variant_default']);
-  assert.deepEqual(unlocks.gestures.filter((g) => g.unlocked).map((g) => g.id), ['classic-open']);
-  assert.deepEqual(unlocks.accessories.filter((a) => a.unlocked).map((a) => a.id), ['none']);
+  assert.deepEqual(
+    unlocks.cues.filter((c) => c.unlocked).map((c) => c.id),
+    ['classic'],
+  );
+  assert.deepEqual(
+    unlocks.breakCues.filter((c) => c.unlocked).map((c) => c.id),
+    ['house_break'],
+  );
+  assert.deepEqual(
+    unlocks.tips.filter((c) => c.unlocked).map((c) => c.id),
+    ['medium_standard'],
+  );
+  assert.deepEqual(
+    unlocks.chalks.filter((c) => c.unlocked).map((c) => c.id),
+    ['club_blue'],
+  );
+  assert.deepEqual(
+    unlocks.rests.filter((c) => c.unlocked).map((c) => c.id),
+    ['brass_cross'],
+  );
+  assert.deepEqual(
+    unlocks.cloths.filter((c) => c.unlocked).map((c) => c.id),
+    ['variant_default'],
+  );
+  assert.deepEqual(
+    unlocks.gestures.filter((g) => g.unlocked).map((g) => g.id),
+    ['classic-open'],
+  );
+  assert.deepEqual(
+    unlocks.accessories.filter((a) => a.unlocked).map((a) => a.id),
+    ['none'],
+  );
 
   assert.equal(getCueStyle('classic').shortLabel, '白蜡');
   assert.equal(getHandGesture('classic-open').shortLabel, '开放');
@@ -337,10 +361,7 @@ test('v1 -> v2 profile migration preserves legacy stats, unlocks, and loadout wi
   assert.deepEqual(roundTripped, migrated);
 
   // Still rejects genuinely bogus achievement IDs
-  assert.equal(
-    parseStoredProfile({ ...v1Raw, unlockedAchievements: { bogus_id: 100 } }),
-    null,
-  );
+  assert.equal(parseStoredProfile({ ...v1Raw, unlockedAchievements: { bogus_id: 100 } }), null);
 });
 
 test('per-variant separated ratings, Glicko-2 RD/Robustness, club AI anti-farming, and computeHandicap', () => {
@@ -370,7 +391,12 @@ test('per-variant separated ratings, Glicko-2 RD/Robustness, club AI anti-farmin
   assert.ok(highVsClub.delta <= 1);
 
   // Loss floor at MIN_RATING
-  const floorLoss = computeRatingUpdate({ rating: MIN_RATING, rd: 100, robustness: 5, wins: 0, losses: 5 }, 1000, false, false);
+  const floorLoss = computeRatingUpdate(
+    { rating: MIN_RATING, rd: 100, robustness: 5, wins: 0, losses: 5 },
+    1000,
+    false,
+    false,
+  );
   assert.equal(Object.is(floorLoss.delta, 0), true);
   assert.equal(floorLoss.next.rating, MIN_RATING);
 
@@ -779,10 +805,26 @@ test('applyProgressEvent is idempotent on duplicate recordId, keeps input pure, 
 test('applyLoadoutPatch enforces unlocks across all 8 slots and sanitizeLoadout falls back locked items', () => {
   const base = createDefaultProfile(mustUser('Armory'), 1_000);
   assert.deepEqual(applyLoadoutPatch(base, { cueStyle: 'maple' }), { ok: false, error: 'locked', item: 'maple' });
-  assert.deepEqual(applyLoadoutPatch(base, { breakCue: 'ash_power' }), { ok: false, error: 'locked', item: 'ash_power' });
-  assert.deepEqual(applyLoadoutPatch(base, { cueStyle: 'bogus' as CueStyleId }), { ok: false, error: 'invalid', item: 'bogus' });
-  assert.deepEqual(applyLoadoutPatch(base, { handGesture: 'nope' as HandGestureId }), { ok: false, error: 'invalid', item: 'nope' });
-  assert.deepEqual(applyLoadoutPatch(base, { bridgeAccessory: 'ring' as HandAccessoryId }), { ok: false, error: 'invalid', item: 'ring' });
+  assert.deepEqual(applyLoadoutPatch(base, { breakCue: 'ash_power' }), {
+    ok: false,
+    error: 'locked',
+    item: 'ash_power',
+  });
+  assert.deepEqual(applyLoadoutPatch(base, { cueStyle: 'bogus' as CueStyleId }), {
+    ok: false,
+    error: 'invalid',
+    item: 'bogus',
+  });
+  assert.deepEqual(applyLoadoutPatch(base, { handGesture: 'nope' as HandGestureId }), {
+    ok: false,
+    error: 'invalid',
+    item: 'nope',
+  });
+  assert.deepEqual(applyLoadoutPatch(base, { bridgeAccessory: 'ring' as HandAccessoryId }), {
+    ok: false,
+    error: 'invalid',
+    item: 'ring',
+  });
 
   const tampered: UserProfile = {
     ...base,
@@ -1029,10 +1071,36 @@ test('boundary parsers validate all v2 ProgressEvent kinds, loadout patches, var
 
   const invalidEvents: unknown[] = [
     null,
-    { kind: 'shot', recordId: 'r', variant: 'snooker', mode: 'ai', pots: 1, snookerBreak: 1, potStreak: 1, tags: ['bogus_tag'] },
+    {
+      kind: 'shot',
+      recordId: 'r',
+      variant: 'snooker',
+      mode: 'ai',
+      pots: 1,
+      snookerBreak: 1,
+      potStreak: 1,
+      tags: ['bogus_tag'],
+    },
     { kind: 'exam', recordId: 'r', variant: 'snooker', examId: 'fake', score: 50, grade: 'bronze' },
-    { kind: 'ghost', recordId: 'r', variant: 'chase9', ghostId: 'ghost10', won: true, playerRacks: 1, ghostRacks: 0, bestStreak: 1 },
-    { kind: 'daily', recordId: 'r', variant: 'snooker', dateKey: 'bad-date', shotsTaken: 5, grade: 'gold', cleared: true },
+    {
+      kind: 'ghost',
+      recordId: 'r',
+      variant: 'chase9',
+      ghostId: 'ghost10',
+      won: true,
+      playerRacks: 1,
+      ghostRacks: 0,
+      bestStreak: 1,
+    },
+    {
+      kind: 'daily',
+      recordId: 'r',
+      variant: 'snooker',
+      dateKey: 'bad-date',
+      shotsTaken: 5,
+      grade: 'gold',
+      cleared: true,
+    },
     { kind: 'tour_match', recordId: 'r', variant: 'snooker', eventId: 'club_open', round: 3, won: true },
     { kind: 'economy_tx', recordId: 'r', variant: 'snooker', action: 'buy_item', itemKey: 'nonexistent:item' },
     { kind: 'frame', recordId: 'r', variant: 'snooker', mode: 'practice', won: true, cleanFrame: false },
@@ -1191,7 +1259,14 @@ test('authoritative progress validation rejects amount:0 maintenance, insufficie
 
   // Parser rejects forged high rewards & won:false prizes
   assert.equal(
-    parseProgressEvent({ kind: 'match', recordId: 'm1', variant: 'snooker', mode: 'ai', won: true, prizeChips: 100_000 }),
+    parseProgressEvent({
+      kind: 'match',
+      recordId: 'm1',
+      variant: 'snooker',
+      mode: 'ai',
+      won: true,
+      prizeChips: 100_000,
+    }),
     null,
   );
   assert.equal(
@@ -1361,7 +1436,15 @@ test('authoritative progress validation rejects amount:0 maintenance, insufficie
 
   const mapleUnlocked = applyProgressEvent(
     base,
-    { kind: 'shot', recordId: 'unlock-maple-unit', variant: 'snooker', mode: 'ai', pots: 5, snookerBreak: 5, potStreak: 5 },
+    {
+      kind: 'shot',
+      recordId: 'unlock-maple-unit',
+      variant: 'snooker',
+      mode: 'ai',
+      pots: 5,
+      snookerBreak: 5,
+      potStreak: 5,
+    },
     2_300,
   ).profile;
   const authedLoadout = sanitizeSeatLoadoutForProfile(mapleUnlocked, {
@@ -1377,7 +1460,14 @@ test('authoritative progress validation rejects amount:0 maintenance, insufficie
     { kind: 'shot', recordId: 'c-on-shot', variant: 'snooker', mode: 'online', pots: 1, snookerBreak: 1, potStreak: 1 },
     { kind: 'frame', recordId: 'c-on-frame', variant: 'snooker', mode: 'online', won: true, cleanFrame: true },
     { kind: 'match', recordId: 'c-on-match', variant: 'snooker', mode: 'online', won: true, opponentRating: 1200 },
-    { kind: 'etiquette', recordId: 'c-on-et', variant: 'snooker', mode: 'online', outcome: 'acknowledged', reason: 'miscue_pot' },
+    {
+      kind: 'etiquette',
+      recordId: 'c-on-et',
+      variant: 'snooker',
+      mode: 'online',
+      outcome: 'acknowledged',
+      reason: 'miscue_pot',
+    },
   ]) {
     assert.equal(parseClientProgressEvent(forged), null);
     const parsed = parseClientProgressEventResult(forged);
@@ -1415,7 +1505,10 @@ test('frozen v1 and v2 golden profile fixtures migrate cleanly with missing vari
   assert.ok(v1.unlockedAchievements.first_win !== undefined, 'legacy online_victor maps to first_win');
 
   // 2. Frozen v2 pre-cards fixture with missing ratings.cards and retired loadout IDs
-  const v2Raw = JSON.parse(readFileSync(join(fixtureDir, 'profile-v2-pre-cards.json'), 'utf8')) as Record<string, unknown>;
+  const v2Raw = JSON.parse(readFileSync(join(fixtureDir, 'profile-v2-pre-cards.json'), 'utf8')) as Record<
+    string,
+    unknown
+  >;
   const v2 = parseStoredProfile(v2Raw);
   assert.ok(v2 !== null, 'frozen v2 pre-cards fixture must parse cleanly');
   assert.equal(v2.username, 'PreCardsPro');

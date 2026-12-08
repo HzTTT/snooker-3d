@@ -3,11 +3,7 @@ import { test } from 'node:test';
 import * as THREE from 'three';
 
 import { CUE_BUTT_R, CUE_LENGTH, CUE_TIP_R } from '../shared/cue.ts';
-import {
-  acquireCueSurfaceMaps,
-  disposeCueSurfaceMapCache,
-  isSharedCueTexture,
-} from '../src/render/cueMaps.ts';
+import { acquireCueSurfaceMaps, disposeCueSurfaceMapCache, isSharedCueTexture } from '../src/render/cueMaps.ts';
 import { CueView, buildCueGeometries } from '../src/render/cueMesh.ts';
 import { applyCueShaderPatch, disposeMaterials } from '../src/render/materials.ts';
 import type { Materials } from '../src/render/materials.ts';
@@ -61,7 +57,10 @@ function assertFiniteGeometry(geo: THREE.BufferGeometry, label: string): void {
   }
 }
 
-function nearestVertexByVNorm(geo: THREE.BufferGeometry, targetVNorm: number): {
+function nearestVertexByVNorm(
+  geo: THREE.BufferGeometry,
+  targetVNorm: number,
+): {
   s: number;
   r: number;
   v: number;
@@ -97,10 +96,18 @@ function withFakeCanvas<T>(fn: () => T): T {
       let w = 0;
       let h = 0;
       return {
-        get width() { return w; },
-        set width(val: number) { w = val; },
-        get height() { return h; },
-        set height(val: number) { h = val; },
+        get width() {
+          return w;
+        },
+        set width(val: number) {
+          w = val;
+        },
+        get height() {
+          return h;
+        },
+        set height(val: number) {
+          h = val;
+        },
         getContext(kind: string) {
           if (kind !== '2d') return null;
           return {
@@ -178,7 +185,10 @@ test('buildCueGeometries validates finite attributes, radial scaling, physical U
       );
 
       const collar = nearestVertexByVNorm(shaftGeo, 0.495);
-      assert.ok(Math.abs(collar.vNorm - 0.495) < 1e-5, `expected vertex at joint collar vNorm=0.495, got ${collar.vNorm}`);
+      assert.ok(
+        Math.abs(collar.vNorm - 0.495) < 1e-5,
+        `expected vertex at joint collar vNorm=0.495, got ${collar.vNorm}`,
+      );
       assert.ok(Math.abs(collar.v - (1 - 0.495)) < 1e-5);
       const collarBaseR = radiusAt(collar.s) * radialScale;
       assert.ok(
@@ -191,12 +201,7 @@ test('buildCueGeometries validates finite attributes, radial scaling, physical U
       assert.ok(Math.abs(shoulder.v - 1) < 1e-5);
       assert.ok(shoulder.r < radiusAt(SHAFT_START) * radialScale);
 
-      const checkLinearV = (
-        geo: THREE.BufferGeometry,
-        sBottom: number,
-        sTop: number,
-        name: string,
-      ): void => {
+      const checkLinearV = (geo: THREE.BufferGeometry, sBottom: number, sTop: number, name: string): void => {
         const pos = geo.attributes.position;
         const uv = geo.attributes.uv;
         const span = sBottom - sTop;
@@ -221,15 +226,32 @@ test('buildCueGeometries validates finite attributes, radial scaling, physical U
     }
   }
 
-  assert.ok(Math.abs(maxRadii[1] / maxRadii[0] - 2.2) < 1e-4, `radialScale 2.2 ratio mismatch: ${maxRadii[1] / maxRadii[0]}`);
+  assert.ok(
+    Math.abs(maxRadii[1] / maxRadii[0] - 2.2) < 1e-4,
+    `radialScale 2.2 ratio mismatch: ${maxRadii[1] / maxRadii[0]}`,
+  );
 });
 
 test('applyCueShaderPatch produces deterministic cache keys and shader injections for all mode combinations', () => {
   const cases = [
     { attenuateRoomIbl: false, fiberSheen: 0, key: 'cue_0_0', wantIbl: false, wantFiber: false },
-    { attenuateRoomIbl: false, fiberSheen: 0.28, fiberSheenColor: 0xf4d898, key: 'cue_0_1', wantIbl: false, wantFiber: true },
+    {
+      attenuateRoomIbl: false,
+      fiberSheen: 0.28,
+      fiberSheenColor: 0xf4d898,
+      key: 'cue_0_1',
+      wantIbl: false,
+      wantFiber: true,
+    },
     { attenuateRoomIbl: true, fiberSheen: 0, key: 'cue_1_0', wantIbl: true, wantFiber: false },
-    { attenuateRoomIbl: true, fiberSheen: 0.22, fiberSheenColor: 0xe6c896, key: 'cue_1_1', wantIbl: true, wantFiber: true },
+    {
+      attenuateRoomIbl: true,
+      fiberSheen: 0.22,
+      fiberSheenColor: 0xe6c896,
+      key: 'cue_1_1',
+      wantIbl: true,
+      wantFiber: true,
+    },
   ] as const;
 
   for (const c of cases) {
@@ -254,8 +276,14 @@ test('applyCueShaderPatch produces deterministic cache keys and shader injection
     assert.equal('uFiberSheen' in shader.uniforms, c.wantFiber);
     assert.equal('uFiberSheenColor' in shader.uniforms, c.wantFiber);
     assert.equal(shader.vertexShader.includes('varying vec3 vCueAxisV;'), c.wantFiber);
-    assert.equal(shader.vertexShader.includes('vCueAxisV = normalize((modelViewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);'), c.wantFiber);
-    assert.equal(shader.fragmentShader.includes('reflectedLight.directSpecular += litEnergy * uFiberSheenColor'), c.wantFiber);
+    assert.equal(
+      shader.vertexShader.includes('vCueAxisV = normalize((modelViewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);'),
+      c.wantFiber,
+    );
+    assert.equal(
+      shader.fragmentShader.includes('reflectedLight.directSpecular += litEnergy * uFiberSheenColor'),
+      c.wantFiber,
+    );
     if (c.wantFiber) {
       assert.equal(shader.uniforms.uFiberSheen.value, c.fiberSheen);
       assert.ok(shader.uniforms.uFiberSheenColor.value instanceof THREE.Color);
@@ -360,7 +388,10 @@ test('disposeMaterials and CueView never dispose shared cached cue textures', ()
     assert.equal(studioEnvMats[0].customProgramCacheKey(), 'cue_0_1');
     assert.equal(studioEnvMats[1].customProgramCacheKey(), 'cue_0_0');
     const ivoryFerrule = studioEnvMats[1] as THREE.MeshPhysicalMaterial;
-    assert.ok(ivoryFerrule.sheen > 0 && ivoryFerrule.clearcoat > 0, 'ivory ferrule should use dielectric sheen + clearcoat');
+    assert.ok(
+      ivoryFerrule.sheen > 0 && ivoryFerrule.clearcoat > 0,
+      'ivory ferrule should use dielectric sheen + clearcoat',
+    );
 
     roomCue.setStyle('carbon');
     roomCue.applyQuality('standard', 0.5);
@@ -402,7 +433,7 @@ test('CueView tipHealth and chalkLevel drive diegetic dome/tip geometry and glaz
     assert.ok(tipMesh.scale.x > 1.1, `${tier}: worn tip must mushroom radially, got ${tipMesh.scale.x}`);
 
     const tipTopY = -TIP_LEN + (TIP_LEN - TIP_CROWN_S) * tipMesh.scale.y;
-    const domeBaseY = domeMesh.position.y + (-TIP_CROWN_S) * domeMesh.scale.y;
+    const domeBaseY = domeMesh.position.y + -TIP_CROWN_S * domeMesh.scale.y;
     assert.ok(Math.abs(domeBaseY - tipTopY) < 1e-6, `${tier}: dome base must stay flush on tip top`);
 
     if (domeMat instanceof THREE.MeshStandardMaterial && freshRoughness !== null) {
@@ -437,7 +468,10 @@ test('CueView addressCarryViewmodel and addressBlendedCarryToTable frame tip in 
   assert.ok(carry.axisWorld.dot(camForward) < -0.2, 'carry tip crown must angle toward the camera');
 
   const ndc = carry.tipWorld.clone().project(camera);
-  assert.ok(Math.abs(ndc.x) < 0.9 && Math.abs(ndc.y) < 0.9, `carry tip must stay inside viewport NDC: (${ndc.x}, ${ndc.y})`);
+  assert.ok(
+    Math.abs(ndc.x) < 0.9 && Math.abs(ndc.y) < 0.9,
+    `carry tip must stay inside viewport NDC: (${ndc.x}, ${ndc.y})`,
+  );
 
   const tablePose = { x: -0.5, z: 0, dx: 1, dz: 0, el: 0.04, oa: 0, ob: 0, pull: 0.02 };
   cue.address(tablePose);
@@ -449,7 +483,10 @@ test('CueView addressCarryViewmodel and addressBlendedCarryToTable frame tip in 
   cue.addressBlendedCarryToTable(camera, sway, tablePose, 0.5);
   const midDistToCarry = cue.group.position.distanceTo(carry.tipWorld);
   const midDistToTable = cue.group.position.distanceTo(tableTip);
-  assert.ok(midDistToCarry > 0.1 && midDistToTable > 0.1, 'midpoint blend must lie strictly between carry and table pose');
+  assert.ok(
+    midDistToCarry > 0.1 && midDistToTable > 0.1,
+    'midpoint blend must lie strictly between carry and table pose',
+  );
 
   cue.addressBlendedCarryToTable(camera, sway, tablePose, 1);
   assert.ok(cue.group.position.distanceTo(tableTip) < 1e-5);

@@ -2,11 +2,33 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  BALL_M, BALL_R, BED_HEIGHT, CUE, GRAVITY, HL, HW, NOSE_COS, NUM_BALLS, PHYS, TABLE_OUT,
+  BALL_M,
+  BALL_R,
+  BED_HEIGHT,
+  CUE,
+  GRAVITY,
+  HL,
+  HW,
+  NOSE_COS,
+  NUM_BALLS,
+  PHYS,
+  TABLE_OUT,
 } from '../shared/constants.ts';
 import {
-  EV_BALL, EV_BOUNCE, EV_CUSHION, EV_JUMP, EV_MISCUE, EV_OFF, EV_POT, EV_STRIKE, ST_AIR, ST_MOVE, ST_OFF, ST_POTTED,
-  ST_REST, World,
+  EV_BALL,
+  EV_BOUNCE,
+  EV_CUSHION,
+  EV_JUMP,
+  EV_MISCUE,
+  EV_OFF,
+  EV_POT,
+  EV_STRIKE,
+  ST_AIR,
+  ST_MOVE,
+  ST_OFF,
+  ST_POTTED,
+  ST_REST,
+  World,
 } from '../shared/physics.ts';
 import type { Shot } from '../shared/physics.ts';
 import { newFrame } from '../shared/rules.ts';
@@ -14,7 +36,15 @@ import { POCKETS } from '../shared/table.ts';
 import { launch, layout, stepUntil } from './helpers.ts';
 
 const R = BALL_R;
-const level = (dx: number, dz: number, speed: number, oa = 0, ob = 0): Shot => ({ dx, dz, ec: 1, es: 0, oa, ob, speed });
+const level = (dx: number, dz: number, speed: number, oa = 0, ob = 0): Shot => ({
+  dx,
+  dz,
+  ec: 1,
+  es: 0,
+  oa,
+  ob,
+  speed,
+});
 const speedOf = (w: World, i: number): number => Math.hypot(w.vel[i * 3], w.vel[i * 3 + 1], w.vel[i * 3 + 2]);
 const hasEvent = (w: World, kind: number): boolean => w.events.some((e) => e.kind === kind);
 
@@ -22,7 +52,8 @@ const hasEvent = (w: World, kind: number): boolean => w.events.some((e) => e.kin
 function rollAtPocket(pocket: number, speed: number, offset = 0, angle = 0, roll = 1): World {
   const p = POCKETS[pocket];
   const a = (angle * Math.PI) / 180;
-  const dx = p.ux * Math.cos(a) - p.uz * Math.sin(a), dz = p.ux * Math.sin(a) + p.uz * Math.cos(a);
+  const dx = p.ux * Math.cos(a) - p.uz * Math.sin(a),
+    dz = p.ux * Math.sin(a) + p.uz * Math.cos(a);
   const w = layout([[1, p.px - dx * 0.35 - dz * offset, p.pz - dz * 0.35 + dx * offset]]);
   launch(w, 1, speed * dx, speed * dz, roll);
   w.simulate(40);
@@ -105,7 +136,10 @@ test('a tip offset beyond the grip of the chalk is a miscue', () => {
 
 test('a stun shot stops the cue ball dead; follow runs through; screw comes back', () => {
   const run = (roll: number, gap: number): World => {
-    const w = layout([[CUE, -2 * R - gap, 0], [1, 0, 0]]);
+    const w = layout([
+      [CUE, -2 * R - gap, 0],
+      [1, 0, 0],
+    ]);
     launch(w, CUE, 2, 0, roll);
     stepUntil(w, () => hasEvent(w, EV_BALL));
     return w;
@@ -127,7 +161,10 @@ test('a stun shot stops the cue ball dead; follow runs through; screw comes back
 
 test('a cut shot sends the object ball along the line of centres, thrown slightly by friction', () => {
   // Half-ball hit: the line of centres makes -30 degrees with the cue ball's path.
-  const w = layout([[CUE, -0.2, R], [1, 0, 0]]);
+  const w = layout([
+    [CUE, -0.2, R],
+    [1, 0, 0],
+  ]);
   launch(w, CUE, 2, 0, 0);
   stepUntil(w, () => hasEvent(w, EV_BALL));
   const obj = (Math.atan2(w.vel[5], w.vel[3]) * 180) / Math.PI;
@@ -287,7 +324,11 @@ test('nothing tunnels at full speed', () => {
       assert.ok(out < 0.14, `angle ${angle}: ball ${out} beyond the cushion line`);
     }
   }
-  const w = layout([[CUE, 0, 0], [1, 2 * R + 0.004, 0], [2, 4 * R + 0.0045, 0]]);
+  const w = layout([
+    [CUE, 0, 0],
+    [1, 2 * R + 0.004, 0],
+    [2, 4 * R + 0.0045, 0],
+  ]);
   launch(w, CUE, 8.2, 0);
   for (let i = 0; i < 5; i++) w.step();
   assert.ok(w.pos[0] < w.pos[3] - 2 * R + 1e-9 && w.pos[3] < w.pos[6] - 2 * R + 1e-9, 'order is kept');
@@ -296,7 +337,10 @@ test('nothing tunnels at full speed', () => {
 
 test('a steeply raised cue makes the cue ball jump over a ball', () => {
   const e = (38 * Math.PI) / 180;
-  const w = layout([[CUE, -0.79, 0], [1, -0.49, 0]]);
+  const w = layout([
+    [CUE, -0.79, 0],
+    [1, -0.49, 0],
+  ]);
   w.strike({ dx: 1, dz: 0, ec: Math.cos(e), es: Math.sin(e), oa: 0, ob: 0, speed: 5 });
   assert.equal(w.state[CUE], ST_AIR);
   stepUntil(w, () => hasEvent(w, EV_BOUNCE));

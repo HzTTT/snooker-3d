@@ -16,16 +16,18 @@ import {
   normalizeMaintenanceState,
   resolveShotPhysics,
 } from './equipment.ts';
-import type {
-  CueBagSpec,
-  CueMaintenanceState,
-  CuePhysicsProfile,
-  SetupMode,
-  TableTierId,
-} from './equipment.ts';
+import type { CueBagSpec, CueMaintenanceState, CuePhysicsProfile, SetupMode, TableTierId } from './equipment.ts';
 import { World } from './physics.ts';
 import {
-  applyShot, applyShotClockTimeout, awardFrame, makeRng, newFrame, pointsRemaining, putBack, replaceBalls, validCuePlacement,
+  applyShot,
+  applyShotClockTimeout,
+  awardFrame,
+  makeRng,
+  newFrame,
+  pointsRemaining,
+  putBack,
+  replaceBalls,
+  validCuePlacement,
 } from './rules.ts';
 import type { Call, GameState } from './rules.ts';
 import type { ShotCmd } from './shotTypes.ts';
@@ -214,17 +216,11 @@ export class Match {
     this.world = World.forVariant(this.spec.id, this.tableTier);
     this.rand = makeRng(seed);
     this.breaker = Math.floor(this.rand() * this.playerCount);
-    this.state = newFrame(
-      this.nextSeed(),
-      this.breaker,
-      new Array<number>(this.playerCount).fill(0),
-      1,
-      {
-        variant: this.spec.id,
-        playerCount: this.playerCount,
-        scores: this.startingScores ?? undefined,
-      },
-    );
+    this.state = newFrame(this.nextSeed(), this.breaker, new Array<number>(this.playerCount).fill(0), 1, {
+      variant: this.spec.id,
+      playerCount: this.playerCount,
+      scores: this.startingScores ?? undefined,
+    });
   }
 
   private nextSeed(): number {
@@ -297,16 +293,9 @@ export class Match {
     const hash = this.world.hash();
     const seen = observeShot(this.world, pre, cmd.nominated, cmd.shot);
     const { state, calls } = applyShot(pre, seen.nominated, seen.outcome);
-    const telemetry = classifyShotTelemetry(
-      pre,
-      cmd,
-      seen.raw,
-      seen.outcome,
-      state,
-      calls,
-      this.world.geo,
-      { trailedNeedingSnookers: this.trailedNeedingSnookers[seat] },
-    );
+    const telemetry = classifyShotTelemetry(pre, cmd, seen.raw, seen.outcome, state, calls, this.world.geo, {
+      trailedNeedingSnookers: this.trailedNeedingSnookers[seat],
+    });
     this.updateSnookerDeficitTracking(state);
     this.state = state;
     return { state, calls, duration, hash, telemetry };
@@ -373,8 +362,7 @@ export class Match {
     ) {
       return null;
     }
-    const prevStockArr =
-      this.state.chalkStock ?? new Array<number>(this.playerCount).fill(CHALK_STOCK_INITIAL);
+    const prevStockArr = this.state.chalkStock ?? new Array<number>(this.playerCount).fill(CHALK_STOCK_INITIAL);
     const curStock = prevStockArr[seat] ?? CHALK_STOCK_INITIAL;
     if (!this.infiniteChalkStock && curStock <= 0) {
       return null;
@@ -392,16 +380,10 @@ export class Match {
   }
 
   dustChalk(seat: number): number | null {
-    if (
-      this.state.phase === 'over' ||
-      !Number.isInteger(seat) ||
-      seat < 0 ||
-      seat >= this.playerCount
-    ) {
+    if (this.state.phase === 'over' || !Number.isInteger(seat) || seat < 0 || seat >= this.playerCount) {
       return null;
     }
-    const prevStockArr =
-      this.state.chalkStock ?? new Array<number>(this.playerCount).fill(CHALK_STOCK_INITIAL);
+    const prevStockArr = this.state.chalkStock ?? new Array<number>(this.playerCount).fill(CHALK_STOCK_INITIAL);
     const curStock = prevStockArr[seat] ?? CHALK_STOCK_INITIAL;
     if (!canDustChalk(curStock)) {
       return null;
@@ -425,39 +407,25 @@ export class Match {
     this.trailedNeedingSnookers.fill(false);
     if (this.winner >= 0) {
       this.breaker = Math.floor(this.rand() * this.playerCount);
-      this.state = newFrame(
-        this.nextSeed(),
-        this.breaker,
-        new Array<number>(this.playerCount).fill(0),
-        1,
-        {
-          variant: this.spec.id,
-          playerCount: this.playerCount,
-          scores: this.startingScores ?? undefined,
-        },
-      );
+      this.state = newFrame(this.nextSeed(), this.breaker, new Array<number>(this.playerCount).fill(0), 1, {
+        variant: this.spec.id,
+        playerCount: this.playerCount,
+        scores: this.startingScores ?? undefined,
+      });
     } else if (this.spec.carryScores) {
       this.breaker = this.state.winner >= 0 ? this.state.winner : (this.breaker + 1) % this.playerCount;
-      this.state = newFrame(
-        this.nextSeed(),
-        this.breaker,
-        this.state.frames.slice(),
-        this.state.frameNo + 1,
-        { variant: this.spec.id, playerCount: this.playerCount, scores: this.state.scores.slice() },
-      );
+      this.state = newFrame(this.nextSeed(), this.breaker, this.state.frames.slice(), this.state.frameNo + 1, {
+        variant: this.spec.id,
+        playerCount: this.playerCount,
+        scores: this.state.scores.slice(),
+      });
     } else {
       this.breaker = (this.breaker + 1) % this.playerCount;
-      this.state = newFrame(
-        this.nextSeed(),
-        this.breaker,
-        this.state.frames.slice(),
-        this.state.frameNo + 1,
-        {
-          variant: this.spec.id,
-          playerCount: this.playerCount,
-          scores: this.startingScores ?? undefined,
-        },
-      );
+      this.state = newFrame(this.nextSeed(), this.breaker, this.state.frames.slice(), this.state.frameNo + 1, {
+        variant: this.spec.id,
+        playerCount: this.playerCount,
+        scores: this.startingScores ?? undefined,
+      });
     }
     return this.state;
   }

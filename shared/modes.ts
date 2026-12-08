@@ -1,13 +1,10 @@
-import {
-  BLACK, BLUE, BROWN, CUE, GREEN, PINK, RED_FIRST, RED_LAST, SPOTS, YELLOW,
-} from './constants.ts';
+import { BLACK, BLUE, BROWN, CUE, GREEN, PINK, RED_FIRST, RED_LAST, SPOTS, YELLOW } from './constants.ts';
 import type { TableTierId } from './equipment.ts';
 import { cloneGameState, makeRng, newFrame } from './rules.ts';
 import type { GameState } from './rules.ts';
 import type { ShotTelemetry } from './telemetry.ts';
 import { getVariant } from './variants.ts';
 import type { GameVariant } from './variants.ts';
-
 
 export const EXAM_IDS = [
   'bu_straight_stop',
@@ -455,8 +452,7 @@ export function scoreExamShot(
     }
 
     const skillBonus =
-      examId === 'pool_cut_rail_exam' &&
-      (telemetry.tags.includes('thin_cut') || telemetry.tags.includes('bank_shot'))
+      examId === 'pool_cut_rail_exam' && (telemetry.tags.includes('thin_cut') || telemetry.tags.includes('bank_shot'))
         ? 10
         : 0;
 
@@ -507,7 +503,6 @@ export function scoreExamShot(
         : `合法触球解围（${points}/20）`;
   return { points, stepDone: true, summary };
 }
-
 
 export const GHOST_IDS = ['ghost4', 'ghost6', 'ghost9', 'ghost8'] as const;
 export type GhostId = (typeof GHOST_IDS)[number];
@@ -726,7 +721,6 @@ export function applyGhostShotResult(
   };
 }
 
-
 export interface DailyChallengeMeta {
   readonly dateKey: string;
   readonly seed: number;
@@ -759,13 +753,7 @@ function hashDateKey(dateKey: string): number {
   return h === 0 ? 1 : h;
 }
 
-function canPlaceWithoutOverlap(
-  s: GameState,
-  x: number,
-  z: number,
-  ballR: number,
-  minGap: number,
-): boolean {
+function canPlaceWithoutOverlap(s: GameState, x: number, z: number, ballR: number, minGap: number): boolean {
   const spec = getVariant(s.variant);
   const margin = ballR + 0.045;
   if (Math.abs(x) > spec.table.hl - margin || Math.abs(z) > spec.table.hw - margin) return false;
@@ -938,22 +926,11 @@ export function gradeDailyChallenge(
   return 'bronze';
 }
 
-
-export const TROPHY_IDS = [
-  'club_cup',
-  'ranking_shield',
-  'masters_bowl',
-  'crucible_trophy',
-] as const;
+export const TROPHY_IDS = ['club_cup', 'ranking_shield', 'masters_bowl', 'crucible_trophy'] as const;
 
 export type TrophyId = (typeof TROPHY_IDS)[number];
 
-export const TOUR_EVENT_IDS = [
-  'club_open',
-  'china_open',
-  'masters_invitational',
-  'crucible_championship',
-] as const;
+export const TOUR_EVENT_IDS = ['club_open', 'china_open', 'masters_invitational', 'crucible_championship'] as const;
 
 export type TourEventId = (typeof TOUR_EVENT_IDS)[number];
 
@@ -966,7 +943,7 @@ export interface TrophyDef {
   readonly accentHex: string;
 }
 
-export interface TourOpponent {
+interface TourOpponent {
   readonly name: string;
   readonly difficulty: 'club' | 'county' | 'pro';
   readonly rating: number;

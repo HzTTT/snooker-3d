@@ -27,15 +27,7 @@ export type GestureAction =
   | { kind: 'tap'; x: number; y: number; isTouch: boolean }
   | { kind: 'cancel-stroke' };
 
-export type CanvasGestureMode =
-  | 'idle'
-  | 'place'
-  | 'aim'
-  | 'peek'
-  | 'overheadAim'
-  | 'walk'
-  | 'pinch'
-  | 'pinchCooldown';
+export type CanvasGestureMode = 'idle' | 'place' | 'aim' | 'peek' | 'overheadAim' | 'walk' | 'pinch' | 'pinchCooldown';
 
 interface ActivePointer {
   pointerId: number;
@@ -292,9 +284,7 @@ export class CanvasGestureController {
         return [{ kind: 'peek-end' }];
       case 'place': {
         if (ev.pointerId !== this.gesture.pointerId) return [];
-        const finalDist = ptr
-          ? Math.max(ptr.maxDist, Math.hypot(ev.clientX - ptr.startX, ev.clientY - ptr.startY))
-          : 0;
+        const finalDist = ptr ? Math.max(ptr.maxDist, Math.hypot(ev.clientX - ptr.startX, ev.clientY - ptr.startY)) : 0;
         const moved = this.gesture.moved || finalDist >= PLACE_DRAG_THRESHOLD;
         this.gesture = { kind: 'idle' };
         return moved ? [] : [{ kind: 'place-tap', x: ev.clientX, y: ev.clientY }];

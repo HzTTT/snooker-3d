@@ -2,11 +2,33 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  BALL_R, BAULK_X, BLACK, BLUE, BROWN, CUE, D_RADIUS, GREEN, NUM_BALLS, PINK, RED_FIRST, RED_LAST, SPOTS, YELLOW,
+  BALL_R,
+  BAULK_X,
+  BLACK,
+  BLUE,
+  BROWN,
+  CUE,
+  D_RADIUS,
+  GREEN,
+  NUM_BALLS,
+  PINK,
+  RED_FIRST,
+  RED_LAST,
+  SPOTS,
+  YELLOW,
 } from '../shared/constants.ts';
 import {
-  applyShot, ballsOn, defaultCuePlacement, isSnookered, newFrame, pointsRemaining, putBack, redsLeft, replaceBalls,
-  respot, validCuePlacement,
+  applyShot,
+  ballsOn,
+  defaultCuePlacement,
+  isSnookered,
+  newFrame,
+  pointsRemaining,
+  putBack,
+  redsLeft,
+  replaceBalls,
+  respot,
+  validCuePlacement,
 } from '../shared/rules.ts';
 import type { Call, GameState } from '../shared/rules.ts';
 import { outcome } from './helpers.ts';
@@ -40,7 +62,10 @@ test('a new frame has 147 on the table and the cue ball in hand', () => {
   assert.equal(redsLeft(s.on), 15);
   assert.ok(s.inHand && !s.on[CUE]);
   assert.equal(s.turn, 1);
-  assert.deepEqual(ballsOn(s), Array.from({ length: 15 }, (_, i) => i + RED_FIRST));
+  assert.deepEqual(
+    ballsOn(s),
+    Array.from({ length: 15 }, (_, i) => i + RED_FIRST),
+  );
   for (let i = RED_FIRST; i < NUM_BALLS; i++) {
     for (let j = i + 1; j < NUM_BALLS; j++) {
       const d = Math.hypot(s.xz[i * 2] - s.xz[j * 2], s.xz[i * 2 + 1] - s.xz[j * 2 + 1]);
@@ -135,7 +160,11 @@ test('after the last red and its colour the colours go in order and stay down', 
 });
 
 test('the frame ends on the final black, or as soon as it cannot change the result', () => {
-  const pot = applyShot(coloursFrom(BLACK, [40, 44]), -1, outcome(coloursFrom(BLACK, [40, 44]), { firstHit: BLACK, potted: [BLACK] }));
+  const pot = applyShot(
+    coloursFrom(BLACK, [40, 44]),
+    -1,
+    outcome(coloursFrom(BLACK, [40, 44]), { firstHit: BLACK, potted: [BLACK] }),
+  );
   assert.equal(kinds(pot.calls), 'pot frame');
   assert.equal(pot.state.winner, 0);
   assert.deepEqual(pot.state.frames, [1, 0]);

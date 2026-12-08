@@ -172,16 +172,12 @@ export function applyDualQuaternionSkinning<T extends THREE.Material>(
 }
 
 export function createDqsDepthMaterial(cacheTag = 'depth'): THREE.MeshDepthMaterial {
-  return applyDualQuaternionSkinning(
-    new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }),
-    { cacheTag },
-  );
+  return applyDualQuaternionSkinning(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }), {
+    cacheTag,
+  });
 }
 
-export function applySkinSubsurfaceShader<T extends THREE.Material>(
-  mat: T,
-  options: SkinSssShaderOptions = {},
-): T {
+export function applySkinSubsurfaceShader<T extends THREE.Material>(mat: T, options: SkinSssShaderOptions = {}): T {
   if (mat.userData.skinSssPatched) return mat;
   mat.userData.skinSssPatched = true;
 
@@ -249,11 +245,7 @@ const _psdA = new THREE.Vector3();
 const _psdB = new THREE.Vector3();
 const _psdQ = new THREE.Quaternion();
 
-function computeJointBendRad(
-  parentPos: THREE.Vector3,
-  jointPos: THREE.Vector3,
-  childPos: THREE.Vector3,
-): number {
+function computeJointBendRad(parentPos: THREE.Vector3, jointPos: THREE.Vector3, childPos: THREE.Vector3): number {
   _psdA.subVectors(jointPos, parentPos);
   _psdB.subVectors(childPos, jointPos);
   const lenA = _psdA.length();
@@ -289,8 +281,18 @@ export function computeBodyPsdWeights(pose: {
 }): BodyPsdWeights {
   const pos = pose.boneWorldPos;
   const hipDeepLean = clamp01((pose.spinePitchRad - 0.38) / 0.68);
-  const shoulderLeftFold = computeShoulderFoldWeight(pose.boneWorldQuat.chest, pos.leftUpperArm, pos.leftLowerArm, true);
-  const shoulderRightFold = computeShoulderFoldWeight(pose.boneWorldQuat.chest, pos.rightUpperArm, pos.rightLowerArm, false);
+  const shoulderLeftFold = computeShoulderFoldWeight(
+    pose.boneWorldQuat.chest,
+    pos.leftUpperArm,
+    pos.leftLowerArm,
+    true,
+  );
+  const shoulderRightFold = computeShoulderFoldWeight(
+    pose.boneWorldQuat.chest,
+    pos.rightUpperArm,
+    pos.rightLowerArm,
+    false,
+  );
 
   const lElbowRad = computeJointBendRad(pos.leftUpperArm, pos.leftLowerArm, pos.leftHand);
   const rElbowRad = computeJointBendRad(pos.rightUpperArm, pos.rightLowerArm, pos.rightHand);

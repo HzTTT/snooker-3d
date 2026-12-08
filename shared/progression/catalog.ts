@@ -1,11 +1,5 @@
 import type { CigaretteBrandId } from '../cigarettes.ts';
-import type {
-  BreakCueId,
-  ChalkBrandId,
-  ClothStyleId,
-  CueTipId,
-  RestStyleId,
-} from '../equipment.ts';
+import type { BreakCueId, ChalkBrandId, ClothStyleId, CueTipId, RestStyleId } from '../equipment.ts';
 import { EXAM_GRADE_RANK, EXAM_IDS } from '../modes.ts';
 import type { ExamGrade } from '../modes.ts';
 import { SHOT_TAGS } from '../telemetry.ts';
@@ -157,7 +151,7 @@ export const CUE_STYLES: readonly CueStyleDef[] = [
       buttGrain: [112, 68, 40],
       veneer: [212, 166, 78],
       ferruleColor: 0xdbe0e8,
-      ferruleMetalness: 0.90,
+      ferruleMetalness: 0.9,
       ferruleRoughness: 0.24,
       ferruleSheen: 0,
       chalkColor: 0x2b7cc4,
@@ -207,8 +201,8 @@ export const CUE_STYLES: readonly CueStyleDef[] = [
       pattern: 'rosewood4',
       shaftFinish: {
         roughness: 0.36,
-        clearcoat: 0.20,
-        clearcoatRoughness: 0.40,
+        clearcoat: 0.2,
+        clearcoatRoughness: 0.4,
         anisotropy: 0.46,
         fiberSheen: 0.26,
         fiberSheenColor: 0xebc890,
@@ -223,7 +217,7 @@ export const CUE_STYLES: readonly CueStyleDef[] = [
         color: [230, 188, 92],
         roughness: 0.21,
         metalness: 1.0,
-        anisotropy: 0.80,
+        anisotropy: 0.8,
       },
       gripRange: null,
     },
@@ -242,10 +236,10 @@ export const CUE_STYLES: readonly CueStyleDef[] = [
       veneer: [242, 200, 92],
       ferruleColor: 0xe8c260,
       ferruleMetalness: 0.95,
-      ferruleRoughness: 0.20,
+      ferruleRoughness: 0.2,
       ferruleSheen: 0,
       chalkColor: 0x1e88b8,
-      chalkDust: 0.30,
+      chalkDust: 0.3,
       pattern: 'carbon',
       shaftFinish: {
         roughness: 0.34,
@@ -259,7 +253,7 @@ export const CUE_STYLES: readonly CueStyleDef[] = [
         roughness: 0.22,
         clearcoat: 0.66,
         clearcoatRoughness: 0.16,
-        anisotropy: 0.40,
+        anisotropy: 0.4,
       },
       inlayMetal: {
         color: [242, 200, 92],
@@ -290,14 +284,14 @@ export const CUE_STYLES: readonly CueStyleDef[] = [
       ferruleRoughness: 0.22,
       ferruleSheen: 0.26,
       chalkColor: 0x267c68,
-      chalkDust: 0.40,
+      chalkDust: 0.4,
       pattern: 'ivory6',
       shaftFinish: {
         roughness: 0.33,
         clearcoat: 0.24,
         clearcoatRoughness: 0.36,
-        anisotropy: 0.50,
-        fiberSheen: 0.30,
+        anisotropy: 0.5,
+        fiberSheen: 0.3,
         fiberSheenColor: 0xf7efe0,
       },
       buttFinish: {
@@ -906,7 +900,6 @@ export function isAchievementTierName(value: unknown): value is AchievementTierN
 export function isExamGrade(value: unknown): value is ExamGrade {
   return value === 'none' || value === 'bronze' || value === 'silver' || value === 'gold' || value === 'master';
 }
-
 
 export function isAiTier(value: unknown): value is AiTier {
   return value === 'club' || value === 'county' || value === 'pro';

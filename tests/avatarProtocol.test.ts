@@ -188,7 +188,10 @@ test('parseSeatPresence validates all activities, boundaries, optional fields, a
     assert.equal(Object.hasOwn(parsed, 'extraIgnored'), false);
   }
 
-  assert.deepEqual(parseSeatPresence(basePresence({ ch: 1, seq: 0, slot: 'a'.repeat(32) })), basePresence({ ch: 1, seq: 0, slot: 'a'.repeat(32) }));
+  assert.deepEqual(
+    parseSeatPresence(basePresence({ ch: 1, seq: 0, slot: 'a'.repeat(32) })),
+    basePresence({ ch: 1, seq: 0, slot: 'a'.repeat(32) }),
+  );
 
   const invalidCases: unknown[] = [
     null,
@@ -402,7 +405,7 @@ test('LocalSession assigns distinct AI cueStyles, supports sendLoadout, and enfo
   ] as const;
 
   for (const [difficulty, expectedAiCues] of cases) {
-    let playersUpdates: PlayerInfo[][] = [];
+    const playersUpdates: PlayerInfo[][] = [];
     const emotes: EmoteEvent[] = [];
 
     const session = new LocalSession(

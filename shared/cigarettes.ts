@@ -3,12 +3,12 @@ import type { SetupMode } from './equipment.ts';
 export const MAX_SMOKE_OPTICAL_DEPTH = 1.4;
 
 export const STANDARD_CIGARETTE_PUFFS = 7;
-export const STANDARD_CIGARETTE_OPTICAL_DEPTH = 1.12;
-export const STANDARD_CIGARETTE_DURATION_SEC = 10.0;
-export const STANDARD_CIGARETTE_PARTICLE_SCALE = 1.16;
-export const STANDARD_CIGARETTE_RISE = 0.022;
-export const STANDARD_CIGARETTE_DRIFT = 0.045;
-export const STANDARD_CIGARETTE_SWIRL = 0.55;
+const STANDARD_CIGARETTE_OPTICAL_DEPTH = 1.12;
+const STANDARD_CIGARETTE_DURATION_SEC = 10.0;
+const STANDARD_CIGARETTE_PARTICLE_SCALE = 1.16;
+const STANDARD_CIGARETTE_RISE = 0.022;
+const STANDARD_CIGARETTE_DRIFT = 0.045;
+const STANDARD_CIGARETTE_SWIRL = 0.55;
 
 export const CIGARETTE_BRAND_IDS = [
   'hongtashan',
@@ -23,9 +23,9 @@ export const CIGARETTE_BRAND_IDS = [
 
 export type CigaretteBrandId = (typeof CIGARETTE_BRAND_IDS)[number];
 
-export type CigaretteRarity = 'classic' | 'rare' | 'epic' | 'legendary';
+type CigaretteRarity = 'classic' | 'rare' | 'epic' | 'legendary';
 
-export interface CigaretteSmokeProfile {
+interface CigaretteSmokeProfile {
   readonly primaryColor: number;
   readonly secondaryColor: number;
   readonly primaryHex: string;

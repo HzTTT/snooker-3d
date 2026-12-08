@@ -5,43 +5,70 @@ import type { TableSpec } from './variants.ts';
 const SQ = Math.SQRT1_2;
 
 export interface Seg {
-  ax: number; az: number; bx: number; bz: number;
-  tx: number; tz: number;
-  nx: number; nz: number;
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+  tx: number;
+  tz: number;
+  nx: number;
+  nz: number;
   len: number;
   nose: boolean;
 }
 
 export interface Arc {
-  cx: number; cz: number; r: number;
-  d0x: number; d0z: number; d1x: number; d1z: number;
+  cx: number;
+  cz: number;
+  r: number;
+  d0x: number;
+  d0z: number;
+  d1x: number;
+  d1z: number;
 }
 
 export interface Pocket {
   id: number;
   corner: boolean;
-  px: number; pz: number;
-  ux: number; uz: number;
-  lx: number; lz: number;
-  cx: number; cz: number;
+  px: number;
+  pz: number;
+  ux: number;
+  uz: number;
+  lx: number;
+  lz: number;
+  cx: number;
+  cz: number;
   rHole: number;
   rWall: number;
   k: number;
   kArc: number;
-  j0x: number; j0z: number; j1x: number; j1z: number;
+  j0x: number;
+  j0z: number;
+  j1x: number;
+  j1z: number;
   jawR: number;
 }
 
 export interface JawEnd {
-  lx: number; lz: number;
-  cx: number; cz: number; r: number;
-  dlx: number; dlz: number; dwx: number; dwz: number;
-  wsx: number; wsz: number; wex: number; wez: number;
+  lx: number;
+  lz: number;
+  cx: number;
+  cz: number;
+  r: number;
+  dlx: number;
+  dlz: number;
+  dwx: number;
+  dwz: number;
+  wsx: number;
+  wsz: number;
+  wex: number;
+  wez: number;
   pocket: number;
 }
 
 export interface Cushion {
-  nx: number; nz: number;
+  nx: number;
+  nz: number;
   a: JawEnd;
   b: JawEnd;
 }
@@ -104,24 +131,47 @@ export function buildTableGeometry(spec: TableSpec): TableGeo {
     const ux = sx * SQ;
     const uz = sz * SQ;
     return {
-      id, corner: true, px, pz, ux, uz,
-      lx: sx * SQ, lz: -sz * SQ,
-      cx: px + ux * cornerK, cz: pz + uz * cornerK,
-      rHole: cornerSpec.holeR, rWall: cornerSpec.throat / 2,
-      k: cornerK, kArc: SQ * (cornerSpec.jawR - cornerA),
-      j0x: sx * (hl - cornerA), j0z: sz * (hw + cornerSpec.jawR),
-      j1x: sx * (hl + cornerSpec.jawR), j1z: sz * (hw - cornerA),
+      id,
+      corner: true,
+      px,
+      pz,
+      ux,
+      uz,
+      lx: sx * SQ,
+      lz: -sz * SQ,
+      cx: px + ux * cornerK,
+      cz: pz + uz * cornerK,
+      rHole: cornerSpec.holeR,
+      rWall: cornerSpec.throat / 2,
+      k: cornerK,
+      kArc: SQ * (cornerSpec.jawR - cornerA),
+      j0x: sx * (hl - cornerA),
+      j0z: sz * (hw + cornerSpec.jawR),
+      j1x: sx * (hl + cornerSpec.jawR),
+      j1z: sz * (hw - cornerA),
       jawR: cornerSpec.jawR,
     };
   };
 
   const middlePocket = (id: number, sz: number): Pocket => ({
-    id, corner: false, px: 0, pz: sz * hw, ux: 0, uz: sz, lx: 1, lz: 0,
-    cx: 0, cz: sz * (hw + middleK),
-    rHole: middleSpec.holeR, rWall: middleSpec.throat / 2,
-    k: middleK, kArc: middleSpec.jawR,
-    j0x: middleA, j0z: sz * (hw + middleSpec.jawR),
-    j1x: -middleA, j1z: sz * (hw + middleSpec.jawR),
+    id,
+    corner: false,
+    px: 0,
+    pz: sz * hw,
+    ux: 0,
+    uz: sz,
+    lx: 1,
+    lz: 0,
+    cx: 0,
+    cz: sz * (hw + middleK),
+    rHole: middleSpec.holeR,
+    rWall: middleSpec.throat / 2,
+    k: middleK,
+    kArc: middleSpec.jawR,
+    j0x: middleA,
+    j0z: sz * (hw + middleSpec.jawR),
+    j1x: -middleA,
+    j1z: sz * (hw + middleSpec.jawR),
     jawR: middleSpec.jawR,
   });
 
@@ -131,10 +181,19 @@ export function buildTableGeometry(spec: TableSpec): TableGeo {
     const dwx = sx * SQ;
     const dwz = -sz * SQ;
     return {
-      lx: cx, lz: sz * hw, cx, cz, r: cornerSpec.jawR,
-      dlx: 0, dlz: -sz, dwx, dwz,
-      wsx: cx + cornerSpec.jawR * dwx, wsz: cz + cornerSpec.jawR * dwz,
-      wex: p.cx - p.lx * p.rWall, wez: p.cz - p.lz * p.rWall,
+      lx: cx,
+      lz: sz * hw,
+      cx,
+      cz,
+      r: cornerSpec.jawR,
+      dlx: 0,
+      dlz: -sz,
+      dwx,
+      dwz,
+      wsx: cx + cornerSpec.jawR * dwx,
+      wsz: cz + cornerSpec.jawR * dwz,
+      wex: p.cx - p.lx * p.rWall,
+      wez: p.cz - p.lz * p.rWall,
       pocket: p.id,
     };
   };
@@ -145,10 +204,19 @@ export function buildTableGeometry(spec: TableSpec): TableGeo {
     const dwx = -sx * SQ;
     const dwz = sz * SQ;
     return {
-      lx: sx * hl, lz: cz, cx, cz, r: cornerSpec.jawR,
-      dlx: -sx, dlz: 0, dwx, dwz,
-      wsx: cx + cornerSpec.jawR * dwx, wsz: cz + cornerSpec.jawR * dwz,
-      wex: p.cx + p.lx * p.rWall, wez: p.cz + p.lz * p.rWall,
+      lx: sx * hl,
+      lz: cz,
+      cx,
+      cz,
+      r: cornerSpec.jawR,
+      dlx: -sx,
+      dlz: 0,
+      dwx,
+      dwz,
+      wsx: cx + cornerSpec.jawR * dwx,
+      wsz: cz + cornerSpec.jawR * dwz,
+      wex: p.cx + p.lx * p.rWall,
+      wez: p.cz + p.lz * p.rWall,
       pocket: p.id,
     };
   };
@@ -157,10 +225,19 @@ export function buildTableGeometry(spec: TableSpec): TableGeo {
     const cx = s * middleA;
     const cz = sz * (hw + middleSpec.jawR);
     return {
-      lx: cx, lz: sz * hw, cx, cz, r: middleSpec.jawR,
-      dlx: 0, dlz: -sz, dwx: -s, dwz: 0,
-      wsx: s * (middleSpec.throat / 2), wsz: cz,
-      wex: s * (middleSpec.throat / 2), wez: sz * (hw + middleK),
+      lx: cx,
+      lz: sz * hw,
+      cx,
+      cz,
+      r: middleSpec.jawR,
+      dlx: 0,
+      dlz: -sz,
+      dwx: -s,
+      dwz: 0,
+      wsx: s * (middleSpec.throat / 2),
+      wsz: cz,
+      wex: s * (middleSpec.throat / 2),
+      wez: sz * (hw + middleK),
       pocket: p.id,
     };
   };
@@ -175,8 +252,15 @@ export function buildTableGeometry(spec: TableSpec): TableGeo {
     }
   };
 
-  const signs: [number, number][] = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
-  signs.forEach(([sx, sz], i) => pockets.push(cornerPocket(i, sx, sz)));
+  const signs: [number, number][] = [
+    [1, 1],
+    [1, -1],
+    [-1, 1],
+    [-1, -1],
+  ];
+  signs.forEach(([sx, sz], i) => {
+    pockets.push(cornerPocket(i, sx, sz));
+  });
   pockets.push(middlePocket(4, 1));
   pockets.push(middlePocket(5, -1));
   const corner = (sx: number, sz: number): Pocket => pockets[signs.findIndex(([a, b]) => a === sx && b === sz)];
@@ -252,7 +336,18 @@ export function buildTableGeometry(spec: TableSpec): TableGeo {
   };
 
   return {
-    spec, cornerA, middleA, cornerK, middleK, segs, arcs, pockets, cushions, pocketOpen, holeAt, surfaceAt,
+    spec,
+    cornerA,
+    middleA,
+    cornerK,
+    middleK,
+    segs,
+    arcs,
+    pockets,
+    cushions,
+    pocketOpen,
+    holeAt,
+    surfaceAt,
   };
 }
 
@@ -284,8 +379,10 @@ export const holeAt = SNOOKER_GEO.holeAt;
 export const surfaceAt = SNOOKER_GEO.surfaceAt;
 
 export interface PathPoint {
-  x: number; z: number;
-  nx: number; nz: number;
+  x: number;
+  z: number;
+  nx: number;
+  nz: number;
 }
 
 function sampleArc(out: PathPoint[], e: JawEnd, fromLine: boolean, steps: number): void {

@@ -1,13 +1,10 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
-import {
-  HAND_JOINT_NAMES,
-  buildHandRestRigFromBones,
-} from './handKinematics.ts';
+import { HAND_JOINT_NAMES, buildHandRestRigFromBones } from './handKinematics.ts';
 import type { HandJointName, HandRestRig } from './handKinematics.ts';
 
-export const LEFT_HAND_MODEL_URL = '/models/left-hand.glb';
+const LEFT_HAND_MODEL_URL = '/models/left-hand.glb';
 
 export interface HandSkinTextures {
   readonly map: THREE.Texture | null;
@@ -81,7 +78,7 @@ const KNUCKLE_JOINTS: readonly KnuckleSpec[] = [
   { name: 'pinky-finger-phalanx-proximal', radius: 0.0116, dorsalCrease: 0.48, palmarCrease: 0.62, rings: 2 },
   { name: 'pinky-finger-phalanx-intermediate', radius: 0.0096, dorsalCrease: 0.88, palmarCrease: 0.82, rings: 4 },
   { name: 'pinky-finger-phalanx-distal', radius: 0.0082, dorsalCrease: 0.68, palmarCrease: 0.68, rings: 4 },
-  { name: 'thumb-phalanx-proximal', radius: 0.0136, dorsalCrease: 0.54, palmarCrease: 0.70, rings: 2 },
+  { name: 'thumb-phalanx-proximal', radius: 0.0136, dorsalCrease: 0.54, palmarCrease: 0.7, rings: 2 },
   { name: 'thumb-phalanx-distal', radius: 0.0112, dorsalCrease: 0.92, palmarCrease: 0.86, rings: 4 },
 ];
 
@@ -100,11 +97,7 @@ const CLEFT_PAIR_JOINTS: readonly (readonly [HandJointName, HandJointName, numbe
 ];
 
 const WRIST_TO_HAND_QUAT = new THREE.Quaternion().setFromRotationMatrix(
-  new THREE.Matrix4().makeBasis(
-    new THREE.Vector3(0, 0, 1),
-    new THREE.Vector3(0, 1, 0),
-    new THREE.Vector3(-1, 0, 0),
-  ),
+  new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 1, 0), new THREE.Vector3(-1, 0, 0)),
 );
 
 const templateCache = new Map<string, Promise<ParsedHandTemplate>>();
@@ -153,10 +146,7 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-function buildGloveSplitGeometry(
-  source: THREE.BufferGeometry,
-  jointOrder: readonly string[],
-): THREE.BufferGeometry {
+function buildGloveSplitGeometry(source: THREE.BufferGeometry, jointOrder: readonly string[]): THREE.BufferGeometry {
   const geo = source.clone();
   const skinIndex = geo.getAttribute('skinIndex');
   const skinWeight = geo.getAttribute('skinWeight');
@@ -273,18 +263,12 @@ function bakeAnatomicalSkinCanvases(
   const tmpN = new THREE.Vector3();
 
   for (let i = 0; i < vCount; i++) {
-    tmpV
-      .set(posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i))
-      .sub(wristPos)
-      .applyQuaternion(toHandQ);
+    tmpV.set(posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i)).sub(wristPos).applyQuaternion(toHandQ);
     handPos[i * 3] = tmpV.x;
     handPos[i * 3 + 1] = tmpV.y;
     handPos[i * 3 + 2] = tmpV.z;
 
-    tmpN
-      .set(normAttr.getX(i), normAttr.getY(i), normAttr.getZ(i))
-      .applyQuaternion(toHandQ)
-      .normalize();
+    tmpN.set(normAttr.getX(i), normAttr.getY(i), normAttr.getZ(i)).applyQuaternion(toHandQ).normalize();
     handNorm[i * 3] = tmpN.x;
     handNorm[i * 3 + 1] = tmpN.y;
     handNorm[i * 3 + 2] = tmpN.z;
@@ -296,7 +280,10 @@ function bakeAnatomicalSkinCanvases(
   const jointDorsalMap = new Map<string, THREE.Vector3>();
   for (let ji = 0; ji < jointOrder.length; ji++) {
     const jp = boneRestPositions[ji].clone().sub(wristPos).applyQuaternion(toHandQ);
-    const jf = new THREE.Vector3(0, 0, -1).applyQuaternion(boneRestQuaternions[ji]).applyQuaternion(toHandQ).normalize();
+    const jf = new THREE.Vector3(0, 0, -1)
+      .applyQuaternion(boneRestQuaternions[ji])
+      .applyQuaternion(toHandQ)
+      .normalize();
     const jl = new THREE.Vector3(1, 0, 0).applyQuaternion(boneRestQuaternions[ji]).applyQuaternion(toHandQ).normalize();
     const jd = new THREE.Vector3(0, 1, 0).applyQuaternion(boneRestQuaternions[ji]).applyQuaternion(toHandQ).normalize();
     jointPosMap.set(jointOrder[ji], jp);
@@ -525,14 +512,14 @@ function bakeAnatomicalSkinCanvases(
           if (localDorsal > 0.18) {
             const dMask = smoothstep(0.18, 0.68, localDorsal);
             if (falloff * dMask > knucklePeak) knucklePeak = falloff * dMask;
-            const curvedAxial = axial - 0.15 * (lat * lat) / 0.0085;
+            const curvedAxial = axial - (0.15 * (lat * lat)) / 0.0085;
             let bands: number;
             if (knRings[k] === 4) {
               const wCenter = Math.exp(-Math.pow(curvedAxial / 0.00082, 2));
               const wP1 = 0.84 * Math.exp(-Math.pow((curvedAxial - 0.00175) / 0.00074, 2));
-              const wM1 = 0.78 * Math.exp(-Math.pow((curvedAxial + 0.00170) / 0.00074, 2));
-              const wP2 = 0.44 * Math.exp(-Math.pow((curvedAxial - 0.00335) / 0.00070, 2));
-              const wM2 = 0.38 * Math.exp(-Math.pow((curvedAxial + 0.00325) / 0.00070, 2));
+              const wM1 = 0.78 * Math.exp(-Math.pow((curvedAxial + 0.0017) / 0.00074, 2));
+              const wP2 = 0.44 * Math.exp(-Math.pow((curvedAxial - 0.00335) / 0.0007, 2));
+              const wM2 = 0.38 * Math.exp(-Math.pow((curvedAxial + 0.00325) / 0.0007, 2));
               bands = wCenter + wP1 + wM1 + wP2 + wM2;
             } else {
               const wCenter = 0.85 * Math.exp(-Math.pow(curvedAxial / 0.00115, 2));
@@ -544,8 +531,8 @@ function bakeAnatomicalSkinCanvases(
             if (cVal > dorsalCrease) dorsalCrease = cVal;
           }
 
-          if (localDorsal < -0.20) {
-            const pMask = smoothstep(0.20, 0.72, -localDorsal);
+          if (localDorsal < -0.2) {
+            const pMask = smoothstep(0.2, 0.72, -localDorsal);
             const pLine0 = Math.exp(-Math.pow((axial + 0.0004) / 0.00072, 2));
             const pLine1 = 0.58 * Math.exp(-Math.pow((axial - 0.00135) / 0.00068, 2));
             const pVal = (pLine0 + pLine1) * falloff * knPalmarCrease[k] * pMask;
@@ -553,8 +540,9 @@ function bakeAnatomicalSkinCanvases(
           }
         }
 
-        if (palmar > 0.30 && wx > 0.014 && wx < 0.095) {
-          const palmMask = smoothstep(0.30, 0.75, palmar) * smoothstep(0.014, 0.028, wx) * (1 - smoothstep(0.082, 0.095, wx));
+        if (palmar > 0.3 && wx > 0.014 && wx < 0.095) {
+          const palmMask =
+            smoothstep(0.3, 0.75, palmar) * smoothstep(0.014, 0.028, wx) * (1 - smoothstep(0.082, 0.095, wx));
           const heartDist = Math.abs(wx - (0.068 - 0.006 * smoothstep(-0.025, 0.025, wz)));
           const headDist = Math.abs(wx - (0.052 + 0.16 * (wz + 0.012)));
           const thenarDist = Math.abs(Math.hypot((wx - 0.036) * 1.08, wz - 0.034) - 0.028);
@@ -575,7 +563,7 @@ function bakeAnatomicalSkinCanvases(
           const dz = wz - tipZ[k];
           const d2 = dx * dx + dy * dy + dz * dz;
           if (d2 < 0.00052) {
-            const tb = Math.exp(-d2 / 0.00020);
+            const tb = Math.exp(-d2 / 0.0002);
             if (tb > tipBlush) tipBlush = tb;
           }
         }
@@ -614,15 +602,16 @@ function bakeAnatomicalSkinCanvases(
           const g = Math.exp(-Math.pow(dz / 0.0044, 2));
           if (g > tendonRidge) tendonRidge = g;
         }
-        const dorsalHand = metacarpalZone * smoothstep(0.32, 0.80, dorsal);
+        const dorsalHand = metacarpalZone * smoothstep(0.32, 0.8, dorsal);
         const tendonShadow = dorsalHand * (1 - tendonRidge) * 0.52;
 
         let veinMask = 0;
         if (dorsalHand > 0.04 && wx < 0.076) {
-          const v1 = Math.exp(-Math.pow((wz - (-0.011 + 0.0055 * Math.sin(wx * 56 + 0.4))) / 0.0020, 2));
+          const v1 = Math.exp(-Math.pow((wz - (-0.011 + 0.0055 * Math.sin(wx * 56 + 0.4))) / 0.002, 2));
           const v2 = Math.exp(-Math.pow((wz - (0.011 + 0.0048 * Math.cos(wx * 62 - 0.8))) / 0.0019, 2));
           const v3 = Math.exp(-Math.pow((wz - (-0.027 + 0.0042 * Math.sin(wx * 52 + 1.9))) / 0.0018, 2));
-          veinMask = Math.max(v1, v2, v3) * dorsalHand * (1 - tendonRidge * 0.65) * smoothstep(-0.25, 0.35, lowNoise + 0.22);
+          veinMask =
+            Math.max(v1, v2, v3) * dorsalHand * (1 - tendonRidge * 0.65) * smoothstep(-0.25, 0.35, lowNoise + 0.22);
         }
 
         const freckleRaw = Math.max(0, midNoise - 0.34) * smoothstep(0.35, 0.82, dorsal) * 2.1;
@@ -630,70 +619,70 @@ function bakeAnatomicalSkinCanvases(
         const padSoft = palmar * tipBlush * 0.72;
         const wristShade = (1 - smoothstep(-0.004, 0.022, wx)) * 0.34;
 
-        const rosy = knuckleBlush * (0.40 + 0.60 * dorsal) + tipBlush * 0.88;
+        const rosy = knuckleBlush * (0.4 + 0.6 * dorsal) + tipBlush * 0.88;
 
         const sssOcc = cleftAO * 0.85 + totalCrease * 0.48;
         const r =
-          218
-          + lowNoise * 15
-          + midNoise * 8
-          + rosy * 18
-          + (palmSoft + padSoft * 0.6) * 14
-          + dorsalHand * tendonRidge * 9
-          - tendonShadow * 7
-          - veinMask * 13
-          - sssOcc * 19
-          - dorsalCrease * 12
-          - freckleRaw * 12
-          - wristShade * 6;
+          218 +
+          lowNoise * 15 +
+          midNoise * 8 +
+          rosy * 18 +
+          (palmSoft + padSoft * 0.6) * 14 +
+          dorsalHand * tendonRidge * 9 -
+          tendonShadow * 7 -
+          veinMask * 13 -
+          sssOcc * 19 -
+          dorsalCrease * 12 -
+          freckleRaw * 12 -
+          wristShade * 6;
         const g =
-          165
-          + lowNoise * 11
-          + midNoise * 6
-          - rosy * 6.5
-          + (palmSoft + padSoft * 0.6) * 13
-          + dorsalHand * tendonRidge * 7
-          - tendonShadow * 7
-          - veinMask * 5
-          - sssOcc * 31
-          - dorsalCrease * 15
-          - freckleRaw * 16
-          - wristShade * 7;
+          165 +
+          lowNoise * 11 +
+          midNoise * 6 -
+          rosy * 6.5 +
+          (palmSoft + padSoft * 0.6) * 13 +
+          dorsalHand * tendonRidge * 7 -
+          tendonShadow * 7 -
+          veinMask * 5 -
+          sssOcc * 31 -
+          dorsalCrease * 15 -
+          freckleRaw * 16 -
+          wristShade * 7;
         const b =
-          134
-          + lowNoise * 8.5
-          + midNoise * 4.5
-          - rosy * 8.5
-          + (palmSoft + padSoft * 0.6) * 14
-          + dorsalHand * tendonRidge * 5
-          - tendonShadow * 6
-          + veinMask * 5
-          - sssOcc * 32
-          - dorsalCrease * 13
-          - freckleRaw * 15
-          - wristShade * 7;
+          134 +
+          lowNoise * 8.5 +
+          midNoise * 4.5 -
+          rosy * 8.5 +
+          (palmSoft + padSoft * 0.6) * 14 +
+          dorsalHand * tendonRidge * 5 -
+          tendonShadow * 6 +
+          veinMask * 5 -
+          sssOcc * 32 -
+          dorsalCrease * 13 -
+          freckleRaw * 15 -
+          wristShade * 7;
 
         const height =
-          poreNoise * 0.22
-          + fineGrain * 0.14
-          + midNoise * 0.14
-          - skinLattice * 0.24
-          + dorsalHand * tendonRidge * 0.52
-          - tendonShadow * 0.26
-          + veinMask * 0.11
-          - dorsalCrease * 0.92
-          - palmarCrease * 0.82;
+          poreNoise * 0.22 +
+          fineGrain * 0.14 +
+          midNoise * 0.14 -
+          skinLattice * 0.24 +
+          dorsalHand * tendonRidge * 0.52 -
+          tendonShadow * 0.26 +
+          veinMask * 0.11 -
+          dorsalCrease * 0.92 -
+          palmarCrease * 0.82;
 
         const roughVal =
-          162
-          - knucklePeak * 34
-          - tipBlush * 24
-          - dorsalHand * tendonRidge * 20
-          + tendonShadow * 10
-          + totalCrease * 34
-          + cleftAO * 24
-          + skinLattice * 14
-          - poreNoise * 14;
+          162 -
+          knucklePeak * 34 -
+          tipBlush * 24 -
+          dorsalHand * tendonRidge * 20 +
+          tendonShadow * 10 +
+          totalCrease * 34 +
+          cleftAO * 24 +
+          skinLattice * 14 -
+          poreNoise * 14;
 
         const pIdx = rowOffset + px;
         const o = pIdx * 4;
@@ -723,10 +712,10 @@ function bakeAnatomicalSkinCanvases(
       const idx = row + x;
       if (filled[idx]) continue;
       const hasFilledNeighbor =
-        (x > 0 && filled[idx - 1])
-        || (x + 1 < size && filled[idx + 1])
-        || (y > 0 && filled[idx - size])
-        || (y + 1 < size && filled[idx + size]);
+        (x > 0 && filled[idx - 1]) ||
+        (x + 1 < size && filled[idx + 1]) ||
+        (y > 0 && filled[idx - size]) ||
+        (y + 1 < size && filled[idx + size]);
       if (hasFilledNeighbor) {
         frontier.push(idx);
         inFrontier[idx] = 1;
@@ -832,8 +821,8 @@ function bakeAnatomicalSkinCanvases(
       const bm = heightBuf[rP1 + x];
       const br = heightBuf[rP1 + xp1];
 
-      const gx = (tr + 2 * mr + br) - (tl + 2 * ml + bl);
-      const gy = (bl + 2 * bm + br) - (tl + 2 * tm + tr);
+      const gx = tr + 2 * mr + br - (tl + 2 * ml + bl);
+      const gy = bl + 2 * bm + br - (tl + 2 * tm + tr);
 
       let nx = -gx * normalStrength;
       let ny = -gy * normalStrength;
@@ -915,12 +904,7 @@ async function loadTemplate(url: string): Promise<ParsedHandTemplate> {
 
   const baseGeometry = buildGloveSplitGeometry(mesh.geometry, jointOrder);
   baseGeometry.computeTangents();
-  const canvases = bakeAnatomicalSkinCanvases(
-    baseGeometry,
-    jointOrder,
-    boneRestPositions,
-    boneRestQuaternions,
-  );
+  const canvases = bakeAnatomicalSkinCanvases(baseGeometry, jointOrder, boneRestPositions, boneRestQuaternions);
 
   mesh.geometry.dispose();
   if (Array.isArray(mesh.material)) {
